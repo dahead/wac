@@ -9,4 +9,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+cpal = "0.17.3"
+symphonia = { version = "0.6.0", default-features = false, features = ["mp3"] }
+thiserror = "2.0.18"
 tracing.workspace = true

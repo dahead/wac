@@ -4,7 +4,18 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-Early but real. The cargo workspace exists with all five crates building. **Bootstrap**, **Canvas**, **Unpack**, and **Facade** are done: the app loads a `.wsz` skin and renders a recognizable, clickable Winamp main window (`cargo run -p app` — defaults to `skins/base-2.91.wsz`; or pass a skin path). `render` is a textured sprite blitter with a headless `capture_offscreen` path (`wac --shot <png> [--press <button>] [skin]` dumps a frame to PNG — the main way to verify visuals without a window). Toolchain is stable Rust (1.95, edition 2024) via `rust-toolchain.toml`. Next up is **Playback**. See `ROADMAP.md` for per-phase status, including what Facade deferred (region-shape masking, bitmap fonts/sliders). Audio, EQ, DSP, and playlist are not built yet.
+Early but real. The cargo workspace exists with all five crates building. **Bootstrap**, **Canvas**, **Unpack**, **Facade**, and **Playback** are done: the app loads a `.wsz` skin, renders a clickable Winamp main window, and plays MP3s. `cargo run -p app` defaults to `skins/base-2.91.wsz`; `--play <mp3>` auto-plays a track. Transport buttons + draggable volume/position sliders are wired to the audio engine. Toolchain is stable Rust (1.95, edition 2024) via `rust-toolchain.toml`. Next up is **Tone** (10-band EQ). See `ROADMAP.md` for per-phase status and deferrals (region-shape masking, bitmap fonts, sinc resampling). EQ, DSP plugins, playlist, and visualizer are not built yet.
+
+### Build requirement (Linux)
+
+The `audio` crate links ALSA through cpal's `alsa-sys`, which needs **`pkg-config`** plus the ALSA dev library at build time. On Arch: `sudo pacman -S pkgconf alsa-lib`. Without `pkg-config`, `cargo build` fails in `alsa-sys` (not a code error).
+
+### Debug/verification tools
+
+The `wac` binary has headless modes used to verify changes without a window/ears:
+- `--shot <png> [--press <button>]` — render one main-window frame to a PNG (compositing/press-state check).
+- `--probe <mp3>` — decode a file and log rate/channels/frames/duration/peak (no audio device).
+- `--selftest <mp3>` — exercise play/pause/seek/volume on the real engine and log positions.
 
 ## Development phases
 

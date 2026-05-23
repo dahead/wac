@@ -1,5 +1,360 @@
 //! Audio engine (phase: Playback, then Tone, Spectrum).
 //!
 //! Decodes MP3 via `symphonia` into a ring buffer feeding `cpal` output on a
-//! dedicated audio thread. Hosts the 10-band biquad EQ and the FFT/PCM tap that
-//! drives the visualizer. Chain order: decode → EQ → DSP plugins → output.
+//! dedicated decoder thread. Chain order (today): decode → resample → buffer →
+//! output. The EQ, DSP plugins, and the visualizer PCM tap slot into this chain
+//! in later phases.
+//!
+//! [`AudioEngine`] lives on the UI thread and sends [`Command`]s to the decoder
+//! thread; volume is a lock-free atomic read directly by the output callback.
+
+mod decode;
+mod resample;
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Sender, TryRecvError};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+
+pub use decode::{DecodeError, DecodeStats, probe};
+
+const RELAXED: Ordering = Ordering::Relaxed;
+
+/// Errors from setting up the audio output.
+#[derive(Debug, thiserror::Error)]
+pub enum AudioError {
+    #[error("no default output device")]
+    NoOutputDevice,
+    #[error("default output config: {0}")]
+    DefaultConfig(#[from] cpal::DefaultStreamConfigError),
+    #[error("unsupported sample format: {0:?}")]
+    UnsupportedFormat(cpal::SampleFormat),
+    #[error("build stream: {0}")]
+    BuildStream(#[from] cpal::BuildStreamError),
+    #[error("play stream: {0}")]
+    PlayStream(#[from] cpal::PlayStreamError),
+}
+
+/// Commands from the UI thread to the decoder thread.
+enum Command {
+    Load(PathBuf),
+    Play,
+    Pause,
+    Stop,
+    Seek(f64),
+}
+
+/// State shared between the UI thread, decoder thread, and output callback.
+struct Shared {
+    /// Whether playback is active (gates both the decoder and the output callback).
+    playing: AtomicBool,
+    /// Set when the current track decodes to EOF.
+    finished: AtomicBool,
+    /// Output gain in `[0, 1]`, stored as `f32` bits.
+    volume_bits: AtomicU32,
+    /// Frames emitted by the output callback (for the play position).
+    played_frames: AtomicU64,
+    /// Current track duration in seconds, stored as `f64` bits.
+    total_bits: AtomicU64,
+    /// Decoded, resampled, interleaved samples awaiting output.
+    buffer: std::sync::Mutex<VecDeque<f32>>,
+    out_rate: u32,
+    out_channels: usize,
+}
+
+impl Shared {
+    fn new(out_rate: u32, out_channels: usize) -> Self {
+        Self {
+            playing: AtomicBool::new(false),
+            finished: AtomicBool::new(false),
+            volume_bits: AtomicU32::new(1.0f32.to_bits()),
+            played_frames: AtomicU64::new(0),
+            total_bits: AtomicU64::new(0),
+            buffer: std::sync::Mutex::new(VecDeque::new()),
+            out_rate,
+            out_channels,
+        }
+    }
+
+    fn volume(&self) -> f32 {
+        f32::from_bits(self.volume_bits.load(RELAXED))
+    }
+    fn total_secs(&self) -> f64 {
+        f64::from_bits(self.total_bits.load(RELAXED))
+    }
+    fn set_total_secs(&self, s: f64) {
+        self.total_bits.store(s.to_bits(), RELAXED);
+    }
+}
+
+/// The audio engine: owns the output stream and decoder thread.
+pub struct AudioEngine {
+    tx: Sender<Command>,
+    shared: Arc<Shared>,
+    // Kept alive for the engine's lifetime; dropping stops playback.
+    _stream: cpal::Stream,
+    _decoder: JoinHandle<()>,
+}
+
+impl std::fmt::Debug for AudioEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AudioEngine")
+            .field("out_rate", &self.shared.out_rate)
+            .field("out_channels", &self.shared.out_channels)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AudioEngine {
+    /// Open the default output device and start the (idle) decoder thread.
+    pub fn new() -> Result<Self, AudioError> {
+        let host = cpal::default_host();
+        let device = host
+            .default_output_device()
+            .ok_or(AudioError::NoOutputDevice)?;
+        let supported = device.default_output_config()?;
+        let sample_format = supported.sample_format();
+        let out_rate = supported.sample_rate();
+        let out_channels = supported.channels() as usize;
+        let config: cpal::StreamConfig = supported.config();
+
+        let shared = Arc::new(Shared::new(out_rate, out_channels));
+
+        let stream = {
+            let shared = shared.clone();
+            match sample_format {
+                cpal::SampleFormat::F32 => build_stream::<f32>(&device, &config, shared),
+                cpal::SampleFormat::I16 => build_stream::<i16>(&device, &config, shared),
+                cpal::SampleFormat::U16 => build_stream::<u16>(&device, &config, shared),
+                other => return Err(AudioError::UnsupportedFormat(other)),
+            }?
+        };
+        stream.play()?;
+
+        let (tx, rx) = mpsc::channel();
+        let decoder = {
+            let shared = shared.clone();
+            thread::Builder::new()
+                .name("wac-decoder".into())
+                .spawn(move || decoder_thread(rx, shared))
+                .expect("spawn decoder thread")
+        };
+
+        tracing::info!(
+            out_rate,
+            out_channels,
+            ?sample_format,
+            "audio engine started"
+        );
+        Ok(Self {
+            tx,
+            shared,
+            _stream: stream,
+            _decoder: decoder,
+        })
+    }
+
+    /// Load a track (prepared but paused).
+    pub fn load(&self, path: impl AsRef<Path>) {
+        let _ = self.tx.send(Command::Load(path.as_ref().to_path_buf()));
+    }
+    /// Start/resume playback.
+    pub fn play(&self) {
+        let _ = self.tx.send(Command::Play);
+    }
+    /// Pause playback (keeps position).
+    pub fn pause(&self) {
+        let _ = self.tx.send(Command::Pause);
+    }
+    /// Stop and rewind to the start.
+    pub fn stop(&self) {
+        let _ = self.tx.send(Command::Stop);
+    }
+    /// Seek to `secs` from the start.
+    pub fn seek(&self, secs: f64) {
+        let _ = self.tx.send(Command::Seek(secs));
+    }
+    /// Set output volume, clamped to `[0, 1]`.
+    pub fn set_volume(&self, v: f32) {
+        self.shared
+            .volume_bits
+            .store(v.clamp(0.0, 1.0).to_bits(), RELAXED);
+    }
+    /// Current output volume.
+    pub fn volume(&self) -> f32 {
+        self.shared.volume()
+    }
+    /// Whether playback is currently active.
+    pub fn is_playing(&self) -> bool {
+        self.shared.playing.load(RELAXED)
+    }
+    /// Whether the current track has reached its end.
+    pub fn is_finished(&self) -> bool {
+        self.shared.finished.load(RELAXED)
+    }
+    /// Current play position in seconds.
+    pub fn position_secs(&self) -> f64 {
+        self.shared.played_frames.load(RELAXED) as f64 / self.shared.out_rate as f64
+    }
+    /// Current track duration in seconds (0.0 if unknown / no track).
+    pub fn duration_secs(&self) -> f64 {
+        self.shared.total_secs()
+    }
+}
+
+/// Build a typed cpal output stream whose callback drains the shared buffer.
+fn build_stream<T>(
+    device: &cpal::Device,
+    config: &cpal::StreamConfig,
+    shared: Arc<Shared>,
+) -> Result<cpal::Stream, cpal::BuildStreamError>
+where
+    T: cpal::SizedSample + cpal::FromSample<f32> + Send + 'static,
+{
+    let channels = shared.out_channels;
+    device.build_output_stream(
+        config,
+        move |data: &mut [T], _: &cpal::OutputCallbackInfo| fill(data, &shared, channels),
+        |err| tracing::error!(?err, "audio output stream error"),
+        None,
+    )
+}
+
+/// Output callback: emit volume-scaled samples while playing, else silence.
+fn fill<T>(data: &mut [T], shared: &Shared, channels: usize)
+where
+    T: cpal::SizedSample + cpal::FromSample<f32>,
+{
+    let silence = T::from_sample(0.0f32);
+    let mut written = 0;
+
+    if shared.playing.load(RELAXED) {
+        let vol = shared.volume();
+        let mut buf = shared.buffer.lock().unwrap();
+        for slot in data.iter_mut() {
+            match buf.pop_front() {
+                Some(s) => {
+                    *slot = T::from_sample(s * vol);
+                    written += 1;
+                }
+                None => break, // underrun
+            }
+        }
+        drop(buf);
+        let frames = (written / channels) as u64;
+        if frames > 0 {
+            shared.played_frames.fetch_add(frames, RELAXED);
+        }
+    }
+
+    for slot in data.iter_mut().skip(written) {
+        *slot = silence;
+    }
+}
+
+/// Decoder thread: services commands and keeps the buffer topped up.
+fn decoder_thread(rx: mpsc::Receiver<Command>, shared: Arc<Shared>) {
+    let out_rate = shared.out_rate;
+    let out_ch = shared.out_channels;
+    // Keep roughly half a second buffered.
+    let target = (out_rate as usize) * out_ch / 2;
+
+    let mut dec: Option<decode::Decoder> = None;
+    let mut res: Option<resample::Resampler> = None;
+    let mut scratch: Vec<f32> = Vec::new();
+
+    loop {
+        // Drain pending commands.
+        loop {
+            match rx.try_recv() {
+                Ok(cmd) => handle_command(cmd, &shared, out_rate, out_ch, &mut dec, &mut res),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return,
+            }
+        }
+
+        let playing = shared.playing.load(RELAXED);
+        let buffered = shared.buffer.lock().unwrap().len();
+
+        if playing && dec.is_some() && buffered < target {
+            let in_ch = dec.as_ref().unwrap().channels;
+            let produced = dec
+                .as_mut()
+                .unwrap()
+                .next_chunk()
+                .map(|chunk| {
+                    scratch.clear();
+                    res.as_mut().unwrap().process(chunk, in_ch, &mut scratch);
+                })
+                .is_some();
+            if produced {
+                shared.buffer.lock().unwrap().extend(scratch.drain(..));
+            } else {
+                // End of stream.
+                shared.playing.store(false, RELAXED);
+                shared.finished.store(true, RELAXED);
+                dec = None;
+                res = None;
+            }
+        } else {
+            thread::sleep(Duration::from_millis(3));
+        }
+    }
+}
+
+fn handle_command(
+    cmd: Command,
+    shared: &Shared,
+    out_rate: u32,
+    out_ch: usize,
+    dec: &mut Option<decode::Decoder>,
+    res: &mut Option<resample::Resampler>,
+) {
+    match cmd {
+        Command::Load(path) => match decode::Decoder::open(&path) {
+            Ok(d) => {
+                shared.set_total_secs(d.total_secs);
+                shared.played_frames.store(0, RELAXED);
+                shared.finished.store(false, RELAXED);
+                shared.playing.store(false, RELAXED);
+                shared.buffer.lock().unwrap().clear();
+                *res = Some(resample::Resampler::new(d.sample_rate, out_rate, out_ch));
+                tracing::info!(path = %path.display(), rate = d.sample_rate,
+                    channels = d.channels, secs = d.total_secs, "loaded track");
+                *dec = Some(d);
+            }
+            Err(e) => tracing::error!(path = %path.display(), error = %e, "failed to open track"),
+        },
+        Command::Play => {
+            if dec.is_some() {
+                shared.finished.store(false, RELAXED);
+                shared.playing.store(true, RELAXED);
+            }
+        }
+        Command::Pause => shared.playing.store(false, RELAXED),
+        Command::Stop => {
+            shared.playing.store(false, RELAXED);
+            shared.buffer.lock().unwrap().clear();
+            shared.played_frames.store(0, RELAXED);
+            if let (Some(d), Some(r)) = (dec.as_mut(), res.as_mut()) {
+                d.seek(0.0);
+                *r = resample::Resampler::new(d.sample_rate, out_rate, out_ch);
+            }
+        }
+        Command::Seek(secs) => {
+            if let (Some(d), Some(r)) = (dec.as_mut(), res.as_mut()) {
+                d.seek(secs);
+                shared.buffer.lock().unwrap().clear();
+                *r = resample::Resampler::new(d.sample_rate, out_rate, out_ch);
+                shared
+                    .played_frames
+                    .store((secs.max(0.0) * out_rate as f64) as u64, RELAXED);
+            }
+        }
+    }
+}
