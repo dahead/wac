@@ -299,10 +299,21 @@ impl AudioEngine {
     }
     /// Enable/disable plugin `i`.
     pub fn set_dsp_enabled(&self, i: usize, on: bool) {
+        // Update the shared list synchronously so the UI sees it immediately; the
+        // audio thread applies the change to the actual chain when it drains this.
+        if let Some(slot) = self.shared.dsp_list.lock().unwrap().get_mut(i) {
+            slot.1 = on;
+        }
         let _ = self.tx.send(Command::DspEnable(i, on));
     }
     /// Swap plugins `a` and `b` (reorder the chain).
     pub fn dsp_swap(&self, a: usize, b: usize) {
+        {
+            let mut list = self.shared.dsp_list.lock().unwrap();
+            if a < list.len() && b < list.len() {
+                list.swap(a, b);
+            }
+        }
         let _ = self.tx.send(Command::DspSwap(a, b));
     }
 }
