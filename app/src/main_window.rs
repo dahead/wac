@@ -192,7 +192,8 @@ pub const VIS_H: f32 = 16.0;
 /// Number of spectrum-analyzer bars.
 pub const VIS_BARS: usize = 19;
 
-/// What's under the cursor: a button, a slider track, the visualizer, or the time.
+/// What's under the cursor: a button, a slider track, the visualizer, the time,
+/// or the scrolling song title.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hit {
     Button(Action),
@@ -200,6 +201,7 @@ pub enum Hit {
     Position,
     Visualizer,
     TimeDisplay,
+    Title,
 }
 
 /// Visualizer display mode (clicking the vis area cycles through these).
@@ -285,6 +287,10 @@ pub fn hit_test(x: f32, y: f32) -> Option<Hit> {
     // Time display (click to toggle elapsed/remaining).
     if in_rect(x, y, 36.0, TIME_Y, 63.0, 13.0) {
         return Some(Hit::TimeDisplay);
+    }
+    // Song-title area (click/drag to scrub the marquee).
+    if in_rect(x, y, TITLE_X, TITLE_Y - 1.0, TITLE_W, 9.0) {
+        return Some(Hit::Title);
     }
     None
 }

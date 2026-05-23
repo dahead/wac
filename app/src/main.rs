@@ -959,6 +959,8 @@ struct App {
     analyzer: audio::Analyzer,
     /// Song-title marquee scroll offset (pixels).
     marquee_px: f32,
+    /// While dragging the title: `(cursor_x_at_grab, marquee_px_at_grab)`.
+    marquee_grab: Option<(f32, f32)>,
     /// Whether the main window is collapsed to shade mode.
     shaded: bool,
     /// Shuffle / repeat playback toggles.
@@ -1018,6 +1020,7 @@ impl App {
             viz_mode: s.viz_mode,
             analyzer: audio::Analyzer::new(),
             marquee_px: 0.0,
+            marquee_grab: None,
             shaded: false,
             shuffle: s.shuffle,
             repeat: s.repeat,
@@ -1198,10 +1201,14 @@ impl App {
             MenuAction::Next => self.activate(Action::Next, event_loop),
             MenuAction::Prev => self.activate(Action::Previous, event_loop),
             MenuAction::AddFile => {
-                // No filter — some xdg-portal versions silently fail to open a
-                // filtered picker; we just try to load whatever's chosen.
-                if let Some(p) = rfd::FileDialog::new().pick_file() {
-                    self.playlist.tracks.push(track_from(p));
+                // Use the multi-file picker (`pick_files`): the single-file
+                // `pick_file` doesn't open under some xdg-portal versions, while
+                // the plural variant (also used by Eject) does — and multi-select
+                // matches Winamp's "Add file(s)".
+                if let Some(files) = rfd::FileDialog::new().pick_files() {
+                    self.playlist
+                        .tracks
+                        .extend(files.into_iter().map(track_from));
                 }
             }
             MenuAction::AddDir => {
@@ -1710,6 +1717,14 @@ impl App {
                         self.main_scrub = main_window::position_from_x(x);
                         self.redraw_main();
                     }
+                    Some(Hit::Title) => {
+                        // Drag the title: moving the mouse right slides the text
+                        // right (reveals earlier text), like Winamp.
+                        if let Some((gx, gpx)) = self.marquee_grab {
+                            self.marquee_px = gpx - (x - gx);
+                            self.redraw_main();
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1755,6 +1770,11 @@ impl App {
                         self.show_remaining = !self.show_remaining;
                         self.redraw_main();
                     }
+                    Some(Hit::Title) => {
+                        // Grab the marquee: pauses auto-scroll and enables drag.
+                        self.main_grab = Some(Hit::Title);
+                        self.marquee_grab = Some((x, self.marquee_px));
+                    }
                     None => {
                         if y < TITLEBAR_H
                             && let Some(v) = &self.main
@@ -1789,6 +1809,7 @@ impl App {
                             }
                         }
                     }
+                    Some(Hit::Title) => self.marquee_grab = None,
                     // Set live / toggled on press; nothing to do on release.
                     Some(Hit::Volume | Hit::Visualizer | Hit::TimeDisplay) | None => {}
                 }
@@ -1973,6 +1994,23 @@ impl App {
         match event {
             WindowEvent::CloseRequested => self.pl = None,
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                match event.logical_key {
+                    // Delete removes the selected tracks.
+                    Key::Named(NamedKey::Delete) => {
+                        self.playlist.remove_selected();
+                        self.redraw_pl();
+                    }
+                    // Ctrl+A selects all.
+                    Key::Character(ref c)
+                        if c.as_str().eq_ignore_ascii_case("a") && self.modifiers.control_key() =>
+                    {
+                        self.playlist.select_all();
+                        self.redraw_pl();
+                    }
+                    _ => {}
+                }
+            }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 if let Some(v) = self.pl.as_mut() {
                     v.scale = scale_factor;
@@ -2368,7 +2406,10 @@ impl ApplicationHandler for App {
         // bar advances.
         let playing = self.engine.as_ref().is_some_and(AudioEngine::is_playing);
         if playing {
-            self.marquee_px += 1.0; // ~20 px/s at the 50 ms tick
+            // Auto-scroll the title (paused while the user is dragging it).
+            if !matches!(self.main_grab, Some(Hit::Title)) {
+                self.marquee_px += 0.5; // ~10 px/s at the 50 ms tick
+            }
             event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + TICK));
             if let Some(v) = &self.main {
                 v.request_redraw();
