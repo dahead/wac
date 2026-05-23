@@ -32,6 +32,11 @@ use winit::window::{ResizeDirection, Window, WindowId};
 /// Position-bar/visualizer refresh interval while playing (~20 fps).
 const TICK: Duration = Duration::from_millis(50);
 
+/// Delay before a held parameter stepper starts auto-repeating, then the repeat
+/// interval (key-repeat feel).
+const REPEAT_DELAY: Duration = Duration::from_millis(350);
+const REPEAT_INTERVAL: Duration = Duration::from_millis(90);
+
 const DEFAULT_SKIN: &str = "skins/base-2.91.wsz";
 
 fn main() {
@@ -595,11 +600,13 @@ fn save_prefs_screenshot(skin: &Skin, path: &std::path::Path) {
         audio::Param::new("Drive", 3.0, 1.0, 20.0, 0.5, ""),
         audio::Param::new("Mix", 0.5, 0.0, 1.0, 0.05, ""),
     ];
+    // WAC_PREFS_EMPTY renders the "no selection" state (cleared params panel).
+    let empty = std::env::var_os("WAC_PREFS_EMPTY").is_some();
     let ui = prefs_window::Ui {
         plugins: &plugins,
-        selected: Some(3),
+        selected: if empty { None } else { Some(3) },
         scroll: 0,
-        params: &params,
+        params: if empty { &[] } else { &params },
     };
     let sprites = prefs_window::frame_sprites(&ui);
     let w = prefs_window::W as u32;
@@ -993,6 +1000,10 @@ struct App {
     prefs_selected: Option<usize>,
     /// First visible row of the (scrollable) prefs plugin list.
     prefs_scroll: usize,
+    /// A held parameter stepper `(param index, direction)` for auto-repeat.
+    prefs_param_held: Option<(usize, f32)>,
+    /// When the next auto-repeat step is due.
+    prefs_repeat_at: Instant,
     /// Last row click (index, time) for double-click detection.
     last_click: Option<(usize, Instant)>,
     /// Latches `engine.is_finished()` so a track only auto-advances once.
@@ -1061,6 +1072,8 @@ impl App {
             prefs_grab: None,
             prefs_selected: None,
             prefs_scroll: 0,
+            prefs_param_held: None,
+            prefs_repeat_at: Instant::now(),
             last_click: None,
             was_finished: false,
             viz_mode: s.viz_mode,
@@ -2283,9 +2296,10 @@ impl App {
             .as_ref()
             .map(AudioEngine::dsp_plugins)
             .unwrap_or_default();
-        // Parameters of the currently-selected plugin (for the lower panel).
+        // Parameters of the selected plugin — but only while it's enabled, so the
+        // panel clears when a plugin is unchecked or nothing is selected.
         let params = match (&self.engine, self.prefs_selected) {
-            (Some(e), Some(i)) if i < plugins.len() => e.dsp_params(i),
+            (Some(e), Some(i)) if i < plugins.len() && plugins[i].1 => e.dsp_params(i),
             _ => Vec::new(),
         };
         let ui = prefs_window::Ui {
@@ -2297,6 +2311,13 @@ impl App {
         if let Some(v) = self.prefs.as_mut() {
             v.renderer.render(&prefs_window::frame_sprites(&ui));
         }
+    }
+
+    /// Begin a parameter step: apply it once and arm auto-repeat while held.
+    fn begin_param_step(&mut self, p: usize, dir: f32) {
+        self.step_param(p, dir);
+        self.prefs_param_held = Some((p, dir));
+        self.prefs_repeat_at = Instant::now() + REPEAT_DELAY;
     }
 
     /// Step parameter `p` of the selected plugin by `dir` (±1) × its step size.
@@ -2359,9 +2380,9 @@ impl App {
                         self.prefs_grab = Some(prefs_window::Hit::Row(abs(r)));
                         self.redraw_prefs();
                     }
-                    // Parameter steppers act on press (and repeat on re-click).
-                    Some(prefs_window::Hit::ParamDec(p)) => self.step_param(p, -1.0),
-                    Some(prefs_window::Hit::ParamInc(p)) => self.step_param(p, 1.0),
+                    // Parameter steppers act on press and auto-repeat while held.
+                    Some(prefs_window::Hit::ParamDec(p)) => self.begin_param_step(p, -1.0),
+                    Some(prefs_window::Hit::ParamInc(p)) => self.begin_param_step(p, 1.0),
                     _ => {}
                 }
             }
@@ -2370,6 +2391,7 @@ impl App {
                 button: MouseButton::Left,
                 ..
             } => {
+                self.prefs_param_held = None; // stop stepper auto-repeat
                 if let (Some(prefs_window::Hit::Row(from)), Some(e)) =
                     (self.prefs_grab.take(), &self.engine)
                 {
@@ -2379,9 +2401,12 @@ impl App {
                         prefs_window::Hit::Row(r) => prefs_window::Hit::Row(abs(r)),
                         other => other,
                     }) {
-                        // Released on the same row → toggle that plugin.
+                        // Released on the same row → toggle that plugin. Select it
+                        // while enabled; clear the selection (and panel) when off.
                         Some(prefs_window::Hit::Row(to)) if to == from && from < plugins.len() => {
-                            e.set_dsp_enabled(from, !plugins[from].1);
+                            let now_enabled = !plugins[from].1;
+                            e.set_dsp_enabled(from, now_enabled);
+                            self.prefs_selected = now_enabled.then_some(from);
                         }
                         // Released on a different valid row → reorder the chain.
                         Some(prefs_window::Hit::Row(to)) if to < plugins.len() => {
@@ -2573,6 +2598,19 @@ impl ApplicationHandler for App {
         }
         self.was_finished = finished;
 
+        let now = Instant::now();
+        // Earliest time we must wake up again (None = wait for the next event).
+        let mut wake: Option<Instant> = None;
+
+        // Auto-repeat a held parameter stepper in the prefs window.
+        if let Some((p, dir)) = self.prefs_param_held {
+            if now >= self.prefs_repeat_at {
+                self.step_param(p, dir);
+                self.prefs_repeat_at = now + REPEAT_INTERVAL;
+            }
+            wake = Some(self.prefs_repeat_at);
+        }
+
         // While playing, repaint the main window periodically so the position
         // bar advances.
         let playing = self.engine.as_ref().is_some_and(AudioEngine::is_playing);
@@ -2581,12 +2619,16 @@ impl ApplicationHandler for App {
             if !matches!(self.main_grab, Some(Hit::Title)) {
                 self.marquee_px += 0.3; // ~6 px/s at the 50 ms tick
             }
-            event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + TICK));
+            let tick = now + TICK;
+            wake = Some(wake.map_or(tick, |w| w.min(tick)));
             if let Some(v) = &self.main {
                 v.request_redraw();
             }
-        } else {
-            event_loop.set_control_flow(ControlFlow::Wait);
+        }
+
+        match wake {
+            Some(t) => event_loop.set_control_flow(ControlFlow::WaitUntil(t)),
+            None => event_loop.set_control_flow(ControlFlow::Wait),
         }
     }
 }
