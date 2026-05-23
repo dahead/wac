@@ -13,6 +13,7 @@ mod main_window;
 mod menu;
 mod playlist_window;
 mod prefs_window;
+mod settings_window;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -86,6 +87,10 @@ fn main() {
     }
     if let Some(path) = args.shot_prefs {
         save_prefs_screenshot(&skin, &path);
+        return;
+    }
+    if let Some(path) = args.shot_settings {
+        save_settings_screenshot(&skin, &path);
         return;
     }
     if let Some(path) = args.shot_shade {
@@ -187,6 +192,7 @@ enum MenuAction {
     ToggleEq,
     TogglePlaylist,
     TogglePrefs,
+    ToggleSettings,
     NextSkin,
     Shade,
     Quit,
@@ -198,6 +204,7 @@ enum WinKind {
     Eq,
     Playlist,
     Prefs,
+    Settings,
 }
 
 /// Cheap non-cryptographic randomness for shuffle (seeded by the clock).
@@ -309,6 +316,8 @@ struct Args {
     shot_pl: Option<PathBuf>,
     /// `--shot-prefs <png>`: render one prefs-window frame to a PNG and exit.
     shot_prefs: Option<PathBuf>,
+    /// `--shot-settings <png>`: render the settings panel to a PNG and exit.
+    shot_settings: Option<PathBuf>,
     /// `--shot-shade <png>`: render the shade-mode title bar to a PNG and exit.
     shot_shade: Option<PathBuf>,
     /// `--press <button>`: which button to draw depressed in the shot.
@@ -328,6 +337,7 @@ impl Args {
         let mut shot_eq = None;
         let mut shot_pl = None;
         let mut shot_prefs = None;
+        let mut shot_settings = None;
         let mut shot_shade = None;
         let mut press = None;
         let mut probe = None;
@@ -349,6 +359,7 @@ impl Args {
                 "--shot-eq" => shot_eq = take(&mut i),
                 "--shot-pl" => shot_pl = take(&mut i),
                 "--shot-prefs" => shot_prefs = take(&mut i),
+                "--shot-settings" => shot_settings = take(&mut i),
                 "--shot-shade" => shot_shade = take(&mut i),
                 "--probe" => probe = take(&mut i),
                 "--selftest" => selftest = take(&mut i),
@@ -369,6 +380,7 @@ impl Args {
             shot_eq,
             shot_pl,
             shot_prefs,
+            shot_settings,
             shot_shade,
             press,
             probe,
@@ -555,6 +567,39 @@ fn save_prefs_screenshot(skin: &Skin, path: &std::path::Path) {
     let rgba = render::capture_offscreen(w, h, &textures, &sprites);
     image::save_buffer(path, &rgba, w, h, image::ColorType::Rgba8).expect("write png");
     tracing::info!(path = %path.display(), "wrote prefs screenshot");
+}
+
+/// Render the (non-skinned) settings panel once headlessly to a PNG.
+fn save_settings_screenshot(skin: &Skin, path: &std::path::Path) {
+    let font_mask = skin
+        .bitmap(skin::font::SHEET)
+        .map(|b| font_alpha_mask(&b.rgba));
+    let textures: Vec<(&str, &[u8], u32, u32)> = skin
+        .bitmaps
+        .iter()
+        .map(|(k, b)| {
+            let bytes = if *k == skin::font::SHEET {
+                font_mask.as_deref().unwrap_or(&b.rgba)
+            } else {
+                b.rgba.as_slice()
+            };
+            (*k, bytes, b.width, b.height)
+        })
+        .collect();
+    let ui = settings_window::Ui {
+        volume: 0.8,
+        eq_on: true,
+        shuffle: true,
+        repeat: false,
+        viz: "SPECTRUM",
+        remaining: false,
+        skin: "base-2.91",
+    };
+    let sprites = settings_window::frame_sprites(&ui);
+    let (w, h) = (settings_window::W as u32, settings_window::H as u32);
+    let rgba = render::capture_offscreen(w, h, &textures, &sprites);
+    image::save_buffer(path, &rgba, w, h, image::ColorType::Rgba8).expect("write png");
+    tracing::info!(path = %path.display(), "wrote settings screenshot");
 }
 
 /// One playlist entry.
@@ -892,6 +937,7 @@ struct App {
     eq: Option<View>,
     pl: Option<View>,
     prefs: Option<View>,
+    settings: Option<View>,
     /// Main window: what the mouse is grabbing (button press or slider drag).
     main_grab: Option<Hit>,
     /// Position fraction while dragging the main position bar.
@@ -960,6 +1006,7 @@ impl App {
             eq: None,
             pl: None,
             prefs: None,
+            settings: None,
             main_grab: None,
             main_scrub: 0.0,
             eq_grab: None,
@@ -1050,9 +1097,15 @@ impl App {
                 return;
             }
         };
-        for v in [&mut self.main, &mut self.eq, &mut self.pl, &mut self.prefs]
-            .into_iter()
-            .flatten()
+        for v in [
+            &mut self.main,
+            &mut self.eq,
+            &mut self.pl,
+            &mut self.prefs,
+            &mut self.settings,
+        ]
+        .into_iter()
+        .flatten()
         {
             upload_skin_textures(&mut v.renderer, &skin);
             v.window.request_redraw();
@@ -1095,6 +1148,7 @@ impl App {
             it("Equalizer", MenuAction::ToggleEq, true),
             it("Playlist", MenuAction::TogglePlaylist, true),
             it("DSP Plugins", MenuAction::TogglePrefs, true),
+            it("Settings", MenuAction::ToggleSettings, true),
             it(
                 "Next Skin",
                 MenuAction::NextSkin,
@@ -1185,12 +1239,13 @@ impl App {
             MenuAction::ToggleEq => self.toggle_window(event_loop, WinKind::Eq),
             MenuAction::TogglePlaylist => self.toggle_window(event_loop, WinKind::Playlist),
             MenuAction::TogglePrefs => self.toggle_window(event_loop, WinKind::Prefs),
+            MenuAction::ToggleSettings => self.toggle_window(event_loop, WinKind::Settings),
             MenuAction::NextSkin => self.cycle_skin(),
             MenuAction::Shade => self.toggle_shade(),
             MenuAction::Quit => event_loop.exit(),
         }
         // Repaint windows whose state may have changed.
-        for v in [&self.main, &self.eq, &self.pl, &self.prefs]
+        for v in [&self.main, &self.eq, &self.pl, &self.prefs, &self.settings]
             .into_iter()
             .flatten()
         {
@@ -1208,10 +1263,25 @@ impl App {
             };
             return;
         }
+        // The settings panel is a plain (non-skinned) fixed-size window.
+        if matches!(kind, WinKind::Settings) {
+            self.settings = match self.settings {
+                Some(_) => None,
+                None => Some(View::sized(
+                    event_loop,
+                    &self.skin,
+                    "wac — settings",
+                    settings_window::W,
+                    settings_window::H,
+                    None,
+                )),
+            };
+            return;
+        }
         let (slot, title) = match kind {
             WinKind::Eq => (&mut self.eq, "wac — equalizer"),
             WinKind::Prefs => (&mut self.prefs, "wac — dsp plugins"),
-            WinKind::Playlist => unreachable!(),
+            WinKind::Playlist | WinKind::Settings => unreachable!(),
         };
         if slot.is_some() {
             *slot = None;
@@ -2125,6 +2195,125 @@ impl App {
             _ => {}
         }
     }
+
+    // --- settings (non-skinned) window ---
+
+    fn redraw_settings(&mut self) {
+        let viz = match self.viz_mode {
+            main_window::VizMode::Spectrum => "SPECTRUM",
+            main_window::VizMode::Scope => "SCOPE",
+            main_window::VizMode::Off => "OFF",
+        };
+        let skin_name = self
+            .skin_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("?");
+        let ui = settings_window::Ui {
+            volume: self.engine.as_ref().map_or(1.0, AudioEngine::volume),
+            eq_on: self.engine.as_ref().is_some_and(AudioEngine::eq_enabled),
+            shuffle: self.shuffle,
+            repeat: self.repeat,
+            viz,
+            remaining: self.show_remaining,
+            skin: skin_name,
+        };
+        let sprites = settings_window::frame_sprites(&ui);
+        if let Some(v) = self.settings.as_mut() {
+            v.renderer.render(&sprites);
+        }
+    }
+
+    /// Apply a settings-panel action, then repaint affected windows.
+    fn apply_setting(&mut self, action: settings_window::Action, event_loop: &ActiveEventLoop) {
+        use settings_window::Action as A;
+        match action {
+            A::VolumeDown | A::VolumeUp => {
+                if let Some(e) = &self.engine {
+                    let d = if matches!(action, A::VolumeUp) {
+                        0.05
+                    } else {
+                        -0.05
+                    };
+                    e.set_volume((e.volume() + d).clamp(0.0, 1.0));
+                }
+                self.redraw_main();
+            }
+            A::ToggleEq => {
+                if let Some(e) = &self.engine {
+                    e.set_eq_enabled(!e.eq_enabled());
+                }
+                self.redraw_eq();
+            }
+            A::ToggleShuffle => {
+                self.shuffle = !self.shuffle;
+                self.redraw_main();
+            }
+            A::ToggleRepeat => {
+                self.repeat = !self.repeat;
+                self.redraw_main();
+            }
+            A::CycleViz => {
+                self.viz_mode = self.viz_mode.next();
+                self.redraw_main();
+            }
+            A::ToggleTime => {
+                self.show_remaining = !self.show_remaining;
+                self.redraw_main();
+            }
+            A::CycleSkin => self.cycle_skin(),
+            A::OpenDsp => {
+                if self.prefs.is_none() {
+                    self.toggle_window(event_loop, WinKind::Prefs);
+                }
+            }
+            A::Close => {
+                self.settings = None;
+                return;
+            }
+        }
+        self.redraw_settings();
+    }
+
+    fn settings_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => self.settings = None,
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                if let Some(v) = self.settings.as_mut() {
+                    v.scale = scale_factor;
+                }
+            }
+            WindowEvent::Resized(size) => {
+                if let Some(v) = self.settings.as_mut() {
+                    v.renderer.resize(size.width, size.height);
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                if let Some(v) = self.settings.as_mut() {
+                    v.set_cursor(position);
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => {
+                let (x, y) = self.settings.as_ref().map_or((0.0, 0.0), |v| v.cursor);
+                match settings_window::hit_test(x, y) {
+                    Some(action) => self.apply_setting(action, event_loop),
+                    None => {
+                        if y < 16.0
+                            && let Some(v) = &self.settings
+                        {
+                            let _ = v.window.drag_window();
+                        }
+                    }
+                }
+            }
+            WindowEvent::RedrawRequested => self.redraw_settings(),
+            _ => {}
+        }
+    }
 }
 
 /// New index of an item originally at `c` after moving `from` → `to`.
@@ -2161,6 +2350,8 @@ impl ApplicationHandler for App {
             self.pl_event(event_loop, event);
         } else if self.prefs.as_ref().is_some_and(|v| v.window.id() == id) {
             self.prefs_event(event);
+        } else if self.settings.as_ref().is_some_and(|v| v.window.id() == id) {
+            self.settings_event(event_loop, event);
         }
     }
 
