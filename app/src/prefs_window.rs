@@ -142,14 +142,17 @@ pub fn frame_sprites(ui: &Ui) -> Vec<Sprite<'static>> {
         [0.0, PARAM_HDR_Y - 2.0, W, H - PARAM_HDR_Y + 2.0],
         PANEL_BG,
     ));
-    let sel_name = ui
-        .selected
-        .and_then(|i| ui.plugins.get(i))
-        .map(|p| p.0.as_str());
-    let header = match sel_name {
-        Some(name) if !ui.params.is_empty() => format!("PARAMS: {name}"),
-        Some(name) => format!("{name} - NO PARAMETERS"),
-        None => "SELECT A PLUGIN".to_string(),
+    // Params show only for an enabled, selected plugin (the caller passes an
+    // empty slice otherwise), so the panel header clears with it.
+    let header = if ui.params.is_empty() {
+        "SELECT A PLUGIN".to_string()
+    } else {
+        let name = ui
+            .selected
+            .and_then(|i| ui.plugins.get(i))
+            .map(|p| p.0.as_str())
+            .unwrap_or("");
+        format!("PARAMS: {name}")
     };
     push_text(&mut out, &header, PAD, PARAM_HDR_Y, TEXT_TITLE);
 
