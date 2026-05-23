@@ -28,7 +28,7 @@ impl DspPlugin for Gain {
         "Gain (-6 dB)"
     }
 
-    fn process(&mut self, samples: &mut [f32], _sample_rate: u32) {
+    fn process(&mut self, samples: &mut [f32], _sample_rate: u32, _channels: usize) {
         for s in samples {
             *s *= self.gain;
         }
@@ -70,7 +70,7 @@ impl DspPlugin for Reverb {
         "Reverb"
     }
 
-    fn process(&mut self, samples: &mut [f32], _sample_rate: u32) {
+    fn process(&mut self, samples: &mut [f32], _sample_rate: u32, _channels: usize) {
         let n = self.buf.len();
         for s in samples {
             let delayed = self.buf[self.pos];
@@ -90,7 +90,7 @@ mod tests {
     fn gain_scales_samples() {
         let mut g = Gain::new(-6.0);
         let mut buf = [1.0f32; 4];
-        g.process(&mut buf, 44_100);
+        g.process(&mut buf, 44_100, 2);
         // -6 dB ≈ 0.501x.
         assert!(buf.iter().all(|&s| (s - 0.501).abs() < 0.01));
     }
@@ -101,7 +101,7 @@ mod tests {
         // An impulse should produce later non-zero output (the delayed tail).
         let mut buf = vec![0.0f32; 8000];
         buf[0] = 1.0;
-        r.process(&mut buf, 44_100);
+        r.process(&mut buf, 44_100, 2);
         assert!(
             buf[3500..].iter().any(|&s| s.abs() > 0.01),
             "expected a reverb tail"

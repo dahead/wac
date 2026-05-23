@@ -28,7 +28,7 @@ impl DspPlugin for Tremolo {
         "Tremolo (example)"
     }
 
-    fn process(&mut self, samples: &mut [f32], sample_rate: u32) {
+    fn process(&mut self, samples: &mut [f32], sample_rate: u32, _channels: usize) {
         let inc = TAU * self.rate_hz / sample_rate as f32;
         for s in samples {
             let lfo = 1.0 - self.depth * (0.5 - 0.5 * self.phase.cos());

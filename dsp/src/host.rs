@@ -72,11 +72,11 @@ impl DspHost {
         }
     }
 
-    /// Run the enabled plugins, in order, over `samples`.
-    pub fn process(&mut self, samples: &mut [f32], sample_rate: u32) {
+    /// Run the enabled plugins, in order, over `samples` (`channels` interleaved).
+    pub fn process(&mut self, samples: &mut [f32], sample_rate: u32, channels: usize) {
         for slot in &mut self.slots {
             if slot.enabled {
-                slot.plugin.process(samples, sample_rate);
+                slot.plugin.process(samples, sample_rate, channels);
             }
         }
     }
