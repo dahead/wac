@@ -1,30 +1,44 @@
 //! Playlist-window layout: tiled PLEDIT chrome, the track list (bitmap-font text
 //! in `pledit.txt` colors), and selection/current-row highlight bars.
 //!
-//! Fixed at the main window's 275×116 for now (Winamp's playlist is resizable;
-//! that's deferred). The central list background and highlights are solid fills
+//! The window is resizable (≥ 275×116): the chrome corners stay fixed while the
+//! top/side/bottom tiles repeat to fill the current size, and the visible row
+//! count grows with the height. Layout is computed from the live `(w, h)`. The
+//! central list background and highlights are solid fills
 //! ([`render::Sprite::fill`]); text glyphs come from [`skin::font`], tinted.
 
 use render::Sprite;
 
-const W: f32 = 275.0;
-const H: f32 = 116.0;
+/// Minimum (and default) window size — the classic 275×116.
+pub const MIN_W: f32 = 275.0;
+pub const MIN_H: f32 = 116.0;
 pub const TITLEBAR_H: f32 = 20.0;
 const BOTTOM_H: f32 = 38.0;
 const LEFT_W: f32 = 12.0;
 const RIGHT_W: f32 = 20.0;
-
-/// Track-list area.
-const LIST_X: f32 = LEFT_W;
-const LIST_Y: f32 = TITLEBAR_H;
-const LIST_W: f32 = W - LEFT_W - RIGHT_W;
-const LIST_H: f32 = H - TITLEBAR_H - BOTTOM_H;
 /// Row height (the bitmap font is 6px tall).
 pub const ROW_H: f32 = 6.0;
-/// Number of track rows visible at once.
-pub const VISIBLE_ROWS: usize = (LIST_H / ROW_H) as usize;
 
-const CLOSE: (f32, f32, f32, f32) = (264.0, 3.0, 9.0, 9.0);
+/// Height of the track-list area for a window of total height `h`.
+fn list_h(h: f32) -> f32 {
+    h - TITLEBAR_H - BOTTOM_H
+}
+
+/// Number of track rows visible in a window of height `h`.
+pub fn visible_rows(h: f32) -> usize {
+    (list_h(h) / ROW_H).max(0.0) as usize
+}
+
+/// Close button (top-right corner).
+fn close_rect(w: f32) -> (f32, f32, f32, f32) {
+    (w - 11.0, 3.0, 9.0, 9.0)
+}
+
+/// Resize grip (bottom-right corner).
+const GRIP: f32 = 18.0;
+fn grip_rect(w: f32, h: f32) -> (f32, f32, f32, f32) {
+    (w - GRIP, h - GRIP, GRIP, GRIP)
+}
 
 /// RGBA colors (0..1) for the playlist, derived from `pledit.txt`.
 #[derive(Debug, Clone, Copy)]
@@ -61,7 +75,9 @@ fn rgb(c: [u8; 3]) -> [f32; 4] {
 pub enum Hit {
     Close,
     TitleBar,
-    /// A visible row offset (0..VISIBLE_ROWS); caller adds `scroll`.
+    /// Bottom-right resize grip.
+    Resize,
+    /// A visible row offset (0..`visible_rows`); caller adds `scroll`.
     Row(usize),
 }
 
@@ -87,26 +103,31 @@ pub const MENU_BUTTONS: [PlButton; 5] = [
 /// Number of items in each flyout.
 pub const FLYOUT_LEN: usize = 3;
 
-const MENU_BTN_Y: f32 = 94.0;
 const MENU_BTN_H: f32 = 12.0;
 const FLY_W: f32 = 22.0;
 const FLY_H: f32 = 18.0;
 
-/// Left x of menu button `b` (and its flyout column). ADD/REM/SEL/MISC cluster at
-/// the bottom-left; LIST sits at the bottom-right.
-fn menu_btn_x(b: PlButton) -> f32 {
+/// Top y of the bottom menu-button row, for a window of height `h` (22px up from
+/// the bottom edge, matching the classic layout).
+fn menu_btn_y(h: f32) -> f32 {
+    h - 22.0
+}
+
+/// Left x of menu button `b` (and its flyout column) for a window of width `w`.
+/// ADD/REM/SEL/MISC cluster at the bottom-left; LIST sits at the bottom-right.
+fn menu_btn_x(b: PlButton, w: f32) -> f32 {
     match b {
         PlButton::Add => 11.0,
         PlButton::Remove => 40.0,
         PlButton::Select => 67.0,
         PlButton::Misc => 92.0,
-        PlButton::List => 228.0,
+        PlButton::List => w - 47.0,
     }
 }
 
 /// Top y of flyout item `i` (0 = topmost), stacked above the menu button.
-fn flyout_y(i: usize) -> f32 {
-    MENU_BTN_Y - (FLYOUT_LEN - i) as f32 * FLY_H
+fn flyout_y(i: usize, h: f32) -> f32 {
+    menu_btn_y(h) - (FLYOUT_LEN - i) as f32 * FLY_H
 }
 
 /// `(normal, selected)` sprite names for flyout item `i` of button `b`.
@@ -136,24 +157,25 @@ fn flyout_sprite(b: PlButton, i: usize) -> (&'static str, &'static str) {
     }
 }
 
-/// Which bottom menu button is under `(x, y)`, if any.
-pub fn menu_button_at(x: f32, y: f32) -> Option<PlButton> {
-    if !(MENU_BTN_Y..MENU_BTN_Y + MENU_BTN_H).contains(&y) {
+/// Which bottom menu button is under `(x, y)`, if any, for a window of size `(w, h)`.
+pub fn menu_button_at(x: f32, y: f32, w: f32, h: f32) -> Option<PlButton> {
+    let by = menu_btn_y(h);
+    if !(by..by + MENU_BTN_H).contains(&y) {
         return None;
     }
     MENU_BUTTONS
         .iter()
         .copied()
-        .find(|&b| (menu_btn_x(b)..menu_btn_x(b) + FLY_W).contains(&x))
+        .find(|&b| (menu_btn_x(b, w)..menu_btn_x(b, w) + FLY_W).contains(&x))
 }
 
 /// Which flyout item of the open menu `b` is under `(x, y)`, if any.
-pub fn flyout_item_at(b: PlButton, x: f32, y: f32) -> Option<usize> {
-    let bx = menu_btn_x(b);
+pub fn flyout_item_at(b: PlButton, x: f32, y: f32, w: f32, h: f32) -> Option<usize> {
+    let bx = menu_btn_x(b, w);
     if !(bx..bx + FLY_W).contains(&x) {
         return None;
     }
-    (0..FLYOUT_LEN).find(|&i| (flyout_y(i)..flyout_y(i) + FLY_H).contains(&y))
+    (0..FLYOUT_LEN).find(|&i| (flyout_y(i, h)..flyout_y(i, h) + FLY_H).contains(&y))
 }
 
 /// Per-frame playlist render state.
@@ -167,62 +189,63 @@ pub struct Ui<'a> {
     pub colors: Colors,
 }
 
-/// What (if anything) is under the given canvas-space point.
-pub fn hit_test(x: f32, y: f32) -> Option<Hit> {
+/// What (if anything) is under `(x, y)` in a window of size `(w, h)`.
+pub fn hit_test(x: f32, y: f32, w: f32, h: f32) -> Option<Hit> {
     let in_rect = |r: (f32, f32, f32, f32)| x >= r.0 && x < r.0 + r.2 && y >= r.1 && y < r.1 + r.3;
-    if in_rect(CLOSE) {
+    if in_rect(close_rect(w)) {
         return Some(Hit::Close);
+    }
+    if in_rect(grip_rect(w, h)) {
+        return Some(Hit::Resize);
     }
     if y < TITLEBAR_H {
         return Some(Hit::TitleBar);
     }
-    if (LIST_X..LIST_X + LIST_W).contains(&x) && (LIST_Y..LIST_Y + LIST_H).contains(&y) {
-        return Some(Hit::Row(((y - LIST_Y) / ROW_H) as usize));
+    let (lx, ly, lw, lh) = (LEFT_W, TITLEBAR_H, w - LEFT_W - RIGHT_W, list_h(h));
+    if (lx..lx + lw).contains(&x) && (ly..ly + lh).contains(&y) {
+        return Some(Hit::Row(((y - ly) / ROW_H) as usize));
     }
     None
 }
 
-/// The sprites composing the playlist window. `open_menu` (and the hovered item)
-/// draw the bottom-button flyout on top.
+/// The sprites composing the playlist window at size `(w, h)`. `open_menu` (and
+/// the hovered item) draw the bottom-button flyout on top.
 pub fn frame_sprites(
     ui: &Ui,
+    w: f32,
+    h: f32,
     open_menu: Option<PlButton>,
     menu_hover: Option<usize>,
 ) -> Vec<Sprite<'static>> {
     let mut out = Vec::new();
+    let (lx, ly, lw, lh) = (LEFT_W, TITLEBAR_H, w - LEFT_W - RIGHT_W, list_h(h));
 
     // List background fill.
-    out.push(Sprite::fill(
-        [LIST_X, LIST_Y, LIST_W, LIST_H],
-        ui.colors.normal_bg,
-    ));
+    out.push(Sprite::fill([lx, ly, lw, lh], ui.colors.normal_bg));
 
-    chrome(&mut out);
+    chrome(&mut out, w, h);
 
     // Track rows.
-    for row in 0..VISIBLE_ROWS {
+    for row in 0..visible_rows(h) {
         let idx = ui.scroll + row;
         let Some(title) = ui.titles.get(idx) else {
             break;
         };
-        let y = LIST_Y + row as f32 * ROW_H;
+        let y = ly + row as f32 * ROW_H;
         if ui.selected.get(idx).copied().unwrap_or(false) {
-            out.push(Sprite::fill(
-                [LIST_X, y, LIST_W, ROW_H],
-                ui.colors.selected_bg,
-            ));
+            out.push(Sprite::fill([lx, y, lw, ROW_H], ui.colors.selected_bg));
         }
         let tint = if ui.current == Some(idx) {
             ui.colors.current
         } else {
             ui.colors.normal
         };
-        push_text(&mut out, title, LIST_X + 2.0, y, LIST_W - 4.0, tint);
+        push_text(&mut out, title, lx + 2.0, y, lw - 4.0, tint);
     }
 
     // Open flyout (3 stacked sub-buttons above the clicked menu button).
     if let Some(b) = open_menu {
-        let bx = menu_btn_x(b);
+        let bx = menu_btn_x(b, w);
         for i in 0..FLYOUT_LEN {
             let (normal, selected) = flyout_sprite(b, i);
             let name = if menu_hover == Some(i) {
@@ -230,7 +253,7 @@ pub fn frame_sprites(
             } else {
                 normal
             };
-            push(&mut out, name, bx, flyout_y(i));
+            push(&mut out, name, bx, flyout_y(i, h));
         }
     }
     out
@@ -258,27 +281,31 @@ fn push_text(
     }
 }
 
-/// Push the tiled window chrome (active/selected variants).
-fn chrome(out: &mut Vec<Sprite<'static>>) {
+/// Push the tiled window chrome (active/selected variants) for size `(w, h)`.
+fn chrome(out: &mut Vec<Sprite<'static>>, w: f32, h: f32) {
+    let list_bottom = TITLEBAR_H + list_h(h);
     // Title bar: corners + tiled fill + centered title piece.
-    tile_h(out, "PLAYLIST_TOP_TILE_SELECTED", 0.0, W, 0.0);
+    tile_h(out, "PLAYLIST_TOP_TILE_SELECTED", 0.0, w, 0.0);
     push(out, "PLAYLIST_TOP_LEFT_SELECTED", 0.0, 0.0);
-    push(out, "PLAYLIST_TITLE_BAR_SELECTED", (W - 100.0) / 2.0, 0.0);
-    push(out, "PLAYLIST_TOP_RIGHT_CORNER_SELECTED", W - 25.0, 0.0);
+    push(out, "PLAYLIST_TITLE_BAR_SELECTED", (w - 100.0) / 2.0, 0.0);
+    push(out, "PLAYLIST_TOP_RIGHT_CORNER_SELECTED", w - 25.0, 0.0);
 
     // Side edges.
-    tile_v(out, "PLAYLIST_LEFT_TILE", 0.0, LIST_Y, LIST_Y + LIST_H);
+    tile_v(out, "PLAYLIST_LEFT_TILE", 0.0, TITLEBAR_H, list_bottom);
     tile_v(
         out,
         "PLAYLIST_RIGHT_TILE",
-        W - RIGHT_W,
-        LIST_Y,
-        LIST_Y + LIST_H,
+        w - RIGHT_W,
+        TITLEBAR_H,
+        list_bottom,
     );
 
-    // Bottom bar: the two corners span the full width (125 + 150 = 275).
-    push(out, "PLAYLIST_BOTTOM_LEFT_CORNER", 0.0, H - BOTTOM_H);
-    push(out, "PLAYLIST_BOTTOM_RIGHT_CORNER", 125.0, H - BOTTOM_H);
+    // Bottom bar: fixed corners (125 + 150 = 275 at min width) with the bottom
+    // tile filling the gap when the window is wider.
+    let by = h - BOTTOM_H;
+    push(out, "PLAYLIST_BOTTOM_LEFT_CORNER", 0.0, by);
+    tile_h(out, "PLAYLIST_BOTTOM_TILE", 125.0, w - 150.0, by);
+    push(out, "PLAYLIST_BOTTOM_RIGHT_CORNER", w - 150.0, by);
 }
 
 /// Tile a sprite horizontally to cover `[x0, x1)` at height `y`.

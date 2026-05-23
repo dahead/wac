@@ -26,7 +26,7 @@ use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
-use winit::window::{Window, WindowId};
+use winit::window::{ResizeDirection, Window, WindowId};
 
 /// Position-bar/visualizer refresh interval while playing (~20 fps).
 const TICK: Duration = Duration::from_millis(50);
@@ -155,6 +155,7 @@ fn main() {
         viz_mode: viz_mode_from_u8(config.viz_mode),
         shuffle: config.shuffle,
         repeat: config.repeat,
+        pl_size: (config.pl_width, config.pl_height),
     });
     event_loop.run_app(&mut app).expect("run event loop");
 
@@ -487,16 +488,8 @@ fn save_pl_screenshot(skin: &Skin, path: &std::path::Path) {
         })
         .collect();
 
-    let titles: Vec<String> = [
-        "winamp - it really whips the llama's ass",
-        "01 - first track",
-        "02 - another song",
-        "03 - the third one",
-        "04 - something else",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
+    let mut titles: Vec<String> = vec!["winamp - it really whips the llama's ass".to_string()];
+    titles.extend((1..=24).map(|n| format!("{n:02} - track number {n}")));
     let selected = [false, false, true, false, false];
     let ui = playlist_window::Ui {
         titles: &titles,
@@ -506,10 +499,19 @@ fn save_pl_screenshot(skin: &Skin, path: &std::path::Path) {
         colors: playlist_window::Colors::from_pledit(&skin.pledit),
     };
     // Show the Add flyout open (hovering "Add File") to exercise the menu render.
+    // Size can be overridden (WAC_PL_W/WAC_PL_H) to verify resized chrome tiling.
+    let env_px = |k: &str, d: f32| {
+        std::env::var(k)
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(d)
+    };
+    let pw = env_px("WAC_PL_W", playlist_window::MIN_W).max(playlist_window::MIN_W);
+    let ph = env_px("WAC_PL_H", playlist_window::MIN_H).max(playlist_window::MIN_H);
     let sprites =
-        playlist_window::frame_sprites(&ui, Some(playlist_window::PlButton::Add), Some(2));
-    let w = CANVAS_W as u32;
-    let h = CANVAS_H as u32;
+        playlist_window::frame_sprites(&ui, pw, ph, Some(playlist_window::PlButton::Add), Some(2));
+    let w = pw as u32;
+    let h = ph as u32;
     let rgba = render::capture_offscreen(w, h, &textures, &sprites);
     image::save_buffer(path, &rgba, w, h, image::ColorType::Rgba8).expect("write png");
     tracing::info!(path = %path.display(), "wrote playlist screenshot");
@@ -697,12 +699,11 @@ impl Playlist {
         self.anchor = self.anchor.map(|a| new_pos[a]);
     }
 
-    /// Scroll so that `i` is visible.
-    fn ensure_visible(&mut self, i: usize) {
-        let rows = playlist_window::VISIBLE_ROWS;
+    /// Scroll so that `i` is visible, given `rows` visible rows.
+    fn ensure_visible(&mut self, i: usize, rows: usize) {
         if i < self.scroll {
             self.scroll = i;
-        } else if i >= self.scroll + rows {
+        } else if rows > 0 && i >= self.scroll + rows {
             self.scroll = i + 1 - rows;
         }
     }
@@ -795,17 +796,32 @@ impl View {
     /// Create a frameless, transparent 275×116 window with its own renderer,
     /// preloaded with the skin's textures.
     fn new(event_loop: &ActiveEventLoop, skin: &Skin, title: &str) -> Self {
-        let attrs = Window::default_attributes()
+        Self::sized(event_loop, skin, title, CANVAS_W, CANVAS_H, None)
+    }
+
+    /// Like [`View::new`] but with an explicit canvas size and an optional minimum
+    /// size (which, when set, makes the window resizable).
+    fn sized(
+        event_loop: &ActiveEventLoop,
+        skin: &Skin,
+        title: &str,
+        cw: f32,
+        ch: f32,
+        min: Option<(f32, f32)>,
+    ) -> Self {
+        let mut attrs = Window::default_attributes()
             .with_title(title)
             .with_decorations(false)
             .with_transparent(true)
-            .with_resizable(false)
-            .with_inner_size(LogicalSize::new(CANVAS_W as f64, CANVAS_H as f64));
+            .with_resizable(min.is_some())
+            .with_inner_size(LogicalSize::new(cw as f64, ch as f64));
+        if let Some((mw, mh)) = min {
+            attrs = attrs.with_min_inner_size(LogicalSize::new(mw as f64, mh as f64));
+        }
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
         let scale = window.scale_factor();
         let size = window.inner_size();
-        let mut renderer =
-            render::Renderer::new(window.clone(), size.width, size.height, CANVAS_W, CANVAS_H);
+        let mut renderer = render::Renderer::new(window.clone(), size.width, size.height, cw, ch);
         upload_skin_textures(&mut renderer, skin);
         window.request_redraw();
         Self {
@@ -836,6 +852,7 @@ struct Startup {
     viz_mode: main_window::VizMode,
     shuffle: bool,
     repeat: bool,
+    pl_size: (f32, f32),
 }
 
 struct App {
@@ -887,6 +904,8 @@ struct App {
     pl_menu_hover: Option<usize>,
     /// Current keyboard modifiers (for ctrl/shift-click selection in the playlist).
     modifiers: ModifiersState,
+    /// Playlist window size in skin pixels (≥ MIN_W × MIN_H).
+    pl_size: (f32, f32),
 }
 
 impl App {
@@ -899,7 +918,7 @@ impl App {
         if let Some(i) = s.current.filter(|&i| i < playlist.tracks.len()) {
             playlist.current = Some(i);
             playlist.select_only(i);
-            playlist.ensure_visible(i);
+            playlist.ensure_visible(i, playlist_window::visible_rows(s.pl_size.1));
             if let Some(e) = &s.engine {
                 e.load(&playlist.tracks[i].path);
                 if s.auto_play {
@@ -937,6 +956,10 @@ impl App {
             pl_menu: None,
             pl_menu_hover: None,
             modifiers: ModifiersState::empty(),
+            pl_size: (
+                s.pl_size.0.max(playlist_window::MIN_W),
+                s.pl_size.1.max(playlist_window::MIN_H),
+            ),
         }
     }
 
@@ -981,6 +1004,8 @@ impl App {
             viz_mode,
             shuffle: self.shuffle,
             repeat: self.repeat,
+            pl_width: self.pl_size.0,
+            pl_height: self.pl_size.1,
             skin: Some(self.skin_path.display().to_string()),
             tracks: self
                 .playlist
@@ -1152,16 +1177,36 @@ impl App {
 
     /// Show/hide a secondary window (recreating it if it was closed).
     fn toggle_window(&mut self, event_loop: &ActiveEventLoop, kind: WinKind) {
+        // The playlist is resizable, so it gets its own constructor.
+        if matches!(kind, WinKind::Playlist) {
+            self.pl = match self.pl {
+                Some(_) => None,
+                None => Some(self.new_pl_view(event_loop)),
+            };
+            return;
+        }
         let (slot, title) = match kind {
             WinKind::Eq => (&mut self.eq, "wac — equalizer"),
-            WinKind::Playlist => (&mut self.pl, "wac — playlist"),
             WinKind::Prefs => (&mut self.prefs, "wac — dsp plugins"),
+            WinKind::Playlist => unreachable!(),
         };
         if slot.is_some() {
             *slot = None;
         } else {
             *slot = Some(View::new(event_loop, &self.skin, title));
         }
+    }
+
+    /// Create the (resizable) playlist window at the persisted size.
+    fn new_pl_view(&self, event_loop: &ActiveEventLoop) -> View {
+        View::sized(
+            event_loop,
+            &self.skin,
+            "wac — playlist",
+            self.pl_size.0,
+            self.pl_size.1,
+            Some((playlist_window::MIN_W, playlist_window::MIN_H)),
+        )
     }
 
     /// Load and play track `i`, updating selection/scroll and repainting.
@@ -1171,7 +1216,8 @@ impl App {
         }
         self.playlist.current = Some(i);
         self.playlist.select_only(i);
-        self.playlist.ensure_visible(i);
+        self.playlist
+            .ensure_visible(i, playlist_window::visible_rows(self.pl_size.1));
         if let Some(e) = &self.engine {
             e.load(&self.playlist.tracks[i].path);
             e.play();
@@ -1779,7 +1825,8 @@ impl App {
             scroll: self.playlist.scroll,
             colors,
         };
-        let sprites = playlist_window::frame_sprites(&ui, self.pl_menu, self.pl_menu_hover);
+        let (w, h) = self.pl_size;
+        let sprites = playlist_window::frame_sprites(&ui, w, h, self.pl_menu, self.pl_menu_hover);
         if let Some(v) = self.pl.as_mut() {
             v.renderer.render(&sprites);
         }
@@ -1792,6 +1839,7 @@ impl App {
     }
 
     fn pl_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
+        let (w, h) = self.pl_size;
         // An open flyout menu intercepts cursor/click input.
         if let Some(open) = self.pl_menu {
             match &event {
@@ -1800,7 +1848,7 @@ impl App {
                         v.set_cursor(*position);
                     }
                     let (x, y) = self.pl.as_ref().map_or((0.0, 0.0), |v| v.cursor);
-                    self.pl_menu_hover = playlist_window::flyout_item_at(open, x, y);
+                    self.pl_menu_hover = playlist_window::flyout_item_at(open, x, y, w, h);
                     self.redraw_pl();
                     return;
                 }
@@ -1810,11 +1858,11 @@ impl App {
                     ..
                 } => {
                     let (x, y) = self.pl.as_ref().map_or((0.0, 0.0), |v| v.cursor);
-                    if let Some(i) = playlist_window::flyout_item_at(open, x, y) {
+                    if let Some(i) = playlist_window::flyout_item_at(open, x, y, w, h) {
                         self.pl_menu = None;
                         self.pl_menu_hover = None;
                         self.playlist_flyout(open, i, event_loop);
-                    } else if let Some(b) = playlist_window::menu_button_at(x, y) {
+                    } else if let Some(b) = playlist_window::menu_button_at(x, y, w, h) {
                         // Switch to a different menu button.
                         self.pl_menu = Some(b);
                     } else {
@@ -1835,14 +1883,36 @@ impl App {
                 }
             }
             WindowEvent::Resized(size) => {
+                // Adopt the new size: resize the surface and remap the canvas so
+                // sprites stay at skin-pixel scale; the chrome tiles to fit.
                 if let Some(v) = self.pl.as_mut() {
                     v.renderer.resize(size.width, size.height);
+                    let lw = (size.width as f64 / v.scale) as f32;
+                    let lh = (size.height as f64 / v.scale) as f32;
+                    self.pl_size = (
+                        lw.max(playlist_window::MIN_W),
+                        lh.max(playlist_window::MIN_H),
+                    );
+                    v.renderer.set_canvas(self.pl_size.0, self.pl_size.1);
                 }
+                self.redraw_pl();
             }
             WindowEvent::CursorMoved { position, .. } => {
                 if let Some(v) = self.pl.as_mut() {
                     v.set_cursor(position);
                 }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let lines = match delta {
+                    winit::event::MouseScrollDelta::LineDelta(_, y) => y,
+                    winit::event::MouseScrollDelta::PixelDelta(p) => (p.y / 16.0) as f32,
+                };
+                let rows = playlist_window::visible_rows(h);
+                let max_scroll = self.playlist.tracks.len().saturating_sub(rows);
+                let delta = (-lines.round()) as i64 * 3; // 3 rows per notch
+                let new = (self.playlist.scroll as i64 + delta).clamp(0, max_scroll as i64);
+                self.playlist.scroll = new as usize;
+                self.redraw_pl();
             }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
@@ -1851,14 +1921,19 @@ impl App {
             } => {
                 let (x, y) = self.pl.as_ref().map_or((0.0, 0.0), |v| v.cursor);
                 // Bottom menu buttons open their flyout.
-                if let Some(b) = playlist_window::menu_button_at(x, y) {
+                if let Some(b) = playlist_window::menu_button_at(x, y, w, h) {
                     self.pl_menu = Some(b);
                     self.pl_menu_hover = None;
                     self.redraw_pl();
                     return;
                 }
-                match playlist_window::hit_test(x, y) {
+                match playlist_window::hit_test(x, y, w, h) {
                     Some(playlist_window::Hit::Close) => self.pl = None,
+                    Some(playlist_window::Hit::Resize) => {
+                        if let Some(v) = &self.pl {
+                            let _ = v.window.drag_resize_window(ResizeDirection::SouthEast);
+                        }
+                    }
                     Some(playlist_window::Hit::TitleBar) => {
                         if let Some(v) = &self.pl {
                             let _ = v.window.drag_window();
@@ -1896,9 +1971,10 @@ impl App {
                 // Drag-reorder: move the grabbed track to the released row.
                 if let Some(playlist_window::Hit::Row(grab_row)) = self.pl_grab {
                     let (x, y) = self.pl.as_ref().map_or((0.0, 0.0), |v| v.cursor);
-                    if let (Some(from), Some(playlist_window::Hit::Row(row))) =
-                        (self.track_at_row(grab_row), playlist_window::hit_test(x, y))
-                        && let Some(to) = self.track_at_row(row)
+                    if let (Some(from), Some(playlist_window::Hit::Row(row))) = (
+                        self.track_at_row(grab_row),
+                        playlist_window::hit_test(x, y, w, h),
+                    ) && let Some(to) = self.track_at_row(row)
                         && to != from
                     {
                         self.reorder(from, to);
@@ -2031,7 +2107,7 @@ impl ApplicationHandler for App {
         }
         self.main = Some(View::new(event_loop, &self.skin, "wac"));
         self.eq = Some(View::new(event_loop, &self.skin, "wac — equalizer"));
-        self.pl = Some(View::new(event_loop, &self.skin, "wac — playlist"));
+        self.pl = Some(self.new_pl_view(event_loop));
         self.prefs = Some(View::new(event_loop, &self.skin, "wac — dsp plugins"));
         tracing::info!(textures = self.skin.bitmaps.len(), "windows ready");
     }

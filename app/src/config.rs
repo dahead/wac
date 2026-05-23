@@ -19,6 +19,9 @@ pub struct Config {
     pub viz_mode: u8,
     pub shuffle: bool,
     pub repeat: bool,
+    /// Playlist window size in skin pixels (≥ 275×116).
+    pub pl_width: f32,
+    pub pl_height: f32,
     pub skin: Option<String>,
     /// Playlist track paths.
     pub tracks: Vec<String>,
@@ -35,6 +38,8 @@ impl Default for Config {
             viz_mode: 0,
             shuffle: false,
             repeat: false,
+            pl_width: 275.0,
+            pl_height: 116.0,
             skin: None,
             tracks: Vec::new(),
             current: None,
@@ -95,6 +100,8 @@ mod tests {
             viz_mode: 1,
             shuffle: true,
             repeat: false,
+            pl_width: 275.0,
+            pl_height: 174.0,
             skin: Some("skins/base-2.91.wsz".into()),
             tracks: vec!["a.mp3".into(), "b.mp3".into()],
             current: Some(1),
@@ -107,6 +114,7 @@ mod tests {
         assert_eq!(back.viz_mode, 1);
         assert!(back.shuffle);
         assert!(!back.repeat);
+        assert_eq!(back.pl_height, 174.0);
         assert_eq!(back.tracks, vec!["a.mp3", "b.mp3"]);
         assert_eq!(back.current, Some(1));
     }
