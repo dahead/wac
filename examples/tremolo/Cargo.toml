@@ -1,0 +1,14 @@
+[package]
+name = "wac-plugin-tremolo"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+# Built as a shared object and dropped into ~/.config/wac/plugins/ to demonstrate
+# the external-plugin path. Must be built with the same toolchain as the host.
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+dsp = { workspace = true }

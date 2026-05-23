@@ -10,6 +10,7 @@
 mod eq_window;
 mod main_window;
 mod playlist_window;
+mod prefs_window;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -70,6 +71,10 @@ fn main() {
     }
     if let Some(path) = args.shot_pl {
         save_pl_screenshot(&skin, &path);
+        return;
+    }
+    if let Some(path) = args.shot_prefs {
+        save_prefs_screenshot(&skin, &path);
         return;
     }
 
@@ -141,6 +146,21 @@ fn do_selftest(path: &Path) {
     nap(500);
     let after_seek = engine.position_secs(); // ~2.5
 
+    // DSP: list plugins, then enable the Gain plugin and confirm the level drops.
+    let plugins = engine.dsp_plugins();
+    let tap = || {
+        engine
+            .peek_samples(512)
+            .iter()
+            .fold(0.0f32, |m, s| m.max(s.abs()))
+    };
+    engine.seek(0.0);
+    nap(300);
+    let peak_dsp_off = tap();
+    engine.set_dsp_enabled(0, true); // Gain (-6 dB)
+    nap(900); // wait out the ~0.5s buffer so gained audio reaches the tap
+    let peak_dsp_on = tap();
+
     tracing::info!(
         after_play,
         after_pause,
@@ -148,6 +168,9 @@ fn do_selftest(path: &Path) {
         tap_peak,
         volume = engine.volume(),
         duration = engine.duration_secs(),
+        plugins = ?plugins,
+        peak_dsp_off,
+        peak_dsp_on,
         "selftest"
     );
 }
@@ -164,6 +187,8 @@ struct Args {
     shot_eq: Option<PathBuf>,
     /// `--shot-pl <png>`: render one playlist-window frame to a PNG and exit.
     shot_pl: Option<PathBuf>,
+    /// `--shot-prefs <png>`: render one prefs-window frame to a PNG and exit.
+    shot_prefs: Option<PathBuf>,
     /// `--press <button>`: which button to draw depressed in the shot.
     press: Option<Action>,
     /// `--probe <mp3>`: decode-only stats, then exit.
@@ -180,6 +205,7 @@ impl Args {
         let mut shot = None;
         let mut shot_eq = None;
         let mut shot_pl = None;
+        let mut shot_prefs = None;
         let mut press = None;
         let mut probe = None;
         let mut selftest = None;
@@ -199,6 +225,7 @@ impl Args {
                 "--shot" => shot = take(&mut i),
                 "--shot-eq" => shot_eq = take(&mut i),
                 "--shot-pl" => shot_pl = take(&mut i),
+                "--shot-prefs" => shot_prefs = take(&mut i),
                 "--probe" => probe = take(&mut i),
                 "--selftest" => selftest = take(&mut i),
                 "--press" => {
@@ -217,6 +244,7 @@ impl Args {
             shot,
             shot_eq,
             shot_pl,
+            shot_prefs,
             press,
             probe,
             selftest,
@@ -334,6 +362,40 @@ fn save_pl_screenshot(skin: &Skin, path: &std::path::Path) {
     let rgba = render::capture_offscreen(w, h, &textures, &sprites);
     image::save_buffer(path, &rgba, w, h, image::ColorType::Rgba8).expect("write png");
     tracing::info!(path = %path.display(), "wrote playlist screenshot");
+}
+
+/// Render the prefs (DSP plugins) window once headlessly to a PNG.
+fn save_prefs_screenshot(skin: &Skin, path: &std::path::Path) {
+    let font_mask = skin
+        .bitmap(skin::font::SHEET)
+        .map(|b| font_alpha_mask(&b.rgba));
+    let textures: Vec<(&str, &[u8], u32, u32)> = skin
+        .bitmaps
+        .iter()
+        .map(|(k, b)| {
+            let bytes = if *k == skin::font::SHEET {
+                font_mask.as_deref().unwrap_or(&b.rgba)
+            } else {
+                b.rgba.as_slice()
+            };
+            (*k, bytes, b.width, b.height)
+        })
+        .collect();
+    let plugins = [
+        ("Gain (-6 dB)".to_string(), true),
+        ("Reverb".to_string(), false),
+        ("Tremolo (example)".to_string(), true),
+    ];
+    let ui = prefs_window::Ui {
+        plugins: &plugins,
+        selected: Some(1),
+    };
+    let sprites = prefs_window::frame_sprites(&ui);
+    let w = CANVAS_W as u32;
+    let h = CANVAS_H as u32;
+    let rgba = render::capture_offscreen(w, h, &textures, &sprites);
+    image::save_buffer(path, &rgba, w, h, image::ColorType::Rgba8).expect("write png");
+    tracing::info!(path = %path.display(), "wrote prefs screenshot");
 }
 
 /// One playlist entry.
@@ -479,6 +541,7 @@ struct App {
     main: Option<View>,
     eq: Option<View>,
     pl: Option<View>,
+    prefs: Option<View>,
     /// Main window: what the mouse is grabbing (button press or slider drag).
     main_grab: Option<Hit>,
     /// Position fraction while dragging the main position bar.
@@ -487,6 +550,9 @@ struct App {
     eq_grab: Option<eq_window::Hit>,
     /// Playlist window: row/control currently grabbed.
     pl_grab: Option<playlist_window::Hit>,
+    /// Prefs window: row/control currently grabbed, and the selected plugin row.
+    prefs_grab: Option<prefs_window::Hit>,
+    prefs_selected: Option<usize>,
     /// Last row click (index, time) for double-click detection.
     last_click: Option<(usize, Instant)>,
     /// Latches `engine.is_finished()` so a track only auto-advances once.
@@ -519,10 +585,13 @@ impl App {
             main: None,
             eq: None,
             pl: None,
+            prefs: None,
             main_grab: None,
             main_scrub: 0.0,
             eq_grab: None,
             pl_grab: None,
+            prefs_grab: None,
+            prefs_selected: None,
             last_click: None,
             was_finished: false,
             viz_mode: main_window::VizMode::default(),
@@ -993,6 +1062,93 @@ impl App {
         }
         self.playlist.selected = Some(to);
     }
+
+    // --- prefs (DSP plugins) window ---
+
+    fn redraw_prefs(&mut self) {
+        let plugins = self
+            .engine
+            .as_ref()
+            .map(AudioEngine::dsp_plugins)
+            .unwrap_or_default();
+        let ui = prefs_window::Ui {
+            plugins: &plugins,
+            selected: self.prefs_selected,
+        };
+        if let Some(v) = self.prefs.as_mut() {
+            v.renderer.render(&prefs_window::frame_sprites(&ui));
+        }
+    }
+
+    fn prefs_event(&mut self, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => self.prefs = None,
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                if let Some(v) = self.prefs.as_mut() {
+                    v.scale = scale_factor;
+                }
+            }
+            WindowEvent::Resized(size) => {
+                if let Some(v) = self.prefs.as_mut() {
+                    v.renderer.resize(size.width, size.height);
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                if let Some(v) = self.prefs.as_mut() {
+                    v.set_cursor(position);
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => {
+                let (x, y) = self.prefs.as_ref().map_or((0.0, 0.0), |v| v.cursor);
+                let count = self.engine.as_ref().map_or(0, |e| e.dsp_plugins().len());
+                match prefs_window::hit_test(x, y) {
+                    Some(prefs_window::Hit::Close) => self.prefs = None,
+                    Some(prefs_window::Hit::TitleBar) => {
+                        if let Some(v) = &self.prefs {
+                            let _ = v.window.drag_window();
+                        }
+                    }
+                    Some(prefs_window::Hit::Row(r)) if r < count => {
+                        self.prefs_selected = Some(r);
+                        self.prefs_grab = Some(prefs_window::Hit::Row(r));
+                        self.redraw_prefs();
+                    }
+                    _ => {}
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } => {
+                if let (Some(prefs_window::Hit::Row(from)), Some(e)) =
+                    (self.prefs_grab.take(), &self.engine)
+                {
+                    let plugins = e.dsp_plugins();
+                    let (x, y) = self.prefs.as_ref().map_or((0.0, 0.0), |v| v.cursor);
+                    match prefs_window::hit_test(x, y) {
+                        // Released on the same row → toggle that plugin.
+                        Some(prefs_window::Hit::Row(to)) if to == from && from < plugins.len() => {
+                            e.set_dsp_enabled(from, !plugins[from].1);
+                        }
+                        // Released on a different valid row → reorder the chain.
+                        Some(prefs_window::Hit::Row(to)) if to < plugins.len() => {
+                            e.dsp_swap(from, to);
+                            self.prefs_selected = Some(to);
+                        }
+                        _ => {}
+                    }
+                }
+                self.redraw_prefs();
+            }
+            WindowEvent::RedrawRequested => self.redraw_prefs(),
+            _ => {}
+        }
+    }
 }
 
 /// New index of an item originally at `c` after moving `from` → `to`.
@@ -1016,6 +1172,7 @@ impl ApplicationHandler for App {
         self.main = Some(View::new(event_loop, &self.skin, "wac"));
         self.eq = Some(View::new(event_loop, &self.skin, "wac — equalizer"));
         self.pl = Some(View::new(event_loop, &self.skin, "wac — playlist"));
+        self.prefs = Some(View::new(event_loop, &self.skin, "wac — dsp plugins"));
         tracing::info!(textures = self.skin.bitmaps.len(), "windows ready");
     }
 
@@ -1026,6 +1183,8 @@ impl ApplicationHandler for App {
             self.eq_event(event);
         } else if self.pl.as_ref().is_some_and(|v| v.window.id() == id) {
             self.pl_event(event);
+        } else if self.prefs.as_ref().is_some_and(|v| v.window.id() == id) {
+            self.prefs_event(event);
         }
     }
 

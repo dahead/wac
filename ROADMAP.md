@@ -16,6 +16,7 @@ Standing constraints that apply to every phase: **Wayland-first** (no global win
 | 7 | **Spectrum** | Visualizer reacts to the audio. |
 | 8 | **Pipeline** | DSP plugins load and process post-EQ. |
 | 9 | **Burnish** | Fonts, marquee, shade mode, hot-swap, config. |
+| 10 | **Conjure** | Right-click context menus drive every action. |
 
 ---
 
@@ -98,17 +99,33 @@ Test corpus lives in `skins/` (6 real `.wsz` files). They already expose the thr
 
 **Deferred:** per-pixel oscilloscope line interpolation (currently one dot per column), peak-hold dots, the playlist mini-visualizer.
 
-## Phase 8 — Pipeline
+## Phase 8 — Pipeline ✅ done
 
 (`dsp` + `audio` + `app`) `DspPlugin` trait (`process(&mut [f32], sample_rate)`); `libloading` loader for `.so` files in `~/.config/wac/plugins/`; insert plugins **post-EQ**. Ship built-in reference plugins (gain, simple reverb). Plugin list UI in a prefs window.
 
 **Exit:** a built-in and an external `.so` plugin both load and audibly process; enabling/disabling/reordering plugins works live.
+
+**Status:** `dsp` crate — built-in `Gain` + `Reverb`, a `DspHost` (ordered chain, enable/disable, swap), a `libloading` `.so` loader, and an `export_plugin!` macro (C-ABI `wac_dsp_create`). The chain runs in the decoder thread as `decode → resample → EQ → DSP → buffer`; the engine publishes the plugin list and takes enable/swap commands. App has a 4th window (`prefs_window.rs`) listing plugins with click-to-toggle + drag-to-reorder. An example external plugin lives at `examples/tremolo` (a cdylib). Verified: built-in Gain halves the level when enabled (`--selftest`: 0.0252 → 0.0126), the external Tremolo `.so` loads, and `--shot-prefs` renders the manager.
+
+**Caveats/deferred:** the prefs window uses a simple self-drawn panel (not GEN/GENEX chrome); all four windows open at launch (on-demand open/close arrives with **Conjure**'s menus); plugin ABI requires the same toolchain as the host.
 
 ## Phase 9 — Burnish
 
 (all) Bitmap fonts (`numbers.bmp`, `text.bmp`), marquee title scroll, shade mode, skin hot-swap, config persistence. The catch-all for fit-and-finish.
 
 **Exit:** skin can be hot-swapped at runtime; window/EQ/volume/playlist state persists across restarts; title marquee and shade mode match Winamp behavior.
+
+## Phase 10 — Conjure
+
+(`app`) Right-click context menus that expose the full action set, since the skin's tiny inline buttons can't cover everything. Menus are drawn by us (not native), positioned at the cursor (Wayland-friendly — they're popups relative to the window).
+
+- **Playlist menu** (Add: File / Directory / URL; Remove: selected / all / crop; Select: all / none / invert; Sort; misc) — wire the inert PLEDIT button bar actions here too.
+- **Main-window / Options menu** (the title-bar options button): playback controls, repeat/shuffle toggles, time-display mode, EQ/playlist window toggles, skin selection, preferences, exit.
+- **Add File / Add Directory** open a file picker (`rfd`) and enqueue into the playlist.
+
+**Exit:** right-clicking each window opens a contextual menu; Add File / Add Directory enqueue tracks; the menu items invoke their real actions (or are explicitly greyed-out as not-yet-implemented).
+
+**Depends on:** **Tracklist** (playlist actions) and benefits from **Burnish** (a file picker + config); independent of **Pipeline**. Likely needs a file-dialog dependency (`rfd`) and a small immediate-mode menu renderer (reusing the bitmap font + tint fills).
 
 ---
 
