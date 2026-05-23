@@ -10,22 +10,37 @@
 //! toolchain — the boundary passes a `Box<dyn DspPlugin>`, whose vtable layout is
 //! not a stable ABI.
 
+mod biquad;
 mod builtin;
+mod dynamics;
 mod host;
+mod modulation;
+mod stereo;
+mod tone;
 
 pub use builtin::{Gain, Reverb};
+pub use dynamics::{Compressor, Limiter, NoiseGate};
 pub use host::DspHost;
+pub use modulation::{Chorus, Echo, Flanger, Phaser};
+pub use stereo::{Mono, StereoWidener, VocalRemover};
+pub use tone::{BassBoost, Bitcrusher, Overdrive, TrebleBoost};
 
 /// A processing stage in the audio chain.
 ///
 /// Implementors mutate interleaved `f32` samples in place. `process` runs on the
-/// real-time audio thread, so implementations must not allocate, lock, or block.
+/// real-time audio thread, so implementations must not allocate, lock, or block
+/// on the steady-state path (one-time setup on the first buffer — e.g. sizing a
+/// delay line once the channel count is known — is acceptable).
+///
+/// `samples` is interleaved with `channels` channels: sample `i` belongs to
+/// channel `i % channels`. Effects that don't care about channels can ignore it.
 pub trait DspPlugin: Send {
     /// Human-readable name shown in the plugin list UI.
     fn name(&self) -> &str;
 
-    /// Process one buffer of interleaved samples in place at the given sample rate (Hz).
-    fn process(&mut self, samples: &mut [f32], sample_rate: u32);
+    /// Process one buffer of interleaved samples in place, at `sample_rate` (Hz)
+    /// with `channels` interleaved channels.
+    fn process(&mut self, samples: &mut [f32], sample_rate: u32, channels: usize);
 }
 
 /// Export a `DspPlugin` from a cdylib as a loadable wac plugin.

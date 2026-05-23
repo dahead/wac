@@ -570,14 +570,30 @@ fn save_prefs_screenshot(skin: &Skin, path: &std::path::Path) {
             (*k, bytes, b.width, b.height)
         })
         .collect();
-    let plugins = [
-        ("Gain (-6 dB)".to_string(), true),
-        ("Reverb".to_string(), false),
-        ("Tremolo (example)".to_string(), true),
+    let names = [
+        "Gain (-6 dB)",
+        "Bass Boost",
+        "Treble Boost",
+        "Overdrive",
+        "Bitcrusher",
+        "Echo",
+        "Chorus",
+        "Flanger",
+        "Phaser",
+        "Reverb",
+        "Compressor",
+        "Limiter",
+        "Noise Gate",
     ];
+    let plugins: Vec<(String, bool)> = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.to_string(), i % 3 == 0))
+        .collect();
     let ui = prefs_window::Ui {
         plugins: &plugins,
-        selected: Some(1),
+        selected: Some(3),
+        scroll: 0,
     };
     let sprites = prefs_window::frame_sprites(&ui);
     let w = CANVAS_W as u32;
@@ -969,6 +985,8 @@ struct App {
     /// Prefs window: row/control currently grabbed, and the selected plugin row.
     prefs_grab: Option<prefs_window::Hit>,
     prefs_selected: Option<usize>,
+    /// First visible row of the (scrollable) prefs plugin list.
+    prefs_scroll: usize,
     /// Last row click (index, time) for double-click detection.
     last_click: Option<(usize, Instant)>,
     /// Latches `engine.is_finished()` so a track only auto-advances once.
@@ -1036,6 +1054,7 @@ impl App {
             pl_grab: None,
             prefs_grab: None,
             prefs_selected: None,
+            prefs_scroll: 0,
             last_click: None,
             was_finished: false,
             viz_mode: s.viz_mode,
@@ -2247,6 +2266,7 @@ impl App {
         let ui = prefs_window::Ui {
             plugins: &plugins,
             selected: self.prefs_selected,
+            scroll: self.prefs_scroll,
         };
         if let Some(v) = self.prefs.as_mut() {
             v.renderer.render(&prefs_window::frame_sprites(&ui));
@@ -2254,6 +2274,9 @@ impl App {
     }
 
     fn prefs_event(&mut self, event: WindowEvent) {
+        let count = self.engine.as_ref().map_or(0, |e| e.dsp_plugins().len());
+        // Map a hit's visible row offset to an absolute plugin index.
+        let abs = |r: usize| r + self.prefs_scroll;
         match event {
             WindowEvent::CloseRequested => self.prefs = None,
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
@@ -2271,13 +2294,22 @@ impl App {
                     v.set_cursor(position);
                 }
             }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let lines = match delta {
+                    winit::event::MouseScrollDelta::LineDelta(_, y) => y,
+                    winit::event::MouseScrollDelta::PixelDelta(p) => (p.y / 16.0) as f32,
+                };
+                let max = count.saturating_sub(prefs_window::VISIBLE_ROWS);
+                let new = (self.prefs_scroll as i64 - lines.round() as i64).clamp(0, max as i64);
+                self.prefs_scroll = new as usize;
+                self.redraw_prefs();
+            }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
                 ..
             } => {
                 let (x, y) = self.prefs.as_ref().map_or((0.0, 0.0), |v| v.cursor);
-                let count = self.engine.as_ref().map_or(0, |e| e.dsp_plugins().len());
                 match prefs_window::hit_test(x, y) {
                     Some(prefs_window::Hit::Close) => self.prefs = None,
                     Some(prefs_window::Hit::TitleBar) => {
@@ -2285,9 +2317,9 @@ impl App {
                             let _ = v.window.drag_window();
                         }
                     }
-                    Some(prefs_window::Hit::Row(r)) if r < count => {
-                        self.prefs_selected = Some(r);
-                        self.prefs_grab = Some(prefs_window::Hit::Row(r));
+                    Some(prefs_window::Hit::Row(r)) if abs(r) < count => {
+                        self.prefs_selected = Some(abs(r));
+                        self.prefs_grab = Some(prefs_window::Hit::Row(abs(r)));
                         self.redraw_prefs();
                     }
                     _ => {}
@@ -2303,7 +2335,10 @@ impl App {
                 {
                     let plugins = e.dsp_plugins();
                     let (x, y) = self.prefs.as_ref().map_or((0.0, 0.0), |v| v.cursor);
-                    match prefs_window::hit_test(x, y) {
+                    match prefs_window::hit_test(x, y).map(|h| match h {
+                        prefs_window::Hit::Row(r) => prefs_window::Hit::Row(abs(r)),
+                        other => other,
+                    }) {
                         // Released on the same row → toggle that plugin.
                         Some(prefs_window::Hit::Row(to)) if to == from && from < plugins.len() => {
                             e.set_dsp_enabled(from, !plugins[from].1);

@@ -402,9 +402,24 @@ fn decoder_thread(rx: mpsc::Receiver<Command>, shared: Arc<Shared>) {
     let mut scratch: Vec<f32> = Vec::new();
 
     // Build the DSP chain: built-in plugins + any external `.so`s, then publish.
+    // All start disabled; the user toggles them in the DSP plugins window.
     let mut dsp = dsp::DspHost::new();
     dsp.add(Box::new(dsp::Gain::default()));
+    dsp.add(Box::new(dsp::BassBoost::new()));
+    dsp.add(Box::new(dsp::TrebleBoost::new()));
+    dsp.add(Box::new(dsp::Overdrive::default()));
+    dsp.add(Box::new(dsp::Bitcrusher::default()));
+    dsp.add(Box::new(dsp::Echo::new()));
+    dsp.add(Box::new(dsp::Chorus::new()));
+    dsp.add(Box::new(dsp::Flanger::new()));
+    dsp.add(Box::new(dsp::Phaser::new()));
     dsp.add(Box::new(dsp::Reverb::default()));
+    dsp.add(Box::new(dsp::Compressor::new()));
+    dsp.add(Box::new(dsp::Limiter::new()));
+    dsp.add(Box::new(dsp::NoiseGate::new()));
+    dsp.add(Box::new(dsp::StereoWidener::default()));
+    dsp.add(Box::new(dsp::VocalRemover::new()));
+    dsp.add(Box::new(dsp::Mono::new()));
     dsp.load_dir(&plugin_dir());
     *shared.dsp_list.lock().unwrap() = dsp.list();
 
@@ -446,7 +461,7 @@ fn decoder_thread(rx: mpsc::Receiver<Command>, shared: Arc<Shared>) {
             if produced {
                 // Chain: decode → resample → EQ → DSP → buffer.
                 eq.process(&mut scratch);
-                dsp.process(&mut scratch, out_rate);
+                dsp.process(&mut scratch, out_rate, out_ch);
                 shared.buffer.lock().unwrap().extend(scratch.drain(..));
             } else {
                 // Decoder reached EOF. Keep `playing` set so the buffered tail

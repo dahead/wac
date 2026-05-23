@@ -8,10 +8,13 @@
 use render::Sprite;
 
 const W: f32 = 275.0;
+const H: f32 = 116.0;
 pub const TITLEBAR_H: f32 = 14.0;
 const ROW_H: f32 = 9.0;
 const LIST_Y: f32 = 18.0;
 const PAD: f32 = 6.0;
+/// Rows visible at once (the list scrolls when there are more plugins).
+pub const VISIBLE_ROWS: usize = ((H - LIST_Y) / ROW_H) as usize;
 
 const CLOSE: (f32, f32, f32, f32) = (264.0, 3.0, 9.0, 9.0);
 
@@ -37,6 +40,8 @@ pub struct Ui<'a> {
     /// Plugins as `(name, enabled)`, in chain order.
     pub plugins: &'a [(String, bool)],
     pub selected: Option<usize>,
+    /// Index of the first visible row.
+    pub scroll: usize,
 }
 
 /// Which row a y-coordinate maps to (regardless of plugin count).
@@ -62,12 +67,16 @@ pub fn hit_test(x: f32, y: f32) -> Option<Hit> {
 /// The sprites composing the prefs window for the current state.
 pub fn frame_sprites(ui: &Ui) -> Vec<Sprite<'static>> {
     let mut out = Vec::new();
-    out.push(Sprite::fill([0.0, 0.0, W, 116.0], BG));
+    out.push(Sprite::fill([0.0, 0.0, W, H], BG));
     out.push(Sprite::fill([0.0, 0.0, W, TITLEBAR_H], TITLE_BG));
     push_text(&mut out, "DSP PLUGINS", PAD, 4.0, TEXT_TITLE);
 
-    for (i, (name, enabled)) in ui.plugins.iter().enumerate() {
-        let y = LIST_Y + i as f32 * ROW_H;
+    for row in 0..VISIBLE_ROWS {
+        let i = ui.scroll + row;
+        let Some((name, enabled)) = ui.plugins.get(i) else {
+            break;
+        };
+        let y = LIST_Y + row as f32 * ROW_H;
         if ui.selected == Some(i) {
             out.push(Sprite::fill(
                 [PAD - 2.0, y - 1.0, W - 2.0 * PAD + 4.0, ROW_H],
