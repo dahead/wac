@@ -25,7 +25,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{Key, NamedKey};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId};
 
 /// Position-bar/visualizer refresh interval while playing (~20 fps).
@@ -173,7 +173,16 @@ enum MenuAction {
     AddFile,
     AddDir,
     RemoveSelected,
+    CropToSelection,
     ClearPlaylist,
+    SelectAll,
+    SelectNone,
+    InvertSelection,
+    SortByTitle,
+    FileInfo,
+    NewList,
+    SaveList,
+    LoadList,
     ToggleEq,
     TogglePlaylist,
     TogglePrefs,
@@ -377,6 +386,10 @@ fn parse_action(name: &str) -> Option<Action> {
         "next" => Action::Next,
         "eject" => Action::Eject,
         "close" => Action::Close,
+        "shuffle" => Action::Shuffle,
+        "repeat" => Action::Repeat,
+        "eq" => Action::EqToggle,
+        "playlist" | "pl" => Action::PlToggle,
         _ => return None,
     })
 }
@@ -484,10 +497,11 @@ fn save_pl_screenshot(skin: &Skin, path: &std::path::Path) {
     .iter()
     .map(|s| s.to_string())
     .collect();
+    let selected = [false, false, true, false, false];
     let ui = playlist_window::Ui {
         titles: &titles,
         current: Some(1),
-        selected: Some(2),
+        selected: &selected,
         scroll: 0,
         colors: playlist_window::Colors::from_pledit(&skin.pledit),
     };
@@ -548,8 +562,10 @@ struct Playlist {
     tracks: Vec<Track>,
     /// Index of the currently-playing track.
     current: Option<usize>,
-    /// Index of the selected (highlighted) row.
-    selected: Option<usize>,
+    /// Set of selected (highlighted) row indices.
+    selected: std::collections::BTreeSet<usize>,
+    /// Anchor row for shift-click range selection.
+    anchor: Option<usize>,
     /// First visible row.
     scroll: usize,
 }
@@ -557,6 +573,128 @@ struct Playlist {
 impl Playlist {
     fn titles(&self) -> Vec<String> {
         self.tracks.iter().map(|t| t.title.clone()).collect()
+    }
+
+    /// Per-track selection flags (length = `tracks.len()`), for rendering.
+    fn selection_flags(&self) -> Vec<bool> {
+        (0..self.tracks.len())
+            .map(|i| self.selected.contains(&i))
+            .collect()
+    }
+
+    /// Replace the selection with just row `i` (plain click).
+    fn select_only(&mut self, i: usize) {
+        self.selected.clear();
+        self.selected.insert(i);
+        self.anchor = Some(i);
+    }
+
+    /// Toggle row `i` in the selection (ctrl-click).
+    fn select_toggle(&mut self, i: usize) {
+        if !self.selected.remove(&i) {
+            self.selected.insert(i);
+        }
+        self.anchor = Some(i);
+    }
+
+    /// Select the range from the anchor to `i` inclusive (shift-click).
+    fn select_range(&mut self, i: usize) {
+        let a = self.anchor.unwrap_or(i);
+        let (lo, hi) = (a.min(i), a.max(i));
+        self.selected.clear();
+        self.selected.extend(lo..=hi);
+    }
+
+    fn select_all(&mut self) {
+        self.selected = (0..self.tracks.len()).collect();
+    }
+
+    fn select_none(&mut self) {
+        self.selected.clear();
+        self.anchor = None;
+    }
+
+    fn invert_selection(&mut self) {
+        self.selected = (0..self.tracks.len())
+            .filter(|i| !self.selected.contains(i))
+            .collect();
+    }
+
+    /// Keep only rows where `keep[i]`, remapping current/selection/anchor/scroll.
+    fn retain_by(&mut self, keep: &[bool]) {
+        let mut new_index = vec![None; keep.len()];
+        let mut n = 0;
+        for (i, &k) in keep.iter().enumerate() {
+            if k {
+                new_index[i] = Some(n);
+                n += 1;
+            }
+        }
+        let mut idx = 0;
+        self.tracks.retain(|_| {
+            let k = keep[idx];
+            idx += 1;
+            k
+        });
+        self.current = self.current.and_then(|c| new_index[c]);
+        self.selected = self.selected.iter().filter_map(|&i| new_index[i]).collect();
+        self.anchor = self.anchor.and_then(|a| new_index[a]);
+        let len = self.tracks.len();
+        if len == 0 {
+            self.scroll = 0;
+        } else if self.scroll >= len {
+            self.scroll = len - 1;
+        }
+    }
+
+    /// Remove the selected rows.
+    fn remove_selected(&mut self) {
+        if self.selected.is_empty() {
+            return;
+        }
+        let keep: Vec<bool> = (0..self.tracks.len())
+            .map(|i| !self.selected.contains(&i))
+            .collect();
+        self.retain_by(&keep);
+    }
+
+    /// Crop to the selection (remove everything *not* selected).
+    fn crop_to_selection(&mut self) {
+        if self.selected.is_empty() {
+            return;
+        }
+        let keep: Vec<bool> = (0..self.tracks.len())
+            .map(|i| self.selected.contains(&i))
+            .collect();
+        self.retain_by(&keep);
+    }
+
+    fn clear(&mut self) {
+        self.tracks.clear();
+        self.current = None;
+        self.selected.clear();
+        self.anchor = None;
+        self.scroll = 0;
+    }
+
+    /// Sort the tracks by a key derived from each track, keeping current/selection
+    /// pointing at the same tracks.
+    fn sort_by_key<K: Ord>(&mut self, key: impl Fn(&Track) -> K) {
+        let mut order: Vec<usize> = (0..self.tracks.len()).collect();
+        order.sort_by(|&a, &b| key(&self.tracks[a]).cmp(&key(&self.tracks[b])));
+        // new_pos[old_index] = new_index.
+        let mut new_pos = vec![0usize; order.len()];
+        for (new_idx, &old_idx) in order.iter().enumerate() {
+            new_pos[old_idx] = new_idx;
+        }
+        let mut taken: Vec<Option<Track>> = self.tracks.drain(..).map(Some).collect();
+        self.tracks = order
+            .iter()
+            .map(|&old| taken[old].take().unwrap())
+            .collect();
+        self.current = self.current.map(|c| new_pos[c]);
+        self.selected = self.selected.iter().map(|&i| new_pos[i]).collect();
+        self.anchor = self.anchor.map(|a| new_pos[a]);
     }
 
     /// Scroll so that `i` is visible.
@@ -747,6 +885,8 @@ struct App {
     /// Playlist flyout menu: which button is open and the hovered sub-item.
     pl_menu: Option<playlist_window::PlButton>,
     pl_menu_hover: Option<usize>,
+    /// Current keyboard modifiers (for ctrl/shift-click selection in the playlist).
+    modifiers: ModifiersState,
 }
 
 impl App {
@@ -758,7 +898,7 @@ impl App {
         // Restore/select the current track; auto-play only when asked (CLI --play).
         if let Some(i) = s.current.filter(|&i| i < playlist.tracks.len()) {
             playlist.current = Some(i);
-            playlist.selected = Some(i);
+            playlist.select_only(i);
             playlist.ensure_visible(i);
             if let Some(e) = &s.engine {
                 e.load(&playlist.tracks[i].path);
@@ -796,6 +936,7 @@ impl App {
             menu: None,
             pl_menu: None,
             pl_menu_hover: None,
+            modifiers: ModifiersState::empty(),
         }
     }
 
@@ -925,14 +1066,25 @@ impl App {
         event_loop: &ActiveEventLoop,
     ) {
         use playlist_window::PlButton as B;
-        match (b, i) {
-            (B::Add, 1) => self.invoke(MenuAction::AddDir, event_loop),
-            (B::Add, 2) => self.invoke(MenuAction::AddFile, event_loop),
-            (B::Remove, 0) => self.invoke(MenuAction::ClearPlaylist, event_loop),
-            (B::Remove, 2) => self.invoke(MenuAction::RemoveSelected, event_loop),
-            (B::Select, 1) => self.playlist.selected = None, // "select none"
-            _ => {} // URL / crop / invert / select-all / sort / info / misc: not yet implemented
-        }
+        // Flyout item order (0 = topmost) matches `flyout_sprite` in playlist_window.
+        let action = match (b, i) {
+            (B::Add, 0) => return, // Add URL: not supported (local files only)
+            (B::Add, 1) => MenuAction::AddDir,
+            (B::Add, _) => MenuAction::AddFile,
+            (B::Remove, 0) => MenuAction::ClearPlaylist,
+            (B::Remove, 1) => MenuAction::CropToSelection,
+            (B::Remove, _) => MenuAction::RemoveSelected,
+            (B::Select, 0) => MenuAction::InvertSelection,
+            (B::Select, 1) => MenuAction::SelectNone,
+            (B::Select, _) => MenuAction::SelectAll,
+            (B::Misc, 0) => MenuAction::SortByTitle,
+            (B::Misc, 1) => MenuAction::FileInfo,
+            (B::Misc, _) => return, // misc options: nothing yet
+            (B::List, 0) => MenuAction::NewList,
+            (B::List, 1) => MenuAction::SaveList,
+            (B::List, _) => MenuAction::LoadList,
+        };
+        self.invoke(action, event_loop);
     }
 
     /// Invoke a menu action.
@@ -955,30 +1107,33 @@ impl App {
                     self.playlist.tracks.extend(collect_tracks(&[d]));
                 }
             }
-            MenuAction::RemoveSelected => {
-                if let Some(i) = self
-                    .playlist
-                    .selected
-                    .filter(|&i| i < self.playlist.tracks.len())
-                {
-                    self.playlist.tracks.remove(i);
-                    self.playlist.current = match self.playlist.current {
-                        Some(c) if c == i => None,
-                        Some(c) if c > i => Some(c - 1),
-                        other => other,
-                    };
-                    self.playlist.selected = (!self.playlist.tracks.is_empty())
-                        .then(|| i.min(self.playlist.tracks.len() - 1));
-                }
-            }
+            MenuAction::RemoveSelected => self.playlist.remove_selected(),
+            MenuAction::CropToSelection => self.playlist.crop_to_selection(),
             MenuAction::ClearPlaylist => {
-                self.playlist.tracks.clear();
-                self.playlist.current = None;
-                self.playlist.selected = None;
+                self.playlist.clear();
                 if let Some(e) = &self.engine {
                     e.stop();
                 }
             }
+            MenuAction::SelectAll => self.playlist.select_all(),
+            MenuAction::SelectNone => self.playlist.select_none(),
+            MenuAction::InvertSelection => self.playlist.invert_selection(),
+            MenuAction::SortByTitle => self.playlist.sort_by_key(|t| t.title.to_lowercase()),
+            MenuAction::FileInfo => {
+                for &i in &self.playlist.selected {
+                    if let Some(t) = self.playlist.tracks.get(i) {
+                        tracing::info!(index = i, title = %t.title, path = %t.path.display(), "file info");
+                    }
+                }
+            }
+            MenuAction::NewList => {
+                self.playlist.clear();
+                if let Some(e) = &self.engine {
+                    e.stop();
+                }
+            }
+            MenuAction::SaveList => self.save_playlist(),
+            MenuAction::LoadList => self.load_playlist(),
             MenuAction::ToggleEq => self.toggle_window(event_loop, WinKind::Eq),
             MenuAction::TogglePlaylist => self.toggle_window(event_loop, WinKind::Playlist),
             MenuAction::TogglePrefs => self.toggle_window(event_loop, WinKind::Prefs),
@@ -1015,7 +1170,7 @@ impl App {
             return;
         }
         self.playlist.current = Some(i);
-        self.playlist.selected = Some(i);
+        self.playlist.select_only(i);
         self.playlist.ensure_visible(i);
         if let Some(e) = &self.engine {
             e.load(&self.playlist.tracks[i].path);
@@ -1027,6 +1182,56 @@ impl App {
         if let Some(v) = &self.pl {
             v.request_redraw();
         }
+    }
+
+    /// Save the playlist to an `.m3u` file chosen via a save dialog (EXTM3U).
+    fn save_playlist(&self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Playlist", &["m3u", "m3u8"])
+            .set_file_name("playlist.m3u")
+            .save_file()
+        else {
+            return;
+        };
+        let mut text = String::from("#EXTM3U\n");
+        for t in &self.playlist.tracks {
+            text.push_str(&format!("#EXTINF:-1,{}\n{}\n", t.title, t.path.display()));
+        }
+        if let Err(e) = std::fs::write(&path, text) {
+            tracing::warn!(path = %path.display(), error = %e, "failed to save playlist");
+        }
+    }
+
+    /// Replace the playlist with tracks loaded from an `.m3u` chosen via a dialog.
+    fn load_playlist(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Playlist", &["m3u", "m3u8"])
+            .pick_file()
+        else {
+            return;
+        };
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            tracing::warn!(path = %path.display(), "failed to read playlist");
+            return;
+        };
+        let base = path.parent();
+        let tracks: Vec<Track> = text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(|l| {
+                let p = PathBuf::from(l);
+                // Resolve relative entries against the playlist's directory.
+                let p = if p.is_absolute() {
+                    p
+                } else {
+                    base.map_or_else(|| p.clone(), |b| b.join(&p))
+                };
+                track_from(p)
+            })
+            .collect();
+        self.playlist.clear();
+        self.playlist.tracks = tracks;
     }
 
     /// Advance to the next track when the current one ends, honoring shuffle and
@@ -1219,11 +1424,17 @@ impl App {
                 }
             }
             Action::Eject => {
-                // No file dialog yet (Burnish); restart the selected/first track.
-                if let Some(i) = self.playlist.selected.or(self.playlist.current) {
-                    self.play_index(i);
-                } else {
-                    tracing::info!("eject: no tracks (pass --play <mp3|dir>)");
+                // Add files via a dialog (Winamp's eject opens the file picker).
+                let files = rfd::FileDialog::new().pick_files();
+                if let Some(files) = files {
+                    let was_empty = self.playlist.tracks.is_empty();
+                    self.playlist
+                        .tracks
+                        .extend(files.into_iter().map(track_from));
+                    // If nothing was playing, start the first newly-added track.
+                    if was_empty && !self.playlist.tracks.is_empty() {
+                        self.play_index(0);
+                    }
                 }
             }
             Action::Minimize => {
@@ -1559,11 +1770,12 @@ impl App {
 
     fn redraw_pl(&mut self) {
         let titles = self.playlist.titles();
+        let selected = self.playlist.selection_flags();
         let colors = playlist_window::Colors::from_pledit(&self.skin.pledit);
         let ui = playlist_window::Ui {
             titles: &titles,
             current: self.playlist.current,
-            selected: self.playlist.selected,
+            selected: &selected,
             scroll: self.playlist.scroll,
             colors,
         };
@@ -1616,6 +1828,7 @@ impl App {
         }
         match event {
             WindowEvent::CloseRequested => self.pl = None,
+            WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 if let Some(v) = self.pl.as_mut() {
                     v.scale = scale_factor;
@@ -1653,15 +1866,20 @@ impl App {
                     }
                     Some(playlist_window::Hit::Row(row)) => {
                         if let Some(idx) = self.track_at_row(row) {
-                            // Double-click (same row, recent) plays; else select.
+                            // Double-click (same row, recent) plays; else select,
+                            // with ctrl = toggle and shift = range (Winamp-style).
                             let now = Instant::now();
                             let dbl = matches!(self.last_click, Some((r, t))
                                 if r == idx && now.duration_since(t) < Duration::from_millis(400));
                             self.last_click = Some((idx, now));
                             if dbl {
                                 self.play_index(idx);
+                            } else if self.modifiers.control_key() {
+                                self.playlist.select_toggle(idx);
+                            } else if self.modifiers.shift_key() {
+                                self.playlist.select_range(idx);
                             } else {
-                                self.playlist.selected = Some(idx);
+                                self.playlist.select_only(idx);
                             }
                         }
                         self.pl_grab = Some(playlist_window::Hit::Row(row));
@@ -1675,13 +1893,11 @@ impl App {
                 button: MouseButton::Left,
                 ..
             } => {
-                // Drag-reorder: move the selected track to the released row.
-                if let (Some(playlist_window::Hit::Row(_)), Some(from)) =
-                    (self.pl_grab, self.playlist.selected)
-                {
-                    let (_, y) = self.pl.as_ref().map_or((0.0, 0.0), |v| v.cursor);
-                    if let Some(playlist_window::Hit::Row(row)) =
-                        playlist_window::hit_test(self.pl.as_ref().map_or(0.0, |v| v.cursor.0), y)
+                // Drag-reorder: move the grabbed track to the released row.
+                if let Some(playlist_window::Hit::Row(grab_row)) = self.pl_grab {
+                    let (x, y) = self.pl.as_ref().map_or((0.0, 0.0), |v| v.cursor);
+                    if let (Some(from), Some(playlist_window::Hit::Row(row))) =
+                        (self.track_at_row(grab_row), playlist_window::hit_test(x, y))
                         && let Some(to) = self.track_at_row(row)
                         && to != from
                     {
@@ -1704,7 +1920,7 @@ impl App {
         if let Some(c) = self.playlist.current {
             self.playlist.current = Some(reindex(c, from, to));
         }
-        self.playlist.selected = Some(to);
+        self.playlist.select_only(to);
     }
 
     // --- prefs (DSP plugins) window ---
@@ -1867,7 +2083,74 @@ fn init_tracing() {
 
 #[cfg(test)]
 mod tests {
-    use super::reindex;
+    use super::{Playlist, Track, reindex};
+    use std::path::PathBuf;
+
+    /// Build a playlist from titles, with a current index and selected rows.
+    fn pl(titles: &[&str], current: Option<usize>, selected: &[usize]) -> Playlist {
+        Playlist {
+            tracks: titles
+                .iter()
+                .map(|t| Track {
+                    path: PathBuf::from(format!("/m/{t}.mp3")),
+                    title: t.to_string(),
+                })
+                .collect(),
+            current,
+            selected: selected.iter().copied().collect(),
+            anchor: None,
+            scroll: 0,
+        }
+    }
+
+    fn titles(p: &Playlist) -> Vec<String> {
+        p.tracks.iter().map(|t| t.title.clone()).collect()
+    }
+
+    #[test]
+    fn remove_selected_drops_rows_and_remaps_current() {
+        // Remove rows 1 and 3 of [a b c d e], current = c (2).
+        let mut p = pl(&["a", "b", "c", "d", "e"], Some(2), &[1, 3]);
+        p.remove_selected();
+        assert_eq!(titles(&p), ["a", "c", "e"]);
+        assert_eq!(p.current, Some(1)); // c moved from index 2 → 1
+        assert!(p.selected.is_empty());
+    }
+
+    #[test]
+    fn crop_keeps_only_selected() {
+        // Keep rows 1 and 3 of [a b c d e], current = b (1).
+        let mut p = pl(&["a", "b", "c", "d", "e"], Some(1), &[1, 3]);
+        p.crop_to_selection();
+        assert_eq!(titles(&p), ["b", "d"]);
+        assert_eq!(p.current, Some(0)); // b kept, now at 0
+        assert_eq!(p.selected, [0, 1].into_iter().collect());
+    }
+
+    #[test]
+    fn invert_selection_flips_membership() {
+        let mut p = pl(&["a", "b", "c", "d"], None, &[0, 2]);
+        p.invert_selection();
+        assert_eq!(p.selected, [1, 3].into_iter().collect());
+    }
+
+    #[test]
+    fn sort_by_title_keeps_current_and_selection_on_their_tracks() {
+        // [d b a c], current = "a" (2), selected = {"d"(0), "a"(2)}.
+        let mut p = pl(&["d", "b", "a", "c"], Some(2), &[0, 2]);
+        p.sort_by_key(|t| t.title.clone());
+        assert_eq!(titles(&p), ["a", "b", "c", "d"]);
+        assert_eq!(p.current, Some(0)); // "a" now at 0
+        assert_eq!(p.selected, [0, 3].into_iter().collect()); // "a"→0, "d"→3
+    }
+
+    #[test]
+    fn select_range_covers_anchor_to_target() {
+        let mut p = pl(&["a", "b", "c", "d", "e"], None, &[]);
+        p.select_only(1); // anchor = 1
+        p.select_range(3);
+        assert_eq!(p.selected, [1, 2, 3].into_iter().collect());
+    }
 
     #[test]
     fn reindex_tracks_the_moved_and_shifted_items() {

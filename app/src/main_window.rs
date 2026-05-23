@@ -115,13 +115,17 @@ const BUTTONS: &[ButtonDef] = &[
     },
 ];
 
-/// Latching toggle buttons (shuffle/repeat/eq/playlist), with off/on sprites.
+/// Latching toggle buttons (shuffle/repeat/eq/playlist). Each has four sprite
+/// variants for the (off/on) × (released/pressed) states, so they depress like
+/// the transport buttons while held.
 struct ToggleDef {
     action: Action,
     x: f32,
     y: f32,
     off: &'static str,
+    off_pressed: &'static str,
     on: &'static str,
+    on_pressed: &'static str,
 }
 
 const TOGGLES: &[ToggleDef] = &[
@@ -130,28 +134,36 @@ const TOGGLES: &[ToggleDef] = &[
         x: 164.0,
         y: 89.0,
         off: "MAIN_SHUFFLE_BUTTON",
+        off_pressed: "MAIN_SHUFFLE_BUTTON_DEPRESSED",
         on: "MAIN_SHUFFLE_BUTTON_SELECTED",
+        on_pressed: "MAIN_SHUFFLE_BUTTON_SELECTED_DEPRESSED",
     },
     ToggleDef {
         action: Action::Repeat,
         x: 210.0,
         y: 89.0,
         off: "MAIN_REPEAT_BUTTON",
+        off_pressed: "MAIN_REPEAT_BUTTON_DEPRESSED",
         on: "MAIN_REPEAT_BUTTON_SELECTED",
+        on_pressed: "MAIN_REPEAT_BUTTON_SELECTED_DEPRESSED",
     },
     ToggleDef {
         action: Action::EqToggle,
         x: 219.0,
         y: 58.0,
         off: "MAIN_EQ_BUTTON",
+        off_pressed: "MAIN_EQ_BUTTON_DEPRESSED",
         on: "MAIN_EQ_BUTTON_SELECTED",
+        on_pressed: "MAIN_EQ_BUTTON_DEPRESSED_SELECTED",
     },
     ToggleDef {
         action: Action::PlToggle,
         x: 242.0,
         y: 58.0,
         off: "MAIN_PLAYLIST_BUTTON",
+        off_pressed: "MAIN_PLAYLIST_BUTTON_DEPRESSED",
         on: "MAIN_PLAYLIST_BUTTON_SELECTED",
+        on_pressed: "MAIN_PLAYLIST_BUTTON_DEPRESSED_SELECTED",
     },
 ];
 
@@ -342,9 +354,15 @@ pub fn frame_sprites(ui: &Ui) -> Vec<render::Sprite<'static>> {
         push_sprite(&mut out, name, b.x, b.y);
     }
 
-    // Latching toggle buttons (shuffle/repeat/eq/playlist).
+    // Latching toggle buttons (shuffle/repeat/eq/playlist): pick the variant for
+    // the latched state, and the depressed version while the button is held.
     for t in TOGGLES {
-        let name = if toggle_on(ui, t.action) { t.on } else { t.off };
+        let name = match (toggle_on(ui, t.action), ui.pressed == Some(t.action)) {
+            (false, false) => t.off,
+            (false, true) => t.off_pressed,
+            (true, false) => t.on,
+            (true, true) => t.on_pressed,
+        };
         push_sprite(&mut out, name, t.x, t.y);
     }
     out
