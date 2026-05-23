@@ -9,6 +9,7 @@
 
 mod eq_window;
 mod main_window;
+mod playlist_window;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -67,6 +68,10 @@ fn main() {
         save_eq_screenshot(&skin, &path);
         return;
     }
+    if let Some(path) = args.shot_pl {
+        save_pl_screenshot(&skin, &path);
+        return;
+    }
 
     // Open the audio output; continue without sound if it fails.
     let engine = match AudioEngine::new() {
@@ -76,16 +81,14 @@ fn main() {
             None
         }
     };
-    // Auto-load and play a track passed with `--play`.
-    if let (Some(eng), Some(track)) = (&engine, &args.play) {
-        eng.load(track);
-        eng.play();
-    }
+
+    // Build the playlist from `--play` args (files and/or directories).
+    let tracks = collect_tracks(&args.play);
 
     let event_loop = EventLoop::new().expect("create event loop");
     event_loop.set_control_flow(ControlFlow::Wait);
 
-    let mut app = App::new(skin, engine, args.play);
+    let mut app = App::new(skin, engine, tracks);
     event_loop.run_app(&mut app).expect("run event loop");
 
     tracing::info!("wac exiting");
@@ -146,12 +149,15 @@ fn do_selftest(path: &Path) {
 /// Command-line arguments.
 struct Args {
     skin: PathBuf,
-    /// `--play <mp3>`: load and start this track on launch (also used by Eject).
-    play: Option<PathBuf>,
+    /// `--play <mp3|dir>` (repeatable): tracks/directories for the playlist; the
+    /// first track auto-plays on launch.
+    play: Vec<PathBuf>,
     /// `--shot <png>`: render one main-window frame to a PNG and exit.
     shot: Option<PathBuf>,
     /// `--shot-eq <png>`: render one EQ-window frame to a PNG and exit.
     shot_eq: Option<PathBuf>,
+    /// `--shot-pl <png>`: render one playlist-window frame to a PNG and exit.
+    shot_pl: Option<PathBuf>,
     /// `--press <button>`: which button to draw depressed in the shot.
     press: Option<Action>,
     /// `--probe <mp3>`: decode-only stats, then exit.
@@ -164,9 +170,10 @@ impl Args {
     fn parse() -> Self {
         let raw: Vec<String> = std::env::args().skip(1).collect();
         let mut skin = None;
-        let mut play = None;
+        let mut play = Vec::new();
         let mut shot = None;
         let mut shot_eq = None;
+        let mut shot_pl = None;
         let mut press = None;
         let mut probe = None;
         let mut selftest = None;
@@ -178,9 +185,14 @@ impl Args {
         };
         while i < raw.len() {
             match raw[i].as_str() {
-                "--play" => play = take(&mut i),
+                "--play" => {
+                    if let Some(p) = take(&mut i) {
+                        play.push(p);
+                    }
+                }
                 "--shot" => shot = take(&mut i),
                 "--shot-eq" => shot_eq = take(&mut i),
+                "--shot-pl" => shot_pl = take(&mut i),
                 "--probe" => probe = take(&mut i),
                 "--selftest" => selftest = take(&mut i),
                 "--press" => {
@@ -198,6 +210,7 @@ impl Args {
             play,
             shot,
             shot_eq,
+            shot_pl,
             press,
             probe,
             selftest,
@@ -262,6 +275,132 @@ fn save_eq_screenshot(skin: &Skin, path: &std::path::Path) {
     tracing::info!(path = %path.display(), "wrote EQ screenshot");
 }
 
+/// Render the playlist window once headlessly (with sample tracks) to a PNG.
+fn save_pl_screenshot(skin: &Skin, path: &std::path::Path) {
+    // The font must be a tintable alpha mask, like the live upload path.
+    let font_mask = skin
+        .bitmap(skin::font::SHEET)
+        .map(|b| font_alpha_mask(&b.rgba));
+    let textures: Vec<(&str, &[u8], u32, u32)> = skin
+        .bitmaps
+        .iter()
+        .map(|(k, b)| {
+            let bytes = if *k == skin::font::SHEET {
+                font_mask.as_deref().unwrap_or(&b.rgba)
+            } else {
+                b.rgba.as_slice()
+            };
+            (*k, bytes, b.width, b.height)
+        })
+        .collect();
+
+    let titles: Vec<String> = [
+        "winamp - it really whips the llama's ass",
+        "01 - first track",
+        "02 - another song",
+        "03 - the third one",
+        "04 - something else",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let ui = playlist_window::Ui {
+        titles: &titles,
+        current: Some(1),
+        selected: Some(2),
+        scroll: 0,
+        colors: playlist_window::Colors::from_pledit(&skin.pledit),
+    };
+    let sprites = playlist_window::frame_sprites(&ui);
+    let w = CANVAS_W as u32;
+    let h = CANVAS_H as u32;
+    let rgba = render::capture_offscreen(w, h, &textures, &sprites);
+    image::save_buffer(path, &rgba, w, h, image::ColorType::Rgba8).expect("write png");
+    tracing::info!(path = %path.display(), "wrote playlist screenshot");
+}
+
+/// One playlist entry.
+struct Track {
+    path: PathBuf,
+    /// Display title (filename without extension; no tag parsing yet).
+    title: String,
+}
+
+/// The playback queue and its selection/scroll state.
+#[derive(Default)]
+struct Playlist {
+    tracks: Vec<Track>,
+    /// Index of the currently-playing track.
+    current: Option<usize>,
+    /// Index of the selected (highlighted) row.
+    selected: Option<usize>,
+    /// First visible row.
+    scroll: usize,
+}
+
+impl Playlist {
+    fn titles(&self) -> Vec<String> {
+        self.tracks.iter().map(|t| t.title.clone()).collect()
+    }
+
+    /// Scroll so that `i` is visible.
+    fn ensure_visible(&mut self, i: usize) {
+        let rows = playlist_window::VISIBLE_ROWS;
+        if i < self.scroll {
+            self.scroll = i;
+        } else if i >= self.scroll + rows {
+            self.scroll = i + 1 - rows;
+        }
+    }
+}
+
+/// Convert a light-on-dark font BMP into a white alpha mask: glyph pixels become
+/// white with alpha = luminance, the dark background becomes transparent. This
+/// makes the font tintable to any color.
+fn font_alpha_mask(rgba: &[u8]) -> Vec<u8> {
+    let mut out = rgba.to_vec();
+    for px in out.chunks_exact_mut(4) {
+        let lum = px[0].max(px[1]).max(px[2]);
+        px[0] = 255;
+        px[1] = 255;
+        px[2] = 255;
+        px[3] = lum;
+    }
+    out
+}
+
+/// Turn a track path into a [`Track`] (title = file stem).
+fn track_from(path: PathBuf) -> Track {
+    let title = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("?")
+        .to_string();
+    Track { path, title }
+}
+
+/// Expand `--play` paths into tracks: files are added directly; directories
+/// contribute their `.mp3` files (sorted).
+fn collect_tracks(paths: &[PathBuf]) -> Vec<Track> {
+    let mut out = Vec::new();
+    for p in paths {
+        if p.is_dir() {
+            if let Ok(rd) = std::fs::read_dir(p) {
+                let mut files: Vec<PathBuf> = rd
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp3")))
+                    .collect();
+                files.sort();
+                out.extend(files.into_iter().map(track_from));
+            }
+        } else {
+            out.push(track_from(p.clone()));
+        }
+    }
+    out
+}
+
 /// One on-screen window: its winit handle, wgpu renderer, scale, and cursor.
 struct View {
     window: Arc<Window>,
@@ -288,7 +427,13 @@ impl View {
         let mut renderer =
             render::Renderer::new(window.clone(), size.width, size.height, CANVAS_W, CANVAS_H);
         for (file, bmp) in &skin.bitmaps {
-            renderer.upload_texture(file, &bmp.rgba, bmp.width, bmp.height);
+            // The bitmap font is uploaded as a white alpha mask so playlist text
+            // can be tinted to the pledit colors.
+            if *file == skin::font::SHEET {
+                renderer.upload_texture(file, &font_alpha_mask(&bmp.rgba), bmp.width, bmp.height);
+            } else {
+                renderer.upload_texture(file, &bmp.rgba, bmp.width, bmp.height);
+            }
         }
         window.request_redraw();
         Self {
@@ -312,29 +457,87 @@ struct App {
     skin: Skin,
     /// Audio output (None if the device couldn't be opened).
     engine: Option<AudioEngine>,
-    /// Track to (re)load on Eject, if any (from `--play`).
-    track: Option<PathBuf>,
+    /// The playback queue.
+    playlist: Playlist,
     main: Option<View>,
     eq: Option<View>,
+    pl: Option<View>,
     /// Main window: what the mouse is grabbing (button press or slider drag).
     main_grab: Option<Hit>,
     /// Position fraction while dragging the main position bar.
     main_scrub: f32,
     /// EQ window: slider/button currently grabbed.
     eq_grab: Option<eq_window::Hit>,
+    /// Playlist window: row/control currently grabbed.
+    pl_grab: Option<playlist_window::Hit>,
+    /// Last row click (index, time) for double-click detection.
+    last_click: Option<(usize, Instant)>,
+    /// Latches `engine.is_finished()` so a track only auto-advances once.
+    was_finished: bool,
 }
 
 impl App {
-    fn new(skin: Skin, engine: Option<AudioEngine>, track: Option<PathBuf>) -> Self {
+    fn new(skin: Skin, engine: Option<AudioEngine>, tracks: Vec<Track>) -> Self {
+        let mut playlist = Playlist {
+            tracks,
+            ..Playlist::default()
+        };
+        // Auto-play the first track.
+        if !playlist.tracks.is_empty() {
+            playlist.current = Some(0);
+            playlist.selected = Some(0);
+            if let Some(e) = &engine {
+                e.load(&playlist.tracks[0].path);
+                e.play();
+            }
+        }
         Self {
             skin,
             engine,
-            track,
+            playlist,
             main: None,
             eq: None,
+            pl: None,
             main_grab: None,
             main_scrub: 0.0,
             eq_grab: None,
+            pl_grab: None,
+            last_click: None,
+            was_finished: false,
+        }
+    }
+
+    /// Load and play track `i`, updating selection/scroll and repainting.
+    fn play_index(&mut self, i: usize) {
+        if i >= self.playlist.tracks.len() {
+            return;
+        }
+        self.playlist.current = Some(i);
+        self.playlist.selected = Some(i);
+        self.playlist.ensure_visible(i);
+        if let Some(e) = &self.engine {
+            e.load(&self.playlist.tracks[i].path);
+            e.play();
+        }
+        if let Some(v) = &self.main {
+            v.request_redraw();
+        }
+        if let Some(v) = &self.pl {
+            v.request_redraw();
+        }
+    }
+
+    /// Advance to the next track when the current one ends, or stop at the end
+    /// of the playlist.
+    fn advance(&mut self) {
+        match self.playlist.current {
+            Some(c) if c + 1 < self.playlist.tracks.len() => self.play_index(c + 1),
+            _ => {
+                // End of playlist: pause so the event loop goes idle.
+                if let Some(e) = &self.engine {
+                    e.pause();
+                }
+            }
         }
     }
 
@@ -382,7 +585,12 @@ impl App {
     fn activate(&mut self, action: Action, event_loop: &ActiveEventLoop) {
         match action {
             Action::Play => {
-                if let Some(e) = &self.engine {
+                // Resume, or (re)start the current/first track if stopped.
+                if self.engine.as_ref().is_some_and(|e| e.is_finished())
+                    || self.playlist.current.is_none()
+                {
+                    self.play_index(self.playlist.current.unwrap_or(0));
+                } else if let Some(e) = &self.engine {
                     e.play();
                 }
             }
@@ -396,14 +604,24 @@ impl App {
                     e.stop();
                 }
             }
+            Action::Previous => {
+                if let Some(c) = self.playlist.current
+                    && c > 0
+                {
+                    self.play_index(c - 1);
+                }
+            }
+            Action::Next => {
+                if let Some(c) = self.playlist.current {
+                    self.play_index(c + 1);
+                }
+            }
             Action::Eject => {
-                // No file dialog yet (Burnish); reload the `--play` track if known.
-                match (&self.engine, &self.track) {
-                    (Some(e), Some(track)) => {
-                        e.load(track);
-                        e.play();
-                    }
-                    _ => tracing::info!("eject: no file picker yet (pass --play <mp3>)"),
+                // No file dialog yet (Burnish); restart the selected/first track.
+                if let Some(i) = self.playlist.selected.or(self.playlist.current) {
+                    self.play_index(i);
+                } else {
+                    tracing::info!("eject: no tracks (pass --play <mp3|dir>)");
                 }
             }
             Action::Minimize => {
@@ -620,6 +838,129 @@ impl App {
             _ => {}
         }
     }
+
+    // --- playlist window ---
+
+    fn redraw_pl(&mut self) {
+        let titles = self.playlist.titles();
+        let colors = playlist_window::Colors::from_pledit(&self.skin.pledit);
+        let ui = playlist_window::Ui {
+            titles: &titles,
+            current: self.playlist.current,
+            selected: self.playlist.selected,
+            scroll: self.playlist.scroll,
+            colors,
+        };
+        if let Some(v) = self.pl.as_mut() {
+            v.renderer.render(&playlist_window::frame_sprites(&ui));
+        }
+    }
+
+    /// Absolute track index under a visible-row offset, if it maps to a track.
+    fn track_at_row(&self, row: usize) -> Option<usize> {
+        let idx = self.playlist.scroll + row;
+        (idx < self.playlist.tracks.len()).then_some(idx)
+    }
+
+    fn pl_event(&mut self, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => self.pl = None,
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                if let Some(v) = self.pl.as_mut() {
+                    v.scale = scale_factor;
+                }
+            }
+            WindowEvent::Resized(size) => {
+                if let Some(v) = self.pl.as_mut() {
+                    v.renderer.resize(size.width, size.height);
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                if let Some(v) = self.pl.as_mut() {
+                    v.set_cursor(position);
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => {
+                let (x, y) = self.pl.as_ref().map_or((0.0, 0.0), |v| v.cursor);
+                match playlist_window::hit_test(x, y) {
+                    Some(playlist_window::Hit::Close) => self.pl = None,
+                    Some(playlist_window::Hit::TitleBar) => {
+                        if let Some(v) = &self.pl {
+                            let _ = v.window.drag_window();
+                        }
+                    }
+                    Some(playlist_window::Hit::Row(row)) => {
+                        if let Some(idx) = self.track_at_row(row) {
+                            // Double-click (same row, recent) plays; else select.
+                            let now = Instant::now();
+                            let dbl = matches!(self.last_click, Some((r, t))
+                                if r == idx && now.duration_since(t) < Duration::from_millis(400));
+                            self.last_click = Some((idx, now));
+                            if dbl {
+                                self.play_index(idx);
+                            } else {
+                                self.playlist.selected = Some(idx);
+                            }
+                        }
+                        self.pl_grab = Some(playlist_window::Hit::Row(row));
+                        self.redraw_pl();
+                    }
+                    None => {}
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } => {
+                // Drag-reorder: move the selected track to the released row.
+                if let (Some(playlist_window::Hit::Row(_)), Some(from)) =
+                    (self.pl_grab, self.playlist.selected)
+                {
+                    let (_, y) = self.pl.as_ref().map_or((0.0, 0.0), |v| v.cursor);
+                    if let Some(playlist_window::Hit::Row(row)) =
+                        playlist_window::hit_test(self.pl.as_ref().map_or(0.0, |v| v.cursor.0), y)
+                        && let Some(to) = self.track_at_row(row)
+                        && to != from
+                    {
+                        self.reorder(from, to);
+                    }
+                }
+                self.pl_grab = None;
+                self.redraw_pl();
+            }
+            WindowEvent::RedrawRequested => self.redraw_pl(),
+            _ => {}
+        }
+    }
+
+    /// Move a track from index `from` to `to`, keeping current/selected aligned.
+    fn reorder(&mut self, from: usize, to: usize) {
+        let track = self.playlist.tracks.remove(from);
+        self.playlist.tracks.insert(to, track);
+        // Keep `current` pointing at the same track.
+        if let Some(c) = self.playlist.current {
+            self.playlist.current = Some(reindex(c, from, to));
+        }
+        self.playlist.selected = Some(to);
+    }
+}
+
+/// New index of an item originally at `c` after moving `from` → `to`.
+fn reindex(c: usize, from: usize, to: usize) -> usize {
+    if c == from {
+        to
+    } else if from < c && c <= to {
+        c - 1
+    } else if to <= c && c < from {
+        c + 1
+    } else {
+        c
+    }
 }
 
 impl ApplicationHandler for App {
@@ -629,6 +970,7 @@ impl ApplicationHandler for App {
         }
         self.main = Some(View::new(event_loop, &self.skin, "wac"));
         self.eq = Some(View::new(event_loop, &self.skin, "wac — equalizer"));
+        self.pl = Some(View::new(event_loop, &self.skin, "wac — playlist"));
         tracing::info!(textures = self.skin.bitmaps.len(), "windows ready");
     }
 
@@ -637,10 +979,20 @@ impl ApplicationHandler for App {
             self.main_event(event_loop, event);
         } else if self.eq.as_ref().is_some_and(|v| v.window.id() == id) {
             self.eq_event(event);
+        } else if self.pl.as_ref().is_some_and(|v| v.window.id() == id) {
+            self.pl_event(event);
         }
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // Auto-advance: when the current track ends, play the next one. The
+        // `was_finished` latch ensures we only advance once per track end.
+        let finished = self.engine.as_ref().is_some_and(AudioEngine::is_finished);
+        if finished && !self.was_finished {
+            self.advance();
+        }
+        self.was_finished = finished;
+
         // While playing, repaint the main window periodically so the position
         // bar advances.
         let playing = self.engine.as_ref().is_some_and(AudioEngine::is_playing);
@@ -662,4 +1014,22 @@ fn init_tracing() {
 
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     fmt().with_env_filter(filter).init();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reindex;
+
+    #[test]
+    fn reindex_tracks_the_moved_and_shifted_items() {
+        // Move item 0 → 3 in a 5-list: 0 lands at 3; 1,2,3 shift down one.
+        assert_eq!(reindex(0, 0, 3), 3);
+        assert_eq!(reindex(1, 0, 3), 0);
+        assert_eq!(reindex(3, 0, 3), 2);
+        assert_eq!(reindex(4, 0, 3), 4); // outside the moved range
+        // Move item 4 → 1: 4 lands at 1; 1,2,3 shift up one.
+        assert_eq!(reindex(4, 4, 1), 1);
+        assert_eq!(reindex(1, 4, 1), 2);
+        assert_eq!(reindex(0, 4, 1), 0);
+    }
 }

@@ -119,10 +119,10 @@ pub fn frame_sprites(ui: &Ui) -> Vec<render::Sprite<'static>> {
 
 fn push(out: &mut Vec<render::Sprite<'static>>, name: &str, x: f32, y: f32) {
     if let Some((file, s)) = skin::find_sprite(name) {
-        out.push(render::Sprite {
-            sheet: file,
-            src: [s.x as f32, s.y as f32, s.width as f32, s.height as f32],
-            dst: [x, y, s.width as f32, s.height as f32],
-        });
+        out.push(render::Sprite::new(
+            file,
+            [s.x as f32, s.y as f32, s.width as f32, s.height as f32],
+            [x, y, s.width as f32, s.height as f32],
+        ));
     }
 }

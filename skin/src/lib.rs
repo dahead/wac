@@ -10,6 +10,7 @@
 //! `region.txt` simply yields no polygons (caller uses a rectangular window).
 
 mod archive;
+pub mod font;
 mod ini;
 pub mod pledit;
 pub mod region;
@@ -94,6 +95,14 @@ impl Skin {
                 }
                 Err(e) => tracing::warn!(file = sheet.file, error = %e, "skipping undecodable BMP"),
             }
+        }
+
+        // The bitmap font sheet isn't part of the sprite SHEETS table, so decode
+        // it explicitly.
+        if let Some(bytes) = archive.get(font::SHEET)
+            && let Ok(bmp) = decode_bmp(bytes)
+        {
+            bitmaps.insert(font::SHEET, bmp);
         }
 
         Skin {
