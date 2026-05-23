@@ -23,6 +23,11 @@ pub enum Action {
     Minimize,
     Shade,
     Close,
+    // Latching toggles (SHUFREP).
+    Shuffle,
+    Repeat,
+    EqToggle,
+    PlToggle,
 }
 
 struct ButtonDef {
@@ -110,6 +115,46 @@ const BUTTONS: &[ButtonDef] = &[
     },
 ];
 
+/// Latching toggle buttons (shuffle/repeat/eq/playlist), with off/on sprites.
+struct ToggleDef {
+    action: Action,
+    x: f32,
+    y: f32,
+    off: &'static str,
+    on: &'static str,
+}
+
+const TOGGLES: &[ToggleDef] = &[
+    ToggleDef {
+        action: Action::Shuffle,
+        x: 164.0,
+        y: 89.0,
+        off: "MAIN_SHUFFLE_BUTTON",
+        on: "MAIN_SHUFFLE_BUTTON_SELECTED",
+    },
+    ToggleDef {
+        action: Action::Repeat,
+        x: 210.0,
+        y: 89.0,
+        off: "MAIN_REPEAT_BUTTON",
+        on: "MAIN_REPEAT_BUTTON_SELECTED",
+    },
+    ToggleDef {
+        action: Action::EqToggle,
+        x: 219.0,
+        y: 58.0,
+        off: "MAIN_EQ_BUTTON",
+        on: "MAIN_EQ_BUTTON_SELECTED",
+    },
+    ToggleDef {
+        action: Action::PlToggle,
+        x: 242.0,
+        y: 58.0,
+        off: "MAIN_PLAYLIST_BUTTON",
+        on: "MAIN_PLAYLIST_BUTTON_SELECTED",
+    },
+];
+
 // --- Sliders (volume + position), in classic Winamp main-window coordinates ---
 
 /// Volume slider track (the colored level background is 28 stacked 15px frames).
@@ -135,13 +180,14 @@ pub const VIS_H: f32 = 16.0;
 /// Number of spectrum-analyzer bars.
 pub const VIS_BARS: usize = 19;
 
-/// What's under the cursor: a button, a slider track, or the visualizer.
+/// What's under the cursor: a button, a slider track, the visualizer, or the time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hit {
     Button(Action),
     Volume,
     Position,
     Visualizer,
+    TimeDisplay,
 }
 
 /// Visualizer display mode (clicking the vis area cycles through these).
@@ -177,6 +223,22 @@ pub struct Ui {
     pub has_track: bool,
     pub dragging_volume: bool,
     pub dragging_position: bool,
+    // Latched toggle states.
+    pub shuffle: bool,
+    pub repeat: bool,
+    pub eq_on: bool,
+    pub pl_on: bool,
+}
+
+/// On/off state for toggle `action`, given the UI state.
+fn toggle_on(ui: &Ui, action: Action) -> bool {
+    match action {
+        Action::Shuffle => ui.shuffle,
+        Action::Repeat => ui.repeat,
+        Action::EqToggle => ui.eq_on,
+        Action::PlToggle => ui.pl_on,
+        _ => false,
+    }
 }
 
 fn in_rect(x: f32, y: f32, rx: f32, ry: f32, rw: f32, rh: f32) -> bool {
@@ -192,6 +254,13 @@ pub fn hit_test(x: f32, y: f32) -> Option<Hit> {
     }) {
         return Some(Hit::Button(b.action));
     }
+    if let Some(t) = TOGGLES.iter().find(|t| {
+        skin::find_sprite(t.off)
+            .map(|(_, s)| in_rect(x, y, t.x, t.y, s.width as f32, s.height as f32))
+            .unwrap_or(false)
+    }) {
+        return Some(Hit::Button(t.action));
+    }
     if in_rect(x, y, VOLUME_X, VOLUME_Y, VOLUME_W, VOLUME_FRAME_H) {
         return Some(Hit::Volume);
     }
@@ -200,6 +269,10 @@ pub fn hit_test(x: f32, y: f32) -> Option<Hit> {
     }
     if in_rect(x, y, VIS_X, VIS_Y, VIS_W, VIS_H) {
         return Some(Hit::Visualizer);
+    }
+    // Time display (click to toggle elapsed/remaining).
+    if in_rect(x, y, 36.0, TIME_Y, 63.0, 13.0) {
+        return Some(Hit::TimeDisplay);
     }
     None
 }
@@ -268,6 +341,12 @@ pub fn frame_sprites(ui: &Ui) -> Vec<render::Sprite<'static>> {
         };
         push_sprite(&mut out, name, b.x, b.y);
     }
+
+    // Latching toggle buttons (shuffle/repeat/eq/playlist).
+    for t in TOGGLES {
+        let name = if toggle_on(ui, t.action) { t.on } else { t.off };
+        push_sprite(&mut out, name, t.x, t.y);
+    }
     out
 }
 
@@ -326,6 +405,11 @@ const TITLE_Y: f32 = 24.0;
 const TITLE_W: f32 = 153.0;
 const MONO: (f32, f32) = (212.0, 41.0);
 const STEREO: (f32, f32) = (239.0, 41.0);
+/// Minus sign (remaining-time mode) and the small kbps/kHz number positions.
+const TIME_MINUS: (f32, f32) = (36.0, 26.0);
+const KBPS_X: f32 = 111.0;
+const KHZ_X: f32 = 156.0;
+const RATE_Y: f32 = 43.0;
 
 /// Transport state shown by the main display indicator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -339,13 +423,19 @@ pub enum PlayState {
 #[derive(Debug, Clone, Copy)]
 pub struct Display<'a> {
     pub title: &'a str,
-    /// Tint for the title text (the font is a tintable mask).
+    /// Tint for the title/number text (the font is a tintable mask).
     pub title_color: [f32; 4],
     /// Horizontal marquee scroll offset in pixels.
     pub marquee_px: f32,
-    pub elapsed_secs: u32,
+    /// Seconds shown in the time display.
+    pub time_secs: u32,
+    /// Whether to prefix the time with a minus (remaining-time mode).
+    pub time_negative: bool,
     pub state: PlayState,
     pub stereo: bool,
+    /// Bitrate (kbps) and source sample rate (Hz); 0 hides the readout.
+    pub bitrate_kbps: u32,
+    pub sample_rate_hz: u32,
 }
 
 /// Append the main-display elements (play indicator, time, mono/stereo, title).
@@ -358,12 +448,23 @@ pub fn display_sprites(out: &mut Vec<render::Sprite<'static>>, d: &Display) {
     };
     push_sprite(out, ind, PLAY_INDICATOR.0, PLAY_INDICATOR.1);
 
-    // Time MM:SS (clamped to 99:59).
-    let secs = d.elapsed_secs.min(99 * 60 + 59);
+    // Time MM:SS (clamped to 99:59), with optional leading minus.
+    let secs = d.time_secs.min(99 * 60 + 59);
     let (m, s) = (secs / 60, secs % 60);
+    if d.time_negative {
+        push_sprite(out, "MINUS_SIGN", TIME_MINUS.0, TIME_MINUS.1);
+    }
     let digits = [m / 10, m % 10, s / 10, s % 10];
     for (i, &n) in digits.iter().enumerate() {
         push_sprite(out, DIGIT[n as usize], TIME_X[i], TIME_Y);
+    }
+
+    // Bitrate / sample-rate readouts (small font, tinted like the title).
+    if d.bitrate_kbps > 0 {
+        push_number(out, d.bitrate_kbps, KBPS_X, RATE_Y, d.title_color);
+    }
+    if d.sample_rate_hz > 0 {
+        push_number(out, d.sample_rate_hz / 1000, KHZ_X, RATE_Y, d.title_color);
     }
 
     // Mono/stereo (the active one highlighted).
@@ -377,6 +478,20 @@ pub fn display_sprites(out: &mut Vec<render::Sprite<'static>>, d: &Display) {
 
     // Song title (marquee, tinted; clipped to the title area).
     push_marquee(out, d.title, d.marquee_px, d.title_color);
+}
+
+/// Draw a small (bitmap-font) integer left-aligned at `(x, y)`, tinted.
+fn push_number(out: &mut Vec<render::Sprite<'static>>, n: u32, x: f32, y: f32, tint: [f32; 4]) {
+    let adv = skin::font::CHAR_W as f32;
+    for (i, ch) in n.to_string().chars().enumerate() {
+        let (gx, gy, gw, gh) = skin::font::glyph(ch);
+        out.push(render::Sprite {
+            sheet: skin::font::SHEET,
+            src: [gx as f32, gy as f32, gw as f32, gh as f32],
+            dst: [x + i as f32 * adv, y, gw as f32, gh as f32],
+            tint,
+        });
+    }
 }
 
 const DIGIT: [&str; 10] = [

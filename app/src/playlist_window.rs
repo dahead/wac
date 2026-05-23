@@ -65,6 +65,90 @@ pub enum Hit {
     Row(usize),
 }
 
+// --- Bottom-left menu buttons (Add / Rem / Sel / Misc) and their flyouts ---
+
+/// A bottom-left playlist menu button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlButton {
+    Add,
+    Remove,
+    Select,
+    Misc,
+}
+
+pub const MENU_BUTTONS: [PlButton; 4] = [
+    PlButton::Add,
+    PlButton::Remove,
+    PlButton::Select,
+    PlButton::Misc,
+];
+/// Number of items in each flyout.
+pub const FLYOUT_LEN: usize = 3;
+
+const MENU_BTN_Y: f32 = 94.0;
+const MENU_BTN_H: f32 = 12.0;
+const FLY_W: f32 = 22.0;
+const FLY_H: f32 = 18.0;
+
+/// Left x of menu button `b` (and its flyout column).
+fn menu_btn_x(b: PlButton) -> f32 {
+    match b {
+        PlButton::Add => 11.0,
+        PlButton::Remove => 40.0,
+        PlButton::Select => 67.0,
+        PlButton::Misc => 92.0,
+    }
+}
+
+/// Top y of flyout item `i` (0 = topmost), stacked above the menu button.
+fn flyout_y(i: usize) -> f32 {
+    MENU_BTN_Y - (FLYOUT_LEN - i) as f32 * FLY_H
+}
+
+/// `(normal, selected)` sprite names for flyout item `i` of button `b`.
+fn flyout_sprite(b: PlButton, i: usize) -> (&'static str, &'static str) {
+    match (b, i) {
+        (PlButton::Add, 0) => ("PLAYLIST_ADD_URL", "PLAYLIST_ADD_URL_SELECTED"),
+        (PlButton::Add, 1) => ("PLAYLIST_ADD_DIR", "PLAYLIST_ADD_DIR_SELECTED"),
+        (PlButton::Add, _) => ("PLAYLIST_ADD_FILE", "PLAYLIST_ADD_FILE_SELECTED"),
+        (PlButton::Remove, 0) => ("PLAYLIST_REMOVE_ALL", "PLAYLIST_REMOVE_ALL_SELECTED"),
+        (PlButton::Remove, 1) => ("PLAYLIST_CROP", "PLAYLIST_CROP_SELECTED"),
+        (PlButton::Remove, _) => (
+            "PLAYLIST_REMOVE_SELECTED",
+            "PLAYLIST_REMOVE_SELECTED_SELECTED",
+        ),
+        (PlButton::Select, 0) => (
+            "PLAYLIST_INVERT_SELECTION",
+            "PLAYLIST_INVERT_SELECTION_SELECTED",
+        ),
+        (PlButton::Select, 1) => ("PLAYLIST_SELECT_ZERO", "PLAYLIST_SELECT_ZERO_SELECTED"),
+        (PlButton::Select, _) => ("PLAYLIST_SELECT_ALL", "PLAYLIST_SELECT_ALL_SELECTED"),
+        (PlButton::Misc, 0) => ("PLAYLIST_SORT_LIST", "PLAYLIST_SORT_LIST_SELECTED"),
+        (PlButton::Misc, 1) => ("PLAYLIST_FILE_INFO", "PLAYLIST_FILE_INFO_SELECTED"),
+        (PlButton::Misc, _) => ("PLAYLIST_MISC_OPTIONS", "PLAYLIST_MISC_OPTIONS_SELECTED"),
+    }
+}
+
+/// Which bottom menu button is under `(x, y)`, if any.
+pub fn menu_button_at(x: f32, y: f32) -> Option<PlButton> {
+    if !(MENU_BTN_Y..MENU_BTN_Y + MENU_BTN_H).contains(&y) {
+        return None;
+    }
+    MENU_BUTTONS
+        .iter()
+        .copied()
+        .find(|&b| (menu_btn_x(b)..menu_btn_x(b) + FLY_W).contains(&x))
+}
+
+/// Which flyout item of the open menu `b` is under `(x, y)`, if any.
+pub fn flyout_item_at(b: PlButton, x: f32, y: f32) -> Option<usize> {
+    let bx = menu_btn_x(b);
+    if !(bx..bx + FLY_W).contains(&x) {
+        return None;
+    }
+    (0..FLYOUT_LEN).find(|&i| (flyout_y(i)..flyout_y(i) + FLY_H).contains(&y))
+}
+
 /// Per-frame playlist render state.
 #[derive(Debug, Clone, Copy)]
 pub struct Ui<'a> {
@@ -90,8 +174,13 @@ pub fn hit_test(x: f32, y: f32) -> Option<Hit> {
     None
 }
 
-/// The sprites composing the playlist window for the current state.
-pub fn frame_sprites(ui: &Ui) -> Vec<Sprite<'static>> {
+/// The sprites composing the playlist window. `open_menu` (and the hovered item)
+/// draw the bottom-button flyout on top.
+pub fn frame_sprites(
+    ui: &Ui,
+    open_menu: Option<PlButton>,
+    menu_hover: Option<usize>,
+) -> Vec<Sprite<'static>> {
     let mut out = Vec::new();
 
     // List background fill.
@@ -121,6 +210,20 @@ pub fn frame_sprites(ui: &Ui) -> Vec<Sprite<'static>> {
             ui.colors.normal
         };
         push_text(&mut out, title, LIST_X + 2.0, y, LIST_W - 4.0, tint);
+    }
+
+    // Open flyout (3 stacked sub-buttons above the clicked menu button).
+    if let Some(b) = open_menu {
+        let bx = menu_btn_x(b);
+        for i in 0..FLYOUT_LEN {
+            let (normal, selected) = flyout_sprite(b, i);
+            let name = if menu_hover == Some(i) {
+                selected
+            } else {
+                normal
+            };
+            push(&mut out, name, bx, flyout_y(i));
+        }
     }
     out
 }

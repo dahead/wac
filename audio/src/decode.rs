@@ -34,6 +34,8 @@ pub struct Decoder {
     pub channels: usize,
     /// Total duration in seconds (0.0 if unknown).
     pub total_secs: f64,
+    /// Average bitrate in kbps (from file size / duration; 0 if unknown).
+    pub bitrate_kbps: u32,
     /// Reused interleaved decode scratch buffer.
     buf: Vec<f32>,
 }
@@ -42,6 +44,7 @@ impl Decoder {
     /// Open and prepare a decoder for `path`.
     pub fn open(path: &Path) -> Result<Self, DecodeError> {
         let file = File::open(path)?;
+        let file_bytes = file.metadata().map(|m| m.len()).unwrap_or(0);
         let mss = MediaSourceStream::new(Box::new(file), Default::default());
 
         let mut hint = Hint::new();
@@ -81,6 +84,12 @@ impl Decoder {
             .num_frames
             .map(|n| n as f64 / sample_rate as f64)
             .unwrap_or(0.0);
+        // Average bitrate from file size / duration (good enough for the readout).
+        let bitrate_kbps = if total_secs > 0.0 {
+            (file_bytes as f64 * 8.0 / total_secs / 1000.0).round() as u32
+        } else {
+            0
+        };
 
         let decoder = symphonia::default::get_codecs()
             .make_audio_decoder(params, &AudioDecoderOptions::default())?;
@@ -92,6 +101,7 @@ impl Decoder {
             sample_rate,
             channels,
             total_secs,
+            bitrate_kbps,
             buf: Vec::new(),
         })
     }
