@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-Working player. **Bootstrap → Pipeline** are done (8 phases): the app loads a `.wsz` skin and runs **four windows** — main, EQ, playlist, and a DSP-plugins prefs panel — via a `View` abstraction dispatched by `WindowId`. It plays MP3s through `decode → resample → EQ → DSP → output`, with a multi-track auto-advancing playlist, a visualizer (spectrum + oscilloscope), and a DSP plugin host (built-in Gain/Reverb + external `.so` plugins from `~/.config/wac/plugins/`). `cargo run -p app` defaults to `skins/base-2.91.wsz`; `--play <mp3|dir>` (repeatable) populates the queue and auto-plays. All controls (transport, volume/position/EQ sliders, EQ ON, playlist select/play/reorder, visualizer cycle, plugin enable/reorder) are wired. `render` does tinted textured sprites; `skin` has a bitmap-font module; `dsp` has the host + `export_plugin!` macro (example plugin in `examples/tremolo`). Toolchain is stable Rust (1.95, edition 2024). Remaining: **Burnish** (bitmap-font song title/time on the main display, marquee, shade mode, skin hot-swap, config persistence) and **Conjure** (right-click context menus + Add File/Directory + the options menu, which also gives on-demand window open/close — currently all four windows open at launch). See `ROADMAP.md`.
+Working player, 9 of 10 phases done (**Bootstrap → Burnish**). The app loads a `.wsz` skin and runs **four windows** — main, EQ, playlist, and a DSP-plugins prefs panel — via a `View` abstraction dispatched by `WindowId`. It plays MP3s through `decode → resample → EQ → DSP → output`, with a multi-track auto-advancing playlist, a visualizer (spectrum + oscilloscope), a DSP plugin host (built-in Gain/Reverb + external `.so` plugins from `~/.config/wac/plugins/`), a bitmap-font main display (song title marquee + elapsed time + indicators), shade mode (`s`-key skin hot-swap), and config persistence (`~/.config/wac/config.toml`). `cargo run -p app` (defaults to `skins/base-2.91.wsz`); `--play <mp3|dir>` (repeatable) populates the queue and auto-plays; saved volume/EQ/viz/skin/playlist restore on launch. `render` does tinted textured sprites; `skin` has a bitmap-font module; `dsp` has the host + `export_plugin!` macro (example in `examples/tremolo`). Toolchain is stable Rust (1.95, edition 2024). Remaining: **Conjure** (Phase 10) — right-click context menus + Add File/Directory + an options menu, which also gives on-demand window open/close (currently all four windows open at launch). See `ROADMAP.md` for per-phase status and deferrals.
 
 ### Build requirement (Linux)
 
@@ -17,6 +17,9 @@ The `wac` binary has headless modes used to verify changes without a window/ears
 - `--shot-eq <png>` — render one EQ-window frame to a PNG (with a sample gain curve).
 - `--shot-pl <png>` — render one playlist-window frame to a PNG (with sample tracks).
 - `--shot-prefs <png>` — render one DSP-plugins prefs-window frame to a PNG.
+- `--shot-shade <png>` — render the collapsed shade-mode title bar to a PNG.
+
+Runtime keys: **`s`** cycles skins (hot-swap). The shade button collapses the main window.
 - `--probe <mp3>` — decode a file and log rate/channels/frames/duration/peak (no audio device).
 - `--selftest <mp3>` — exercise play/pause/seek/volume on the real engine and log positions.
 

@@ -281,6 +281,166 @@ fn push_sprite(out: &mut Vec<render::Sprite<'static>>, name: &str, x: f32, y: f3
     }
 }
 
+// --- Shade mode (collapsed 275×14 title bar) ---
+
+/// Window height when shaded.
+pub const SHADE_H: f32 = 14.0;
+const SHADE_CLOSE: (f32, f32, f32, f32) = (264.0, 3.0, 9.0, 9.0);
+const SHADE_TOGGLE: (f32, f32, f32, f32) = (254.0, 3.0, 9.0, 9.0);
+
+/// Sprites for the shade (collapsed) main window: title bar + close/restore.
+pub fn shade_sprites() -> Vec<render::Sprite<'static>> {
+    let mut out = Vec::new();
+    push_sprite(&mut out, "MAIN_SHADE_BACKGROUND_SELECTED", 0.0, 0.0);
+    push_sprite(
+        &mut out,
+        "MAIN_SHADE_BUTTON",
+        SHADE_TOGGLE.0,
+        SHADE_TOGGLE.1,
+    );
+    push_sprite(&mut out, "MAIN_CLOSE_BUTTON", SHADE_CLOSE.0, SHADE_CLOSE.1);
+    out
+}
+
+/// Hit-test the shade-mode title bar. `None` means a title-bar drag.
+pub fn shade_hit_test(x: f32, y: f32) -> Option<Hit> {
+    let r = |t: (f32, f32, f32, f32)| in_rect(x, y, t.0, t.1, t.2, t.3);
+    if r(SHADE_CLOSE) {
+        Some(Hit::Button(Action::Close))
+    } else if r(SHADE_TOGGLE) {
+        Some(Hit::Button(Action::Shade))
+    } else {
+        None
+    }
+}
+
+// --- Main display (song title, time, indicators) ---
+
+/// Time-display digit X positions (MM:SS); colon gap is baked into the skin.
+const TIME_X: [f32; 4] = [48.0, 60.0, 78.0, 90.0];
+const TIME_Y: f32 = 26.0;
+const PLAY_INDICATOR: (f32, f32) = (24.0, 28.0);
+/// Song-title marquee area.
+const TITLE_X: f32 = 111.0;
+const TITLE_Y: f32 = 24.0;
+const TITLE_W: f32 = 153.0;
+const MONO: (f32, f32) = (212.0, 41.0);
+const STEREO: (f32, f32) = (239.0, 41.0);
+
+/// Transport state shown by the main display indicator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlayState {
+    Playing,
+    Paused,
+    Stopped,
+}
+
+/// Dynamic main-display content.
+#[derive(Debug, Clone, Copy)]
+pub struct Display<'a> {
+    pub title: &'a str,
+    /// Tint for the title text (the font is a tintable mask).
+    pub title_color: [f32; 4],
+    /// Horizontal marquee scroll offset in pixels.
+    pub marquee_px: f32,
+    pub elapsed_secs: u32,
+    pub state: PlayState,
+    pub stereo: bool,
+}
+
+/// Append the main-display elements (play indicator, time, mono/stereo, title).
+pub fn display_sprites(out: &mut Vec<render::Sprite<'static>>, d: &Display) {
+    // Play/pause/stop indicator.
+    let ind = match d.state {
+        PlayState::Playing => "MAIN_PLAYING_INDICATOR",
+        PlayState::Paused => "MAIN_PAUSED_INDICATOR",
+        PlayState::Stopped => "MAIN_STOPPED_INDICATOR",
+    };
+    push_sprite(out, ind, PLAY_INDICATOR.0, PLAY_INDICATOR.1);
+
+    // Time MM:SS (clamped to 99:59).
+    let secs = d.elapsed_secs.min(99 * 60 + 59);
+    let (m, s) = (secs / 60, secs % 60);
+    let digits = [m / 10, m % 10, s / 10, s % 10];
+    for (i, &n) in digits.iter().enumerate() {
+        push_sprite(out, DIGIT[n as usize], TIME_X[i], TIME_Y);
+    }
+
+    // Mono/stereo (the active one highlighted).
+    let (mono, stereo) = if d.stereo {
+        ("MAIN_MONO", "MAIN_STEREO_SELECTED")
+    } else {
+        ("MAIN_MONO_SELECTED", "MAIN_STEREO")
+    };
+    push_sprite(out, mono, MONO.0, MONO.1);
+    push_sprite(out, stereo, STEREO.0, STEREO.1);
+
+    // Song title (marquee, tinted; clipped to the title area).
+    push_marquee(out, d.title, d.marquee_px, d.title_color);
+}
+
+const DIGIT: [&str; 10] = [
+    "DIGIT_0", "DIGIT_1", "DIGIT_2", "DIGIT_3", "DIGIT_4", "DIGIT_5", "DIGIT_6", "DIGIT_7",
+    "DIGIT_8", "DIGIT_9",
+];
+
+/// Draw the title text in the title area, scrolling if it overflows.
+fn push_marquee(
+    out: &mut Vec<render::Sprite<'static>>,
+    title: &str,
+    offset_px: f32,
+    tint: [f32; 4],
+) {
+    let adv = skin::font::CHAR_W as f32;
+    let text_w = title.chars().count() as f32 * adv;
+    if text_w <= TITLE_W {
+        push_text(out, title, TITLE_X, TITLE_Y, TITLE_W, tint);
+        return;
+    }
+    // Scroll: two copies of "title<gap>" so it wraps seamlessly.
+    let gap = "     ";
+    let period_chars = title.chars().count() + gap.chars().count();
+    let period_px = period_chars as f32 * adv;
+    let off = offset_px.rem_euclid(period_px);
+    let looped: String = format!("{title}{gap}{title}{gap}");
+    for (i, ch) in looped.chars().enumerate() {
+        let x = TITLE_X + i as f32 * adv - off;
+        // Hard-clip at glyph boundaries to the title area.
+        if x < TITLE_X - adv || x >= TITLE_X + TITLE_W {
+            continue;
+        }
+        let (gx, gy, gw, gh) = skin::font::glyph(ch);
+        out.push(render::Sprite {
+            sheet: skin::font::SHEET,
+            src: [gx as f32, gy as f32, gw as f32, gh as f32],
+            dst: [x, TITLE_Y, gw as f32, gh as f32],
+            tint,
+        });
+    }
+}
+
+/// Append a left-aligned font string clipped to `max_w` (tinted).
+fn push_text(
+    out: &mut Vec<render::Sprite<'static>>,
+    text: &str,
+    x: f32,
+    y: f32,
+    max_w: f32,
+    tint: [f32; 4],
+) {
+    let adv = skin::font::CHAR_W as f32;
+    let max_chars = (max_w / adv) as usize;
+    for (i, ch) in text.chars().take(max_chars).enumerate() {
+        let (gx, gy, gw, gh) = skin::font::glyph(ch);
+        out.push(render::Sprite {
+            sheet: skin::font::SHEET,
+            src: [gx as f32, gy as f32, gw as f32, gh as f32],
+            dst: [x + i as f32 * adv, y, gw as f32, gh as f32],
+            tint,
+        });
+    }
+}
+
 /// Append visualizer sprites for the current mode/data over the vis area.
 ///
 /// `bars` are spectrum heights in `[0, 1]`; `scope` are samples in `[-1, 1]`

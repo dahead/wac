@@ -7,6 +7,7 @@
 //! and handle button presses (visible depress + emitted [`Action`]s), title-bar
 //! drag, and the close button. Actions are logged for now; audio comes in Playback.
 
+mod config;
 mod eq_window;
 mod main_window;
 mod playlist_window;
@@ -23,6 +24,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::Key;
 use winit::window::{Window, WindowId};
 
 /// Position-bar/visualizer refresh interval while playing (~20 fps).
@@ -47,13 +49,21 @@ fn main() {
         return;
     }
 
-    let skin = match Skin::load(&args.skin) {
+    let config = config::Config::load();
+
+    // Skin: CLI arg > saved config > default.
+    let skin_path = args
+        .skin
+        .clone()
+        .or_else(|| config.skin.as_ref().map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_SKIN));
+    let skin = match Skin::load(&skin_path) {
         Ok(s) => {
-            tracing::info!(path = %args.skin.display(), sheets = s.bitmaps.len(), "skin loaded");
+            tracing::info!(path = %skin_path.display(), sheets = s.bitmaps.len(), "skin loaded");
             s
         }
         Err(e) => {
-            tracing::error!(path = %args.skin.display(), error = %e, "failed to load skin");
+            tracing::error!(path = %skin_path.display(), error = %e, "failed to load skin");
             std::process::exit(1);
         }
     };
@@ -77,6 +87,29 @@ fn main() {
         save_prefs_screenshot(&skin, &path);
         return;
     }
+    if let Some(path) = args.shot_shade {
+        let textures: Vec<(&str, &[u8], u32, u32)> = skin
+            .bitmaps
+            .iter()
+            .map(|(k, b)| (*k, b.rgba.as_slice(), b.width, b.height))
+            .collect();
+        let rgba = render::capture_offscreen(
+            CANVAS_W as u32,
+            main_window::SHADE_H as u32,
+            &textures,
+            &main_window::shade_sprites(),
+        );
+        image::save_buffer(
+            &path,
+            &rgba,
+            CANVAS_W as u32,
+            main_window::SHADE_H as u32,
+            image::ColorType::Rgba8,
+        )
+        .expect("write png");
+        tracing::info!(path = %path.display(), "wrote shade screenshot");
+        return;
+    }
 
     // Open the audio output; continue without sound if it fails.
     let engine = match AudioEngine::new() {
@@ -87,16 +120,52 @@ fn main() {
         }
     };
 
-    // Build the playlist from `--play` args (files and/or directories).
-    let tracks = collect_tracks(&args.play);
+    // Apply persisted volume/EQ to the engine.
+    if let Some(e) = &engine {
+        e.set_volume(config.volume);
+        e.set_eq_enabled(config.eq_enabled);
+        e.set_eq_preamp(config.eq_preamp);
+        for (i, &g) in config.eq_gains.iter().enumerate() {
+            e.set_eq_band(i, g);
+        }
+    }
+
+    // Playlist: CLI `--play` (auto-plays) takes precedence over the saved playlist.
+    let (tracks, current, auto_play) = if !args.play.is_empty() {
+        let t = collect_tracks(&args.play);
+        let cur = (!t.is_empty()).then_some(0);
+        (t, cur, true)
+    } else {
+        let t = collect_tracks(&config.tracks.iter().map(PathBuf::from).collect::<Vec<_>>());
+        let cur = config.current.filter(|&i| i < t.len());
+        (t, cur, false)
+    };
 
     let event_loop = EventLoop::new().expect("create event loop");
     event_loop.set_control_flow(ControlFlow::Wait);
 
-    let mut app = App::new(skin, engine, tracks);
+    let mut app = App::new(Startup {
+        skin,
+        skin_path,
+        engine,
+        tracks,
+        current,
+        auto_play,
+        viz_mode: viz_mode_from_u8(config.viz_mode),
+    });
     event_loop.run_app(&mut app).expect("run event loop");
 
+    app.save_config();
     tracing::info!("wac exiting");
+}
+
+/// Map a persisted visualizer-mode byte to a [`main_window::VizMode`].
+fn viz_mode_from_u8(n: u8) -> main_window::VizMode {
+    match n {
+        1 => main_window::VizMode::Scope,
+        2 => main_window::VizMode::Off,
+        _ => main_window::VizMode::Spectrum,
+    }
 }
 
 /// `--probe`: decode a file fully and report stats.
@@ -177,7 +246,8 @@ fn do_selftest(path: &Path) {
 
 /// Command-line arguments.
 struct Args {
-    skin: PathBuf,
+    /// Skin path, if given on the CLI (overrides the saved config).
+    skin: Option<PathBuf>,
     /// `--play <mp3|dir>` (repeatable): tracks/directories for the playlist; the
     /// first track auto-plays on launch.
     play: Vec<PathBuf>,
@@ -189,6 +259,8 @@ struct Args {
     shot_pl: Option<PathBuf>,
     /// `--shot-prefs <png>`: render one prefs-window frame to a PNG and exit.
     shot_prefs: Option<PathBuf>,
+    /// `--shot-shade <png>`: render the shade-mode title bar to a PNG and exit.
+    shot_shade: Option<PathBuf>,
     /// `--press <button>`: which button to draw depressed in the shot.
     press: Option<Action>,
     /// `--probe <mp3>`: decode-only stats, then exit.
@@ -206,6 +278,7 @@ impl Args {
         let mut shot_eq = None;
         let mut shot_pl = None;
         let mut shot_prefs = None;
+        let mut shot_shade = None;
         let mut press = None;
         let mut probe = None;
         let mut selftest = None;
@@ -226,6 +299,7 @@ impl Args {
                 "--shot-eq" => shot_eq = take(&mut i),
                 "--shot-pl" => shot_pl = take(&mut i),
                 "--shot-prefs" => shot_prefs = take(&mut i),
+                "--shot-shade" => shot_shade = take(&mut i),
                 "--probe" => probe = take(&mut i),
                 "--selftest" => selftest = take(&mut i),
                 "--press" => {
@@ -239,12 +313,13 @@ impl Args {
             }
         }
         Self {
-            skin: skin.unwrap_or_else(|| PathBuf::from(DEFAULT_SKIN)),
+            skin,
             play,
             shot,
             shot_eq,
             shot_pl,
             shot_prefs,
+            shot_shade,
             press,
             probe,
             selftest,
@@ -291,6 +366,23 @@ fn save_screenshot(skin: &Skin, path: &std::path::Path, pressed: Option<Action>)
         &bars,
         &[],
         &skin.viscolor,
+    );
+    let c = skin.pledit.normal;
+    main_window::display_sprites(
+        &mut sprites,
+        &main_window::Display {
+            title: "wac - it really whips the llama's ass",
+            title_color: [
+                c[0] as f32 / 255.0,
+                c[1] as f32 / 255.0,
+                c[2] as f32 / 255.0,
+                1.0,
+            ],
+            marquee_px: 0.0,
+            elapsed_secs: 95, // 1:35
+            state: main_window::PlayState::Playing,
+            stereo: true,
+        },
     );
     let w = CANVAS_W as u32;
     let h = CANVAS_H as u32;
@@ -480,6 +572,32 @@ fn collect_tracks(paths: &[PathBuf]) -> Vec<Track> {
     out
 }
 
+/// All `.wsz` skins in the same directory as `current` (sorted), for hot-swap.
+fn discover_skins(current: &Path) -> Vec<PathBuf> {
+    let dir = current.parent().unwrap_or_else(|| Path::new("."));
+    let mut skins: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("wsz")))
+        .collect();
+    skins.sort();
+    skins
+}
+
+/// Upload a skin's BMPs into a renderer. The bitmap font goes in as a white
+/// alpha mask so text can be tinted; everything else is uploaded as-is.
+fn upload_skin_textures(renderer: &mut render::Renderer, skin: &Skin) {
+    for (file, bmp) in &skin.bitmaps {
+        if *file == skin::font::SHEET {
+            renderer.upload_texture(file, &font_alpha_mask(&bmp.rgba), bmp.width, bmp.height);
+        } else {
+            renderer.upload_texture(file, &bmp.rgba, bmp.width, bmp.height);
+        }
+    }
+}
+
 /// One on-screen window: its winit handle, wgpu renderer, scale, and cursor.
 struct View {
     window: Arc<Window>,
@@ -505,15 +623,7 @@ impl View {
         let size = window.inner_size();
         let mut renderer =
             render::Renderer::new(window.clone(), size.width, size.height, CANVAS_W, CANVAS_H);
-        for (file, bmp) in &skin.bitmaps {
-            // The bitmap font is uploaded as a white alpha mask so playlist text
-            // can be tinted to the pledit colors.
-            if *file == skin::font::SHEET {
-                renderer.upload_texture(file, &font_alpha_mask(&bmp.rgba), bmp.width, bmp.height);
-            } else {
-                renderer.upload_texture(file, &bmp.rgba, bmp.width, bmp.height);
-            }
-        }
+        upload_skin_textures(&mut renderer, skin);
         window.request_redraw();
         Self {
             window,
@@ -532,8 +642,23 @@ impl View {
     }
 }
 
+/// Initial state handed to [`App::new`] (from CLI + saved config).
+struct Startup {
+    skin: Skin,
+    skin_path: PathBuf,
+    engine: Option<AudioEngine>,
+    tracks: Vec<Track>,
+    current: Option<usize>,
+    auto_play: bool,
+    viz_mode: main_window::VizMode,
+}
+
 struct App {
     skin: Skin,
+    /// Path the current skin was loaded from (for saving + hot-swap).
+    skin_path: PathBuf,
+    /// Skins discovered next to the current one, for hot-swap cycling.
+    skin_paths: Vec<PathBuf>,
     /// Audio output (None if the device couldn't be opened).
     engine: Option<AudioEngine>,
     /// The playback queue.
@@ -561,26 +686,36 @@ struct App {
     viz_mode: main_window::VizMode,
     /// FFT spectrum analyzer.
     analyzer: audio::Analyzer,
+    /// Song-title marquee scroll offset (pixels).
+    marquee_px: f32,
+    /// Whether the main window is collapsed to shade mode.
+    shaded: bool,
 }
 
 impl App {
-    fn new(skin: Skin, engine: Option<AudioEngine>, tracks: Vec<Track>) -> Self {
+    fn new(s: Startup) -> Self {
         let mut playlist = Playlist {
-            tracks,
+            tracks: s.tracks,
             ..Playlist::default()
         };
-        // Auto-play the first track.
-        if !playlist.tracks.is_empty() {
-            playlist.current = Some(0);
-            playlist.selected = Some(0);
-            if let Some(e) = &engine {
-                e.load(&playlist.tracks[0].path);
-                e.play();
+        // Restore/select the current track; auto-play only when asked (CLI --play).
+        if let Some(i) = s.current.filter(|&i| i < playlist.tracks.len()) {
+            playlist.current = Some(i);
+            playlist.selected = Some(i);
+            playlist.ensure_visible(i);
+            if let Some(e) = &s.engine {
+                e.load(&playlist.tracks[i].path);
+                if s.auto_play {
+                    e.play();
+                }
             }
         }
+        let skin_paths = discover_skins(&s.skin_path);
         Self {
-            skin,
-            engine,
+            skin: s.skin,
+            skin_path: s.skin_path,
+            skin_paths,
+            engine: s.engine,
             playlist,
             main: None,
             eq: None,
@@ -594,9 +729,97 @@ impl App {
             prefs_selected: None,
             last_click: None,
             was_finished: false,
-            viz_mode: main_window::VizMode::default(),
+            viz_mode: s.viz_mode,
             analyzer: audio::Analyzer::new(),
+            marquee_px: 0.0,
+            shaded: false,
         }
+    }
+
+    /// Toggle the main window between full and shade (collapsed) mode.
+    fn toggle_shade(&mut self) {
+        self.shaded = !self.shaded;
+        let h = if self.shaded {
+            main_window::SHADE_H
+        } else {
+            CANVAS_H
+        };
+        if let Some(v) = self.main.as_mut() {
+            let _ = v
+                .window
+                .request_inner_size(LogicalSize::new(CANVAS_W as f64, h as f64));
+            v.renderer.set_canvas(CANVAS_W, h);
+            v.window.request_redraw();
+        }
+    }
+
+    /// Persist the current state to the config file.
+    fn save_config(&self) {
+        let (volume, eq_enabled, eq_preamp, eq_gains) = match &self.engine {
+            Some(e) => (
+                e.volume(),
+                e.eq_enabled(),
+                e.eq_preamp(),
+                (0..audio::EQ_BANDS).map(|i| e.eq_band(i)).collect(),
+            ),
+            None => (1.0, false, 0.0, vec![0.0; audio::EQ_BANDS]),
+        };
+        let viz_mode = match self.viz_mode {
+            main_window::VizMode::Spectrum => 0,
+            main_window::VizMode::Scope => 1,
+            main_window::VizMode::Off => 2,
+        };
+        config::Config {
+            volume,
+            eq_enabled,
+            eq_preamp,
+            eq_gains,
+            viz_mode,
+            skin: Some(self.skin_path.display().to_string()),
+            tracks: self
+                .playlist
+                .tracks
+                .iter()
+                .map(|t| t.path.display().to_string())
+                .collect(),
+            current: self.playlist.current,
+        }
+        .save();
+    }
+
+    /// Hot-swap to a different skin: reload it and re-upload textures everywhere.
+    fn load_skin(&mut self, path: PathBuf) {
+        let skin = match Skin::load(&path) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::error!(path = %path.display(), error = %e, "skin load failed");
+                return;
+            }
+        };
+        for v in [&mut self.main, &mut self.eq, &mut self.pl, &mut self.prefs]
+            .into_iter()
+            .flatten()
+        {
+            upload_skin_textures(&mut v.renderer, &skin);
+            v.window.request_redraw();
+        }
+        tracing::info!(path = %path.display(), "skin hot-swapped");
+        self.skin = skin;
+        self.skin_path = path;
+    }
+
+    /// Cycle to the next discovered skin (hot-swap).
+    fn cycle_skin(&mut self) {
+        if self.skin_paths.is_empty() {
+            return;
+        }
+        let idx = self
+            .skin_paths
+            .iter()
+            .position(|p| *p == self.skin_path)
+            .unwrap_or(0);
+        let next = self.skin_paths[(idx + 1) % self.skin_paths.len()].clone();
+        self.load_skin(next);
     }
 
     /// Load and play track `i`, updating selection/scroll and repainting.
@@ -667,6 +890,13 @@ impl App {
     }
 
     fn redraw_main(&mut self) {
+        if self.shaded {
+            let sprites = main_window::shade_sprites();
+            if let Some(v) = self.main.as_mut() {
+                v.renderer.render(&sprites);
+            }
+            return;
+        }
         let ui = self.main_ui();
         let mut sprites = main_window::frame_sprites(&ui);
         // Visualizer: tap recent PCM, compute spectrum + scope, append.
@@ -685,6 +915,39 @@ impl App {
                 &self.skin.viscolor,
             );
         }
+        // Main display: song title, time, indicators.
+        let title = self
+            .playlist
+            .current
+            .and_then(|i| self.playlist.tracks.get(i))
+            .map(|t| t.title.as_str())
+            .unwrap_or("wac");
+        let (elapsed, state) = match &self.engine {
+            Some(e) if e.is_playing() => {
+                (e.position_secs() as u32, main_window::PlayState::Playing)
+            }
+            Some(e) if e.is_finished() => (0, main_window::PlayState::Stopped),
+            Some(e) => (e.position_secs() as u32, main_window::PlayState::Paused),
+            None => (0, main_window::PlayState::Stopped),
+        };
+        let c = self.skin.pledit.normal;
+        let title_color = [
+            c[0] as f32 / 255.0,
+            c[1] as f32 / 255.0,
+            c[2] as f32 / 255.0,
+            1.0,
+        ];
+        main_window::display_sprites(
+            &mut sprites,
+            &main_window::Display {
+                title,
+                title_color,
+                marquee_px: self.marquee_px,
+                elapsed_secs: elapsed,
+                state,
+                stereo: true,
+            },
+        );
         if let Some(v) = self.main.as_mut() {
             v.renderer.render(&sprites);
         }
@@ -738,6 +1001,7 @@ impl App {
                     v.window.set_minimized(true);
                 }
             }
+            Action::Shade => self.toggle_shade(),
             Action::Close => event_loop.exit(),
             other => tracing::info!(?other, "button activated"),
         }
@@ -746,6 +1010,13 @@ impl App {
     fn main_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            // `s` cycles to the next skin (hot-swap).
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed
+                    && matches!(&event.logical_key, Key::Character(c) if c.as_str() == "s") =>
+            {
+                self.cycle_skin();
+            }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 if let Some(v) = self.main.as_mut() {
                     v.scale = scale_factor;
@@ -781,7 +1052,12 @@ impl App {
                 ..
             } => {
                 let (x, y) = self.main.as_ref().map_or((0.0, 0.0), |v| v.cursor);
-                match main_window::hit_test(x, y) {
+                let hit = if self.shaded {
+                    main_window::shade_hit_test(x, y)
+                } else {
+                    main_window::hit_test(x, y)
+                };
+                match hit {
                     Some(hit @ Hit::Button(_)) => {
                         self.main_grab = Some(hit);
                         self.redraw_main();
@@ -823,9 +1099,14 @@ impl App {
                 ..
             } => {
                 let cursor = self.main.as_ref().map_or((0.0, 0.0), |v| v.cursor);
+                let hit = if self.shaded {
+                    main_window::shade_hit_test(cursor.0, cursor.1)
+                } else {
+                    main_window::hit_test(cursor.0, cursor.1)
+                };
                 match self.main_grab.take() {
                     Some(Hit::Button(action)) => {
-                        if main_window::hit_test(cursor.0, cursor.1) == Some(Hit::Button(action)) {
+                        if hit == Some(Hit::Button(action)) {
                             self.activate(action, event_loop);
                         }
                     }
@@ -1201,6 +1482,7 @@ impl ApplicationHandler for App {
         // bar advances.
         let playing = self.engine.as_ref().is_some_and(AudioEngine::is_playing);
         if playing {
+            self.marquee_px += 1.0; // ~20 px/s at the 50 ms tick
             event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + TICK));
             if let Some(v) = &self.main {
                 v.request_redraw();

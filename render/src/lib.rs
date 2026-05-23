@@ -206,6 +206,12 @@ impl Renderer {
         );
     }
 
+    /// Change the logical canvas size that sprite coordinates map into (e.g.
+    /// when a window collapses to shade mode).
+    pub fn set_canvas(&mut self, width: f32, height: f32) {
+        self.canvas = (width, height);
+    }
+
     /// Reconfigure the surface after a window resize.
     pub fn resize(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 {
