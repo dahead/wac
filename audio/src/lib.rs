@@ -52,6 +52,8 @@ enum Command {
     Pause,
     Stop,
     Seek(f64),
+    DspEnable(usize, bool),
+    DspSwap(usize, usize),
 }
 
 /// State shared between the UI thread, decoder thread, and output callback.
@@ -79,6 +81,10 @@ struct Shared {
     eq_preamp_bits: AtomicU32,
     eq_gains: [AtomicU32; eq::BANDS],
     eq_dirty: AtomicBool,
+
+    /// Published plugin chain: `(name, enabled)` per plugin, in order. Written by
+    /// the decoder thread, read by the UI.
+    dsp_list: std::sync::Mutex<Vec<(String, bool)>>,
 }
 
 impl Shared {
@@ -97,6 +103,7 @@ impl Shared {
             eq_preamp_bits: AtomicU32::new(0.0f32.to_bits()),
             eq_gains: std::array::from_fn(|_| AtomicU32::new(0.0f32.to_bits())),
             eq_dirty: AtomicBool::new(true),
+            dsp_list: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -269,6 +276,28 @@ impl AudioEngine {
         self.shared.viz.lock().unwrap().latest(n, &mut out);
         out
     }
+
+    /// The DSP plugin chain: `(name, enabled)` per plugin, in order.
+    pub fn dsp_plugins(&self) -> Vec<(String, bool)> {
+        self.shared.dsp_list.lock().unwrap().clone()
+    }
+    /// Enable/disable plugin `i`.
+    pub fn set_dsp_enabled(&self, i: usize, on: bool) {
+        let _ = self.tx.send(Command::DspEnable(i, on));
+    }
+    /// Swap plugins `a` and `b` (reorder the chain).
+    pub fn dsp_swap(&self, a: usize, b: usize) {
+        let _ = self.tx.send(Command::DspSwap(a, b));
+    }
+}
+
+/// The user plugin directory: `~/.config/wac/plugins/` (honoring `XDG_CONFIG_HOME`).
+fn plugin_dir() -> PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .unwrap_or_else(|| PathBuf::from(".config"));
+    base.join("wac").join("plugins")
 }
 
 /// Build a typed cpal output stream whose callback drains the shared buffer.
@@ -345,11 +374,20 @@ fn decoder_thread(rx: mpsc::Receiver<Command>, shared: Arc<Shared>) {
     let mut eq = eq::Eq::new(out_rate, out_ch);
     let mut scratch: Vec<f32> = Vec::new();
 
+    // Build the DSP chain: built-in plugins + any external `.so`s, then publish.
+    let mut dsp = dsp::DspHost::new();
+    dsp.add(Box::new(dsp::Gain::default()));
+    dsp.add(Box::new(dsp::Reverb::default()));
+    dsp.load_dir(&plugin_dir());
+    *shared.dsp_list.lock().unwrap() = dsp.list();
+
     loop {
         // Drain pending commands.
         loop {
             match rx.try_recv() {
-                Ok(cmd) => handle_command(cmd, &shared, out_rate, out_ch, &mut dec, &mut res),
+                Ok(cmd) => {
+                    handle_command(cmd, &shared, out_rate, out_ch, &mut dec, &mut res, &mut dsp)
+                }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return,
             }
@@ -379,8 +417,9 @@ fn decoder_thread(rx: mpsc::Receiver<Command>, shared: Arc<Shared>) {
                 })
                 .is_some();
             if produced {
-                // Chain: decode → resample → EQ → buffer.
+                // Chain: decode → resample → EQ → DSP → buffer.
                 eq.process(&mut scratch);
+                dsp.process(&mut scratch, out_rate);
                 shared.buffer.lock().unwrap().extend(scratch.drain(..));
             } else {
                 // Decoder reached EOF. Keep `playing` set so the buffered tail
@@ -402,6 +441,7 @@ fn handle_command(
     out_ch: usize,
     dec: &mut Option<decode::Decoder>,
     res: &mut Option<resample::Resampler>,
+    dsp: &mut dsp::DspHost,
 ) {
     match cmd {
         Command::Load(path) => match decode::Decoder::open(&path) {
@@ -444,6 +484,14 @@ fn handle_command(
                     .played_frames
                     .store((secs.max(0.0) * out_rate as f64) as u64, RELAXED);
             }
+        }
+        Command::DspEnable(i, on) => {
+            dsp.set_enabled(i, on);
+            *shared.dsp_list.lock().unwrap() = dsp.list();
+        }
+        Command::DspSwap(a, b) => {
+            dsp.swap(a, b);
+            *shared.dsp_list.lock().unwrap() = dsp.list();
         }
     }
 }

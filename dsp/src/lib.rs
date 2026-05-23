@@ -1,8 +1,20 @@
 //! DSP plugin host (phase: Pipeline).
 //!
-//! Defines the [`DspPlugin`] trait, will host a `libloading` loader for `.so`
-//! files in `~/.config/wac/plugins/`, and ships built-in reference plugins.
-//! Plugins are inserted into the audio chain **post-EQ**.
+//! Defines the [`DspPlugin`] trait, built-in reference plugins ([`Gain`],
+//! [`Reverb`]), and a [`DspHost`] that runs a chain of plugins and can load
+//! external `.so` plugins via `libloading`. Plugins sit in the audio chain
+//! **after the EQ** (`decode → resample → EQ → DSP → output`).
+//!
+//! External plugins are `.so` cdylibs that call [`export_plugin!`] to expose a
+//! C-ABI entry point. They must be built against this exact `dsp` crate and Rust
+//! toolchain — the boundary passes a `Box<dyn DspPlugin>`, whose vtable layout is
+//! not a stable ABI.
+
+mod builtin;
+mod host;
+
+pub use builtin::{Gain, Reverb};
+pub use host::DspHost;
 
 /// A processing stage in the audio chain.
 ///
@@ -14,4 +26,20 @@ pub trait DspPlugin: Send {
 
     /// Process one buffer of interleaved samples in place at the given sample rate (Hz).
     fn process(&mut self, samples: &mut [f32], sample_rate: u32);
+}
+
+/// Export a `DspPlugin` from a cdylib as a loadable wac plugin.
+///
+/// `$ctor` is an expression evaluating to a value implementing [`DspPlugin`].
+/// Generates the `wac_dsp_create` C entry point the [`DspHost`] loader expects.
+#[macro_export]
+macro_rules! export_plugin {
+    ($ctor:expr) => {
+        /// C-ABI entry point: returns a `*mut Box<dyn DspPlugin>` for the host.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn wac_dsp_create() -> *mut ::core::ffi::c_void {
+            let plugin: ::std::boxed::Box<dyn $crate::DspPlugin> = ::std::boxed::Box::new($ctor);
+            ::std::boxed::Box::into_raw(::std::boxed::Box::new(plugin)) as *mut ::core::ffi::c_void
+        }
+    };
 }

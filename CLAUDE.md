@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-Early but real. The cargo workspace exists with all five crates building. **Bootstrap → Spectrum** are done (7 phases): the app loads a `.wsz` skin and runs **three windows** — main, EQ, and playlist — via a `View` abstraction dispatched by `WindowId`. It plays MP3s through a 10-band EQ, with a multi-track auto-advancing playlist and a working visualizer (spectrum + oscilloscope) in the main window. `cargo run -p app` defaults to `skins/base-2.91.wsz`; `--play <mp3|dir>` (repeatable) populates the queue and auto-plays. Transport buttons, draggable volume/position sliders, the EQ (ON + 11 sliders), the playlist (select/double-click-play/drag-reorder), and the click-to-cycle visualizer are all wired to the audio engine. `render` does textured sprites with per-sprite tint; `skin` has a bitmap-font module. Toolchain is stable Rust (1.95, edition 2024) via `rust-toolchain.toml`. Next up is **Pipeline** (DSP plugins via `libloading`). See `ROADMAP.md` for per-phase status and deferrals. DSP plugins are the main thing not built yet (the `dsp` crate still just defines the `DspPlugin` trait); **Burnish** (marquee, shade mode, hot-swap, config persistence) is the final phase.
+Working player. **Bootstrap → Pipeline** are done (8 phases): the app loads a `.wsz` skin and runs **four windows** — main, EQ, playlist, and a DSP-plugins prefs panel — via a `View` abstraction dispatched by `WindowId`. It plays MP3s through `decode → resample → EQ → DSP → output`, with a multi-track auto-advancing playlist, a visualizer (spectrum + oscilloscope), and a DSP plugin host (built-in Gain/Reverb + external `.so` plugins from `~/.config/wac/plugins/`). `cargo run -p app` defaults to `skins/base-2.91.wsz`; `--play <mp3|dir>` (repeatable) populates the queue and auto-plays. All controls (transport, volume/position/EQ sliders, EQ ON, playlist select/play/reorder, visualizer cycle, plugin enable/reorder) are wired. `render` does tinted textured sprites; `skin` has a bitmap-font module; `dsp` has the host + `export_plugin!` macro (example plugin in `examples/tremolo`). Toolchain is stable Rust (1.95, edition 2024). Remaining: **Burnish** (bitmap-font song title/time on the main display, marquee, shade mode, skin hot-swap, config persistence) and **Conjure** (right-click context menus + Add File/Directory + the options menu, which also gives on-demand window open/close — currently all four windows open at launch). See `ROADMAP.md`.
 
 ### Build requirement (Linux)
 
@@ -16,6 +16,7 @@ The `wac` binary has headless modes used to verify changes without a window/ears
 - `--shot <png> [--press <button>]` — render one main-window frame to a PNG (compositing/press-state check).
 - `--shot-eq <png>` — render one EQ-window frame to a PNG (with a sample gain curve).
 - `--shot-pl <png>` — render one playlist-window frame to a PNG (with sample tracks).
+- `--shot-prefs <png>` — render one DSP-plugins prefs-window frame to a PNG.
 - `--probe <mp3>` — decode a file and log rate/channels/frames/duration/peak (no audio device).
 - `--selftest <mp3>` — exercise play/pause/seek/volume on the real engine and log positions.
 
