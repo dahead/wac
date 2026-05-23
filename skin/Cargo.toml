@@ -9,4 +9,9 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+# Skins are BMP-only; pull in just the BMP decoder.
+image = { version = "0.25", default-features = false, features = ["bmp"] }
+thiserror = "2"
 tracing.workspace = true
+# Skin archives use deflate or stored entries only.
+zip = { version = "8", default-features = false, features = ["deflate"] }

@@ -1,4 +1,605 @@
-//! wgpu rendering (phase: Canvas, then Facade).
+//! wgpu rendering (phase: Facade).
 //!
-//! Owns the wgpu surface/pipeline and the sprite batcher that blits skin sprites
-//! each frame. Configured for frameless, transparent windows on Wayland.
+//! [`Renderer`] blits skin sprites: BMPs are uploaded as nearest-filtered
+//! textures (keyed by sheet filename), and each frame draws a list of [`Sprite`]
+//! commands. Coordinates are given in **canvas space** (the skin's logical pixel
+//! grid, e.g. 275×116) and converted to clip space on the CPU, so rendering is
+//! independent of the physical surface size / HiDPI scale.
+//!
+//! [`capture_offscreen`] renders the same sprite list headlessly to RGBA bytes —
+//! used to verify compositing without a window/compositor.
+//!
+//! Stays decoupled from the `skin` crate: textures are uploaded as raw RGBA.
+
+use std::collections::HashMap;
+
+use wgpu::util::DeviceExt;
+
+/// One sprite to draw: a source rect in a named sheet, blitted to a canvas rect.
+#[derive(Debug, Clone, Copy)]
+pub struct Sprite<'a> {
+    /// Texture key (sheet filename, e.g. `"CBUTTONS.BMP"`).
+    pub sheet: &'a str,
+    /// Source rect in texture pixels: `[x, y, w, h]`.
+    pub src: [f32; 4],
+    /// Destination rect in canvas pixels: `[x, y, w, h]`.
+    pub dst: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Vertex {
+    pos: [f32; 2],
+    uv: [f32; 2],
+}
+
+struct TextureEntry {
+    bind_group: wgpu::BindGroup,
+    width: f32,
+    height: f32,
+}
+
+/// Owns the GPU resources for one window's surface and its uploaded skin textures.
+pub struct Renderer {
+    surface: wgpu::Surface<'static>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    config: wgpu::SurfaceConfiguration,
+    pipeline: wgpu::RenderPipeline,
+    sampler: wgpu::Sampler,
+    bind_group_layout: wgpu::BindGroupLayout,
+    textures: HashMap<String, TextureEntry>,
+    /// Logical skin-space canvas size used to map sprite coords to clip space.
+    canvas: (f32, f32),
+}
+
+impl std::fmt::Debug for Renderer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Renderer")
+            .field("canvas", &self.canvas)
+            .field("textures", &self.textures.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Renderer {
+    /// Create a renderer for a surface target (e.g. `Arc<winit::window::Window>`).
+    ///
+    /// `phys_*` is the surface size in physical pixels; `canvas_*` is the skin's
+    /// logical pixel grid that sprite coordinates are expressed in.
+    pub fn new(
+        target: impl Into<wgpu::SurfaceTarget<'static>>,
+        phys_w: u32,
+        phys_h: u32,
+        canvas_w: f32,
+        canvas_h: f32,
+    ) -> Self {
+        pollster::block_on(Self::new_async(
+            target,
+            phys_w.max(1),
+            phys_h.max(1),
+            canvas_w,
+            canvas_h,
+        ))
+    }
+
+    async fn new_async(
+        target: impl Into<wgpu::SurfaceTarget<'static>>,
+        phys_w: u32,
+        phys_h: u32,
+        canvas_w: f32,
+        canvas_h: f32,
+    ) -> Self {
+        let instance = wgpu::Instance::default();
+        let surface = instance
+            .create_surface(target)
+            .expect("create wgpu surface");
+
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::LowPower,
+                force_fallback_adapter: false,
+                compatible_surface: Some(&surface),
+            })
+            .await
+            .expect("no compatible GPU adapter");
+        let (device, queue) = request_device(&adapter).await;
+
+        let caps = surface.get_capabilities(&adapter);
+        let format = [
+            wgpu::TextureFormat::Bgra8Unorm,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+        ]
+        .into_iter()
+        .find(|f| caps.formats.contains(f))
+        .unwrap_or(caps.formats[0]);
+        let alpha_mode = [
+            wgpu::CompositeAlphaMode::PreMultiplied,
+            wgpu::CompositeAlphaMode::PostMultiplied,
+        ]
+        .into_iter()
+        .find(|m| caps.alpha_modes.contains(m))
+        .unwrap_or(caps.alpha_modes[0]);
+
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width: phys_w,
+            height: phys_h,
+            present_mode: wgpu::PresentMode::AutoVsync,
+            desired_maximum_frame_latency: 2,
+            alpha_mode,
+            view_formats: vec![],
+        };
+        surface.configure(&device, &config);
+
+        let bind_group_layout = create_bind_group_layout(&device);
+        let pipeline = create_pipeline(&device, &bind_group_layout, format);
+        let sampler = create_sampler(&device);
+
+        Self {
+            surface,
+            device,
+            queue,
+            config,
+            pipeline,
+            sampler,
+            bind_group_layout,
+            textures: HashMap::new(),
+            canvas: (canvas_w, canvas_h),
+        }
+    }
+
+    /// Upload (or replace) a texture under `key` from tightly-packed RGBA8 bytes.
+    pub fn upload_texture(&mut self, key: &str, rgba: &[u8], width: u32, height: u32) {
+        let bind_group = Uploader {
+            device: &self.device,
+            queue: &self.queue,
+            layout: &self.bind_group_layout,
+            sampler: &self.sampler,
+        }
+        .upload(key, rgba, width, height);
+        self.textures.insert(
+            key.to_string(),
+            TextureEntry {
+                bind_group,
+                width: width as f32,
+                height: height as f32,
+            },
+        );
+    }
+
+    /// Reconfigure the surface after a window resize.
+    pub fn resize(&mut self, width: u32, height: u32) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        self.config.width = width;
+        self.config.height = height;
+        self.surface.configure(&self.device, &self.config);
+    }
+
+    /// Draw one frame: transparent clear, then the given sprites in order.
+    pub fn render(&mut self, sprites: &[Sprite]) {
+        use wgpu::CurrentSurfaceTexture as Cst;
+        let frame = match self.surface.get_current_texture() {
+            Cst::Success(t) | Cst::Suboptimal(t) => t,
+            Cst::Outdated | Cst::Lost => {
+                self.surface.configure(&self.device, &self.config);
+                return;
+            }
+            other => {
+                tracing::warn!(?other, "dropped frame");
+                return;
+            }
+        };
+        let view = frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+
+        let (verts, keys) = build_quads(sprites, self.canvas, |k| {
+            self.textures.get(k).map(|t| (t.width, t.height))
+        });
+        let vbuf = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("sprite vertices"),
+                contents: bytemuck::cast_slice(&verts),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("frame encoder"),
+            });
+        {
+            let mut pass = begin_clear_pass(&mut encoder, &view);
+            pass.set_pipeline(&self.pipeline);
+            pass.set_vertex_buffer(0, vbuf.slice(..));
+            for (i, key) in keys.iter().enumerate() {
+                let Some(tex) = self.textures.get(*key) else {
+                    continue;
+                };
+                let base = (i * 6) as u32;
+                pass.set_bind_group(0, &tex.bind_group, &[]);
+                pass.draw(base..base + 6, 0..1);
+            }
+        }
+        self.queue.submit(Some(encoder.finish()));
+        frame.present();
+    }
+}
+
+/// Render `sprites` headlessly into a `canvas_w × canvas_h` RGBA8 image.
+///
+/// `textures` are `(key, rgba, width, height)`. Returns tightly-packed RGBA8
+/// (`canvas_w * canvas_h * 4` bytes). Intended for tests and `--shot` debugging.
+pub fn capture_offscreen(
+    canvas_w: u32,
+    canvas_h: u32,
+    textures: &[(&str, &[u8], u32, u32)],
+    sprites: &[Sprite],
+) -> Vec<u8> {
+    pollster::block_on(capture_async(canvas_w, canvas_h, textures, sprites))
+}
+
+async fn capture_async(
+    canvas_w: u32,
+    canvas_h: u32,
+    textures: &[(&str, &[u8], u32, u32)],
+    sprites: &[Sprite<'_>],
+) -> Vec<u8> {
+    let instance = wgpu::Instance::default();
+    let adapter = instance
+        .request_adapter(&wgpu::RequestAdapterOptions::default())
+        .await
+        .expect("no GPU adapter for offscreen capture");
+    let (device, queue) = request_device(&adapter).await;
+
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let bind_group_layout = create_bind_group_layout(&device);
+    let pipeline = create_pipeline(&device, &bind_group_layout, format);
+    let sampler = create_sampler(&device);
+
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("offscreen target"),
+        size: wgpu::Extent3d {
+            width: canvas_w,
+            height: canvas_h,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let uploader = Uploader {
+        device: &device,
+        queue: &queue,
+        layout: &bind_group_layout,
+        sampler: &sampler,
+    };
+    let mut texmap: HashMap<&str, (wgpu::BindGroup, (f32, f32))> = HashMap::new();
+    for (key, rgba, w, h) in textures {
+        let bind_group = uploader.upload(key, rgba, *w, *h);
+        texmap.insert(key, (bind_group, (*w as f32, *h as f32)));
+    }
+
+    let (verts, keys) = build_quads(sprites, (canvas_w as f32, canvas_h as f32), |k| {
+        texmap.get(k).map(|(_, sz)| *sz)
+    });
+    let vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("offscreen vertices"),
+        contents: bytemuck::cast_slice(&verts),
+        usage: wgpu::BufferUsages::VERTEX,
+    });
+
+    // Readback rows must be aligned to COPY_BYTES_PER_ROW_ALIGNMENT (256).
+    let unpadded = canvas_w * 4;
+    let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let padded = unpadded.div_ceil(align) * align;
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("readback"),
+        size: (padded * canvas_h) as u64,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("offscreen encoder"),
+    });
+    {
+        let mut pass = begin_clear_pass(&mut encoder, &target_view);
+        pass.set_pipeline(&pipeline);
+        pass.set_vertex_buffer(0, vbuf.slice(..));
+        for (i, key) in keys.iter().enumerate() {
+            let Some((bind_group, _)) = texmap.get(*key) else {
+                continue;
+            };
+            let base = (i * 6) as u32;
+            pass.set_bind_group(0, bind_group, &[]);
+            pass.draw(base..base + 6, 0..1);
+        }
+    }
+    encoder.copy_texture_to_buffer(
+        target.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &readback,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded),
+                rows_per_image: Some(canvas_h),
+            },
+        },
+        wgpu::Extent3d {
+            width: canvas_w,
+            height: canvas_h,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit(Some(encoder.finish()));
+
+    let slice = readback.slice(..);
+    let (tx, rx) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |r| {
+        let _ = tx.send(r);
+    });
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
+    rx.recv().expect("map channel").expect("map readback");
+
+    let data = slice.get_mapped_range();
+    let mut out = Vec::with_capacity((unpadded * canvas_h) as usize);
+    for row in 0..canvas_h {
+        let start = (row * padded) as usize;
+        out.extend_from_slice(&data[start..start + unpadded as usize]);
+    }
+    drop(data);
+    readback.unmap();
+    out
+}
+
+// --- shared GPU helpers -----------------------------------------------------
+
+async fn request_device(adapter: &wgpu::Adapter) -> (wgpu::Device, wgpu::Queue) {
+    adapter
+        .request_device(&wgpu::DeviceDescriptor {
+            label: Some("wac device"),
+            ..Default::default()
+        })
+        .await
+        .expect("request device")
+}
+
+fn create_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("sprite texture layout"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ],
+    })
+}
+
+fn create_pipeline(
+    device: &wgpu::Device,
+    bind_group_layout: &wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("sprite shader"),
+        source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("sprite pipeline layout"),
+        bind_group_layouts: &[Some(bind_group_layout)],
+        immediate_size: 0,
+    });
+    let vertex_layout = wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<Vertex>() as wgpu::BufferAddress,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2],
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("sprite pipeline"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            buffers: &[vertex_layout],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn create_sampler(device: &wgpu::Device) -> wgpu::Sampler {
+    device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("nearest sampler"),
+        mag_filter: wgpu::FilterMode::Nearest,
+        min_filter: wgpu::FilterMode::Nearest,
+        ..Default::default()
+    })
+}
+
+/// Bundles the GPU handles needed to turn RGBA bytes into texture bind groups.
+struct Uploader<'a> {
+    device: &'a wgpu::Device,
+    queue: &'a wgpu::Queue,
+    layout: &'a wgpu::BindGroupLayout,
+    sampler: &'a wgpu::Sampler,
+}
+
+impl Uploader<'_> {
+    /// Create a texture + bind group from RGBA bytes. The returned texture is
+    /// kept alive internally by the bind group (wgpu refcounts resources).
+    fn upload(&self, key: &str, rgba: &[u8], width: u32, height: u32) -> wgpu::BindGroup {
+        let size = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(key),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        self.queue.write_texture(
+            texture.as_image_copy(),
+            rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4 * width),
+                rows_per_image: Some(height),
+            },
+            size,
+        );
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(key),
+            layout: self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(self.sampler),
+                },
+            ],
+        })
+    }
+}
+
+fn begin_clear_pass<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
+    view: &'e wgpu::TextureView,
+) -> wgpu::RenderPass<'e> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("sprite pass"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
+}
+
+/// Build 6 vertices per sprite (two triangles), converting canvas px → clip space
+/// and texture px → uv. Returns vertices and the parallel list of sheet keys.
+fn build_quads<'a>(
+    sprites: &[Sprite<'a>],
+    canvas: (f32, f32),
+    tex_size: impl Fn(&str) -> Option<(f32, f32)>,
+) -> (Vec<Vertex>, Vec<&'a str>) {
+    let (cw, ch) = canvas;
+    let mut verts = Vec::with_capacity(sprites.len() * 6);
+    let mut keys = Vec::with_capacity(sprites.len());
+    for s in sprites {
+        let Some((tw, th)) = tex_size(s.sheet) else {
+            continue;
+        };
+        let [dx, dy, dw, dh] = s.dst;
+        let [sx, sy, sw, sh] = s.src;
+        let x0 = dx / cw * 2.0 - 1.0;
+        let x1 = (dx + dw) / cw * 2.0 - 1.0;
+        let y0 = 1.0 - dy / ch * 2.0;
+        let y1 = 1.0 - (dy + dh) / ch * 2.0;
+        let u0 = sx / tw;
+        let u1 = (sx + sw) / tw;
+        let v0 = sy / th;
+        let v1 = (sy + sh) / th;
+        let tl = Vertex {
+            pos: [x0, y0],
+            uv: [u0, v0],
+        };
+        let tr = Vertex {
+            pos: [x1, y0],
+            uv: [u1, v0],
+        };
+        let br = Vertex {
+            pos: [x1, y1],
+            uv: [u1, v1],
+        };
+        let bl = Vertex {
+            pos: [x0, y1],
+            uv: [u0, v1],
+        };
+        verts.extend_from_slice(&[tl, tr, br, tl, br, bl]);
+        keys.push(s.sheet);
+    }
+    (verts, keys)
+}
+
+const SHADER: &str = r#"
+struct VsOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_main(@location(0) pos: vec2<f32>, @location(1) uv: vec2<f32>) -> VsOut {
+    var out: VsOut;
+    out.clip = vec4<f32>(pos, 0.0, 1.0);
+    out.uv = uv;
+    return out;
+}
+
+@group(0) @binding(0) var tex: texture_2d<f32>;
+@group(0) @binding(1) var samp: sampler;
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return textureSample(tex, samp, in.uv);
+}
+"#;

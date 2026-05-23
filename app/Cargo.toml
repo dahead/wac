@@ -19,3 +19,5 @@ audio.workspace = true
 dsp.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+winit = "0.30.13"
+image = { version = "0.25.10", default-features = false, features = ["png"] }

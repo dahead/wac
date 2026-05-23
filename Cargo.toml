@@ -6,7 +6,7 @@ members = ["app", "skin", "render", "audio", "dsp"]
 edition = "2024"
 version = "0.1.0"
 license = "MIT"
-repository = "https://codeberg.org/dahead/winamp-clone"
+repository = "https://codeberg.org/dahead/wac"
 rust-version = "1.95"
 
 # Shared dependency versions. Crates opt in via `dep = { workspace = true }`.

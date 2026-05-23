@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-This is a **greenfield project**. As of writing, the repo contains only `PLAN.md` and an empty git history (no commits, no `Cargo.toml`, no source). Everything below describes the *intended* design from `PLAN.md`; treat it as the spec to build toward, not as existing code. The first task is scaffolding the cargo workspace.
+Early but real. The cargo workspace exists with all five crates building. **Bootstrap**, **Canvas**, **Unpack**, and **Facade** are done: the app loads a `.wsz` skin and renders a recognizable, clickable Winamp main window (`cargo run -p app` — defaults to `skins/base-2.91.wsz`; or pass a skin path). `render` is a textured sprite blitter with a headless `capture_offscreen` path (`wac --shot <png> [--press <button>] [skin]` dumps a frame to PNG — the main way to verify visuals without a window). Toolchain is stable Rust (1.95, edition 2024) via `rust-toolchain.toml`. Next up is **Playback**. See `ROADMAP.md` for per-phase status, including what Facade deferred (region-shape masking, bitmap fonts/sliders). Audio, EQ, DSP, and playlist are not built yet.
 
 ## Development phases
 
@@ -41,16 +41,17 @@ Five crates, each owning one concern. The data flow runs skin → render and aud
 
 ## Commands
 
-No `Cargo.toml` exists yet, so these are the standard cargo commands that will apply once the workspace is scaffolded:
-
 ```bash
 cargo build                      # build all workspace crates
-cargo run -p app                 # run the player (entry point lives in app/)
+cargo run -p app                 # run the player (binary is `wac`; entry point in app/)
 cargo test                       # run all tests
-cargo test -p skin <name>        # run a single test by name in one crate
-cargo clippy --all-targets       # lint
+cargo test -p skin               # test one crate (skin has the corpus tests)
+cargo test -p skin <name>        # run a single test by name
+cargo clippy --all-targets       # lint (workspace lints are enforced; keep it clean)
 cargo fmt                        # format
 ```
+
+The sprite coordinate tables in `skin/src/sprites.rs` are **generated** — don't hand-edit. Regenerate via `skin/tools/gen_sprites.py` against Webamp's `skinSprites.ts`.
 
 ## Out of scope (v1)
 
