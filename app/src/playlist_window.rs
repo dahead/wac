@@ -67,20 +67,22 @@ pub enum Hit {
 
 // --- Bottom-left menu buttons (Add / Rem / Sel / Misc) and their flyouts ---
 
-/// A bottom-left playlist menu button.
+/// A bottom playlist menu button (ADD/REM/SEL/MISC at the left, LIST at the right).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlButton {
     Add,
     Remove,
     Select,
     Misc,
+    List,
 }
 
-pub const MENU_BUTTONS: [PlButton; 4] = [
+pub const MENU_BUTTONS: [PlButton; 5] = [
     PlButton::Add,
     PlButton::Remove,
     PlButton::Select,
     PlButton::Misc,
+    PlButton::List,
 ];
 /// Number of items in each flyout.
 pub const FLYOUT_LEN: usize = 3;
@@ -90,13 +92,15 @@ const MENU_BTN_H: f32 = 12.0;
 const FLY_W: f32 = 22.0;
 const FLY_H: f32 = 18.0;
 
-/// Left x of menu button `b` (and its flyout column).
+/// Left x of menu button `b` (and its flyout column). ADD/REM/SEL/MISC cluster at
+/// the bottom-left; LIST sits at the bottom-right.
 fn menu_btn_x(b: PlButton) -> f32 {
     match b {
         PlButton::Add => 11.0,
         PlButton::Remove => 40.0,
         PlButton::Select => 67.0,
         PlButton::Misc => 92.0,
+        PlButton::List => 228.0,
     }
 }
 
@@ -126,6 +130,9 @@ fn flyout_sprite(b: PlButton, i: usize) -> (&'static str, &'static str) {
         (PlButton::Misc, 0) => ("PLAYLIST_SORT_LIST", "PLAYLIST_SORT_LIST_SELECTED"),
         (PlButton::Misc, 1) => ("PLAYLIST_FILE_INFO", "PLAYLIST_FILE_INFO_SELECTED"),
         (PlButton::Misc, _) => ("PLAYLIST_MISC_OPTIONS", "PLAYLIST_MISC_OPTIONS_SELECTED"),
+        (PlButton::List, 0) => ("PLAYLIST_NEW_LIST", "PLAYLIST_NEW_LIST_SELECTED"),
+        (PlButton::List, 1) => ("PLAYLIST_SAVE_LIST", "PLAYLIST_SAVE_LIST_SELECTED"),
+        (PlButton::List, _) => ("PLAYLIST_LOAD_LIST", "PLAYLIST_LOAD_LIST_SELECTED"),
     }
 }
 
@@ -154,7 +161,8 @@ pub fn flyout_item_at(b: PlButton, x: f32, y: f32) -> Option<usize> {
 pub struct Ui<'a> {
     pub titles: &'a [String],
     pub current: Option<usize>,
-    pub selected: Option<usize>,
+    /// Per-track selection flags (parallel to `titles`).
+    pub selected: &'a [bool],
     pub scroll: usize,
     pub colors: Colors,
 }
@@ -198,7 +206,7 @@ pub fn frame_sprites(
             break;
         };
         let y = LIST_Y + row as f32 * ROW_H;
-        if ui.selected == Some(idx) {
+        if ui.selected.get(idx).copied().unwrap_or(false) {
             out.push(Sprite::fill(
                 [LIST_X, y, LIST_W, ROW_H],
                 ui.colors.selected_bg,
