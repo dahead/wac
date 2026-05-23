@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-Early but real. The cargo workspace exists with all five crates building. **Bootstrap**, **Canvas**, **Unpack**, **Facade**, and **Playback** are done: the app loads a `.wsz` skin, renders a clickable Winamp main window, and plays MP3s. `cargo run -p app` defaults to `skins/base-2.91.wsz`; `--play <mp3>` auto-plays a track. Transport buttons + draggable volume/position sliders are wired to the audio engine. Toolchain is stable Rust (1.95, edition 2024) via `rust-toolchain.toml`. Next up is **Tone** (10-band EQ). See `ROADMAP.md` for per-phase status and deferrals (region-shape masking, bitmap fonts, sinc resampling). EQ, DSP plugins, playlist, and visualizer are not built yet.
+Early but real. The cargo workspace exists with all five crates building. **Bootstrap**, **Canvas**, **Unpack**, **Facade**, **Playback**, and **Tone** are done: the app loads a `.wsz` skin, renders a clickable Winamp main window **plus an EQ window**, plays MP3s, and applies a 10-band EQ. `cargo run -p app` defaults to `skins/base-2.91.wsz`; `--play <mp3>` auto-plays. Transport buttons + draggable volume/position sliders drive the audio engine; the EQ window has an ON toggle and 11 draggable band/preamp sliders. The app runs **two windows** via a `View` abstraction dispatched by `WindowId` (the playlist will be a third). Toolchain is stable Rust (1.95, edition 2024) via `rust-toolchain.toml`. Next up is **Tracklist** (playlist window). See `ROADMAP.md` for per-phase status and deferrals (region-shape masking, bitmap fonts, sinc resampling, EQ presets/graph). DSP plugins, playlist, and visualizer are not built yet.
 
 ### Build requirement (Linux)
 
@@ -14,6 +14,7 @@ The `audio` crate links ALSA through cpal's `alsa-sys`, which needs **`pkg-confi
 
 The `wac` binary has headless modes used to verify changes without a window/ears:
 - `--shot <png> [--press <button>]` — render one main-window frame to a PNG (compositing/press-state check).
+- `--shot-eq <png>` — render one EQ-window frame to a PNG (with a sample gain curve).
 - `--probe <mp3>` — decode a file and log rate/channels/frames/duration/peak (no audio device).
 - `--selftest <mp3>` — exercise play/pause/seek/volume on the real engine and log positions.
 
