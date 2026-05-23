@@ -85,6 +85,11 @@ struct Shared {
     /// Published plugin chain: `(name, enabled)` per plugin, in order. Written by
     /// the decoder thread, read by the UI.
     dsp_list: std::sync::Mutex<Vec<(String, bool)>>,
+
+    /// Current track's source sample rate (Hz) and average bitrate (kbps), for
+    /// the main-window readout. Set on load.
+    track_rate: AtomicU32,
+    track_kbps: AtomicU32,
 }
 
 impl Shared {
@@ -104,6 +109,8 @@ impl Shared {
             eq_gains: std::array::from_fn(|_| AtomicU32::new(0.0f32.to_bits())),
             eq_dirty: AtomicBool::new(true),
             dsp_list: std::sync::Mutex::new(Vec::new()),
+            track_rate: AtomicU32::new(0),
+            track_kbps: AtomicU32::new(0),
         }
     }
 
@@ -268,6 +275,15 @@ impl AudioEngine {
     /// Current preamp gain in dB.
     pub fn eq_preamp(&self) -> f32 {
         f32::from_bits(self.shared.eq_preamp_bits.load(RELAXED))
+    }
+
+    /// Current track's source sample rate in Hz (0 if none).
+    pub fn track_sample_rate(&self) -> u32 {
+        self.shared.track_rate.load(RELAXED)
+    }
+    /// Current track's average bitrate in kbps (0 if none).
+    pub fn track_bitrate(&self) -> u32 {
+        self.shared.track_kbps.load(RELAXED)
     }
 
     /// Copy the most recent `n` mono output samples (for the visualizer).
@@ -447,6 +463,8 @@ fn handle_command(
         Command::Load(path) => match decode::Decoder::open(&path) {
             Ok(d) => {
                 shared.set_total_secs(d.total_secs);
+                shared.track_rate.store(d.sample_rate, RELAXED);
+                shared.track_kbps.store(d.bitrate_kbps, RELAXED);
                 shared.played_frames.store(0, RELAXED);
                 shared.decode_done.store(false, RELAXED);
                 // Note: don't touch `playing` here — play()/pause() own it, so a

@@ -17,6 +17,8 @@ pub struct Config {
     pub eq_gains: Vec<f32>,
     /// Visualizer mode: 0 = spectrum, 1 = scope, 2 = off.
     pub viz_mode: u8,
+    pub shuffle: bool,
+    pub repeat: bool,
     pub skin: Option<String>,
     /// Playlist track paths.
     pub tracks: Vec<String>,
@@ -31,6 +33,8 @@ impl Default for Config {
             eq_preamp: 0.0,
             eq_gains: vec![0.0; 10],
             viz_mode: 0,
+            shuffle: false,
+            repeat: false,
             skin: None,
             tracks: Vec::new(),
             current: None,
@@ -89,6 +93,8 @@ mod tests {
             eq_preamp: -3.0,
             eq_gains: vec![1.0, -2.0, 0.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             viz_mode: 1,
+            shuffle: true,
+            repeat: false,
             skin: Some("skins/base-2.91.wsz".into()),
             tracks: vec!["a.mp3".into(), "b.mp3".into()],
             current: Some(1),
@@ -99,6 +105,8 @@ mod tests {
         assert!(back.eq_enabled);
         assert_eq!(back.eq_gains.len(), 10);
         assert_eq!(back.viz_mode, 1);
+        assert!(back.shuffle);
+        assert!(!back.repeat);
         assert_eq!(back.tracks, vec!["a.mp3", "b.mp3"]);
         assert_eq!(back.current, Some(1));
     }

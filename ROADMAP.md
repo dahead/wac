@@ -119,9 +119,13 @@ Test corpus lives in `skins/` (6 real `.wsz` files). They already expose the thr
 
 **Deferred:** kbps/kHz numeric readouts; the full shade-mode mini time/title; shade for the EQ/playlist windows; double-click-titlebar to shade; bitmap-font lowercase (the font is uppercase-only by design).
 
-## Phase 10 — Conjure
+## Phase 10 — Conjure ✅ done
 
 (`app`) Right-click context menus that expose the full action set, since the skin's tiny inline buttons can't cover everything. Menus are drawn by us (not native), positioned at the cursor (Wayland-friendly — they're popups relative to the window).
+
+**Status:** `app/menu.rs` — a self-drawn `Menu` (panel + font rows + hover highlight, clamped to the canvas). Right-clicking the **main window** opens an options menu (play/pause/stop/prev/next, toggle EQ/playlist/prefs windows, next skin, shade, quit); right-clicking the **playlist** opens add/remove (Add File / Add Directory via `rfd` xdg-portal picker, Remove Selected, Clear). The window-toggle items **recreate closed windows**, fixing on-demand open/close. Menu input is intercepted while open; click selects, click-outside dismisses. Verified by rendering the menu (hover highlight correct) and a no-panic run; the `rfd` picker itself needs a live desktop session to exercise.
+
+**Deferred:** menus on the EQ/prefs windows; submenus; keyboard navigation; the full Winamp option set (repeat/shuffle, time-display mode, file info).
 
 - **Playlist menu** (Add: File / Directory / URL; Remove: selected / all / crop; Select: all / none / invert; Sort; misc) — wire the inert PLEDIT button bar actions here too.
 - **Main-window / Options menu** (the title-bar options button): playback controls, repeat/shuffle toggles, time-display mode, EQ/playlist window toggles, skin selection, preferences, exit.

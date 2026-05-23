@@ -10,6 +10,7 @@
 mod config;
 mod eq_window;
 mod main_window;
+mod menu;
 mod playlist_window;
 mod prefs_window;
 
@@ -24,7 +25,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::Key;
+use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 
 /// Position-bar/visualizer refresh interval while playing (~20 fps).
@@ -152,11 +153,50 @@ fn main() {
         current,
         auto_play,
         viz_mode: viz_mode_from_u8(config.viz_mode),
+        shuffle: config.shuffle,
+        repeat: config.repeat,
     });
     event_loop.run_app(&mut app).expect("run event loop");
 
     app.save_config();
     tracing::info!("wac exiting");
+}
+
+/// Actions invokable from a context menu.
+#[derive(Debug, Clone, Copy)]
+enum MenuAction {
+    Play,
+    Pause,
+    Stop,
+    Next,
+    Prev,
+    AddFile,
+    AddDir,
+    RemoveSelected,
+    ClearPlaylist,
+    ToggleEq,
+    TogglePlaylist,
+    TogglePrefs,
+    NextSkin,
+    Shade,
+    Quit,
+}
+
+/// A secondary (toggleable) window.
+#[derive(Debug, Clone, Copy)]
+enum WinKind {
+    Eq,
+    Playlist,
+    Prefs,
+}
+
+/// Cheap non-cryptographic randomness for shuffle (seeded by the clock).
+fn pseudo_random() -> usize {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.subsec_nanos() as usize)
+        .unwrap_or(0)
 }
 
 /// Map a persisted visualizer-mode byte to a [`main_window::VizMode`].
@@ -379,9 +419,12 @@ fn save_screenshot(skin: &Skin, path: &std::path::Path, pressed: Option<Action>)
                 1.0,
             ],
             marquee_px: 0.0,
-            elapsed_secs: 95, // 1:35
+            time_secs: 95, // 1:35
+            time_negative: false,
             state: main_window::PlayState::Playing,
             stereo: true,
+            bitrate_kbps: 128,
+            sample_rate_hz: 44_100,
         },
     );
     let w = CANVAS_W as u32;
@@ -448,7 +491,9 @@ fn save_pl_screenshot(skin: &Skin, path: &std::path::Path) {
         scroll: 0,
         colors: playlist_window::Colors::from_pledit(&skin.pledit),
     };
-    let sprites = playlist_window::frame_sprites(&ui);
+    // Show the Add flyout open (hovering "Add File") to exercise the menu render.
+    let sprites =
+        playlist_window::frame_sprites(&ui, Some(playlist_window::PlButton::Add), Some(2));
     let w = CANVAS_W as u32;
     let h = CANVAS_H as u32;
     let rgba = render::capture_offscreen(w, h, &textures, &sprites);
@@ -651,6 +696,8 @@ struct Startup {
     current: Option<usize>,
     auto_play: bool,
     viz_mode: main_window::VizMode,
+    shuffle: bool,
+    repeat: bool,
 }
 
 struct App {
@@ -690,6 +737,16 @@ struct App {
     marquee_px: f32,
     /// Whether the main window is collapsed to shade mode.
     shaded: bool,
+    /// Shuffle / repeat playback toggles.
+    shuffle: bool,
+    repeat: bool,
+    /// Time display shows remaining (countdown) instead of elapsed.
+    show_remaining: bool,
+    /// Main-window options menu (text menu), if open.
+    menu: Option<menu::Menu<MenuAction>>,
+    /// Playlist flyout menu: which button is open and the hovered sub-item.
+    pl_menu: Option<playlist_window::PlButton>,
+    pl_menu_hover: Option<usize>,
 }
 
 impl App {
@@ -733,6 +790,12 @@ impl App {
             analyzer: audio::Analyzer::new(),
             marquee_px: 0.0,
             shaded: false,
+            shuffle: s.shuffle,
+            repeat: s.repeat,
+            show_remaining: false,
+            menu: None,
+            pl_menu: None,
+            pl_menu_hover: None,
         }
     }
 
@@ -775,6 +838,8 @@ impl App {
             eq_preamp,
             eq_gains,
             viz_mode,
+            shuffle: self.shuffle,
+            repeat: self.repeat,
             skin: Some(self.skin_path.display().to_string()),
             tracks: self
                 .playlist
@@ -822,6 +887,128 @@ impl App {
         self.load_skin(next);
     }
 
+    // --- main-window options menu (text menu) ---
+
+    /// Open the main options menu at `(x, y)`.
+    fn open_menu(&mut self, x: f32, y: f32) {
+        let it = |label, action, enabled| menu::Item {
+            label,
+            action,
+            enabled,
+        };
+        let has = !self.playlist.tracks.is_empty();
+        let items = vec![
+            it("Play", MenuAction::Play, true),
+            it("Pause", MenuAction::Pause, true),
+            it("Stop", MenuAction::Stop, true),
+            it("Previous", MenuAction::Prev, has),
+            it("Next", MenuAction::Next, has),
+            it("Equalizer", MenuAction::ToggleEq, true),
+            it("Playlist", MenuAction::TogglePlaylist, true),
+            it("DSP Plugins", MenuAction::TogglePrefs, true),
+            it(
+                "Next Skin",
+                MenuAction::NextSkin,
+                !self.skin_paths.is_empty(),
+            ),
+            it("Toggle Shade", MenuAction::Shade, true),
+            it("Quit", MenuAction::Quit, true),
+        ];
+        self.menu = Some(menu::Menu::new(x, y, items, (CANVAS_W, CANVAS_H)));
+    }
+
+    /// Handle a click on playlist flyout item `i` of menu button `b`.
+    fn playlist_flyout(
+        &mut self,
+        b: playlist_window::PlButton,
+        i: usize,
+        event_loop: &ActiveEventLoop,
+    ) {
+        use playlist_window::PlButton as B;
+        match (b, i) {
+            (B::Add, 1) => self.invoke(MenuAction::AddDir, event_loop),
+            (B::Add, 2) => self.invoke(MenuAction::AddFile, event_loop),
+            (B::Remove, 0) => self.invoke(MenuAction::ClearPlaylist, event_loop),
+            (B::Remove, 2) => self.invoke(MenuAction::RemoveSelected, event_loop),
+            (B::Select, 1) => self.playlist.selected = None, // "select none"
+            _ => {} // URL / crop / invert / select-all / sort / info / misc: not yet implemented
+        }
+    }
+
+    /// Invoke a menu action.
+    fn invoke(&mut self, action: MenuAction, event_loop: &ActiveEventLoop) {
+        match action {
+            MenuAction::Play => self.activate(Action::Play, event_loop),
+            MenuAction::Pause => self.activate(Action::Pause, event_loop),
+            MenuAction::Stop => self.activate(Action::Stop, event_loop),
+            MenuAction::Next => self.activate(Action::Next, event_loop),
+            MenuAction::Prev => self.activate(Action::Previous, event_loop),
+            MenuAction::AddFile => {
+                // No filter — some xdg-portal versions silently fail to open a
+                // filtered picker; we just try to load whatever's chosen.
+                if let Some(p) = rfd::FileDialog::new().pick_file() {
+                    self.playlist.tracks.push(track_from(p));
+                }
+            }
+            MenuAction::AddDir => {
+                if let Some(d) = rfd::FileDialog::new().pick_folder() {
+                    self.playlist.tracks.extend(collect_tracks(&[d]));
+                }
+            }
+            MenuAction::RemoveSelected => {
+                if let Some(i) = self
+                    .playlist
+                    .selected
+                    .filter(|&i| i < self.playlist.tracks.len())
+                {
+                    self.playlist.tracks.remove(i);
+                    self.playlist.current = match self.playlist.current {
+                        Some(c) if c == i => None,
+                        Some(c) if c > i => Some(c - 1),
+                        other => other,
+                    };
+                    self.playlist.selected = (!self.playlist.tracks.is_empty())
+                        .then(|| i.min(self.playlist.tracks.len() - 1));
+                }
+            }
+            MenuAction::ClearPlaylist => {
+                self.playlist.tracks.clear();
+                self.playlist.current = None;
+                self.playlist.selected = None;
+                if let Some(e) = &self.engine {
+                    e.stop();
+                }
+            }
+            MenuAction::ToggleEq => self.toggle_window(event_loop, WinKind::Eq),
+            MenuAction::TogglePlaylist => self.toggle_window(event_loop, WinKind::Playlist),
+            MenuAction::TogglePrefs => self.toggle_window(event_loop, WinKind::Prefs),
+            MenuAction::NextSkin => self.cycle_skin(),
+            MenuAction::Shade => self.toggle_shade(),
+            MenuAction::Quit => event_loop.exit(),
+        }
+        // Repaint windows whose state may have changed.
+        for v in [&self.main, &self.eq, &self.pl, &self.prefs]
+            .into_iter()
+            .flatten()
+        {
+            v.request_redraw();
+        }
+    }
+
+    /// Show/hide a secondary window (recreating it if it was closed).
+    fn toggle_window(&mut self, event_loop: &ActiveEventLoop, kind: WinKind) {
+        let (slot, title) = match kind {
+            WinKind::Eq => (&mut self.eq, "wac — equalizer"),
+            WinKind::Playlist => (&mut self.pl, "wac — playlist"),
+            WinKind::Prefs => (&mut self.prefs, "wac — dsp plugins"),
+        };
+        if slot.is_some() {
+            *slot = None;
+        } else {
+            *slot = Some(View::new(event_loop, &self.skin, title));
+        }
+    }
+
     /// Load and play track `i`, updating selection/scroll and repainting.
     fn play_index(&mut self, i: usize) {
         if i >= self.playlist.tracks.len() {
@@ -842,15 +1029,32 @@ impl App {
         }
     }
 
-    /// Advance to the next track when the current one ends, or stop at the end
-    /// of the playlist.
+    /// Advance to the next track when the current one ends, honoring shuffle and
+    /// repeat, or stop at the end of the playlist.
     fn advance(&mut self) {
-        match self.playlist.current {
-            Some(c) if c + 1 < self.playlist.tracks.len() => self.play_index(c + 1),
-            _ => {
-                // End of playlist: pause so the event loop goes idle.
+        let len = self.playlist.tracks.len();
+        let Some(c) = self.playlist.current else {
+            return;
+        };
+        let next = if self.shuffle && len > 1 {
+            // Random track other than the current one.
+            let mut r = pseudo_random() % len;
+            if r == c {
+                r = (r + 1) % len;
+            }
+            Some(r)
+        } else if c + 1 < len {
+            Some(c + 1)
+        } else if self.repeat && len > 0 {
+            Some(0) // wrap to the start
+        } else {
+            None
+        };
+        match next {
+            Some(n) => self.play_index(n),
+            None => {
                 if let Some(e) = &self.engine {
-                    e.pause();
+                    e.pause(); // end of playlist
                 }
             }
         }
@@ -886,6 +1090,10 @@ impl App {
             has_track,
             dragging_volume: matches!(self.main_grab, Some(Hit::Volume)),
             dragging_position,
+            shuffle: self.shuffle,
+            repeat: self.repeat,
+            eq_on: self.eq.is_some(),
+            pl_on: self.pl.is_some(),
         }
     }
 
@@ -922,14 +1130,30 @@ impl App {
             .and_then(|i| self.playlist.tracks.get(i))
             .map(|t| t.title.as_str())
             .unwrap_or("wac");
-        let (elapsed, state) = match &self.engine {
-            Some(e) if e.is_playing() => {
-                (e.position_secs() as u32, main_window::PlayState::Playing)
-            }
-            Some(e) if e.is_finished() => (0, main_window::PlayState::Stopped),
-            Some(e) => (e.position_secs() as u32, main_window::PlayState::Paused),
-            None => (0, main_window::PlayState::Stopped),
+        let (elapsed, dur, state) = match &self.engine {
+            Some(e) if e.is_playing() => (
+                e.position_secs(),
+                e.duration_secs(),
+                main_window::PlayState::Playing,
+            ),
+            Some(e) if e.is_finished() => (0.0, e.duration_secs(), main_window::PlayState::Stopped),
+            Some(e) => (
+                e.position_secs(),
+                e.duration_secs(),
+                main_window::PlayState::Paused,
+            ),
+            None => (0.0, 0.0, main_window::PlayState::Stopped),
         };
+        // Elapsed or remaining (countdown) depending on the toggle.
+        let (time_secs, time_negative) = if self.show_remaining && dur > 0.0 {
+            ((dur - elapsed).max(0.0) as u32, true)
+        } else {
+            (elapsed as u32, false)
+        };
+        let (bitrate_kbps, sample_rate_hz) = self
+            .engine
+            .as_ref()
+            .map_or((0, 0), |e| (e.track_bitrate(), e.track_sample_rate()));
         let c = self.skin.pledit.normal;
         let title_color = [
             c[0] as f32 / 255.0,
@@ -943,11 +1167,17 @@ impl App {
                 title,
                 title_color,
                 marquee_px: self.marquee_px,
-                elapsed_secs: elapsed,
+                time_secs,
+                time_negative,
                 state,
                 stereo: true,
+                bitrate_kbps,
+                sample_rate_hz,
             },
         );
+        if let Some(m) = &self.menu {
+            sprites.extend(m.sprites());
+        }
         if let Some(v) = self.main.as_mut() {
             v.renderer.render(&sprites);
         }
@@ -1002,20 +1232,107 @@ impl App {
                 }
             }
             Action::Shade => self.toggle_shade(),
+            // The options button drops the main menu just below it.
+            Action::Options => self.open_menu(6.0, main_window::TITLEBAR_H),
             Action::Close => event_loop.exit(),
-            other => tracing::info!(?other, "button activated"),
+            Action::Shuffle => self.shuffle = !self.shuffle,
+            Action::Repeat => self.repeat = !self.repeat,
+            Action::EqToggle => self.toggle_window(event_loop, WinKind::Eq),
+            Action::PlToggle => self.toggle_window(event_loop, WinKind::Playlist),
+        }
+    }
+
+    /// Keyboard shortcuts (Winamp-style), handled on the main window.
+    fn handle_key(&mut self, key: &Key, event_loop: &ActiveEventLoop) {
+        let nudge_volume = |e: &AudioEngine, d: f32| e.set_volume((e.volume() + d).clamp(0.0, 1.0));
+        let seek_by = |e: &AudioEngine, d: f64| {
+            let dur = e.duration_secs();
+            if dur > 0.0 {
+                e.seek((e.position_secs() + d).clamp(0.0, dur));
+            }
+        };
+        match key {
+            Key::Character(c) => match c.as_str() {
+                "x" | "X" => self.activate(Action::Play, event_loop),
+                "c" | "C" => self.activate(Action::Pause, event_loop),
+                "v" | "V" => self.activate(Action::Stop, event_loop),
+                "b" | "B" => self.activate(Action::Next, event_loop),
+                "z" | "Z" => self.activate(Action::Previous, event_loop),
+                "r" | "R" => self.repeat = !self.repeat,
+                "s" | "S" => self.cycle_skin(),
+                _ => return,
+            },
+            Key::Named(NamedKey::Space) => {
+                // Toggle play/pause.
+                if self.engine.as_ref().is_some_and(AudioEngine::is_playing) {
+                    self.activate(Action::Pause, event_loop);
+                } else {
+                    self.activate(Action::Play, event_loop);
+                }
+            }
+            Key::Named(NamedKey::ArrowUp) => {
+                if let Some(e) = &self.engine {
+                    nudge_volume(e, 0.05);
+                }
+            }
+            Key::Named(NamedKey::ArrowDown) => {
+                if let Some(e) = &self.engine {
+                    nudge_volume(e, -0.05);
+                }
+            }
+            Key::Named(NamedKey::ArrowRight) => {
+                if let Some(e) = &self.engine {
+                    seek_by(e, 5.0);
+                }
+            }
+            Key::Named(NamedKey::ArrowLeft) => {
+                if let Some(e) = &self.engine {
+                    seek_by(e, -5.0);
+                }
+            }
+            _ => return,
+        }
+        if let Some(v) = &self.main {
+            v.request_redraw();
         }
     }
 
     fn main_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
+        // An open options menu intercepts cursor/click input.
+        if self.menu.is_some() {
+            match &event {
+                WindowEvent::CursorMoved { position, .. } => {
+                    if let Some(v) = self.main.as_mut() {
+                        v.set_cursor(*position);
+                    }
+                    let (x, y) = self.main.as_ref().map_or((0.0, 0.0), |v| v.cursor);
+                    if let Some(m) = self.menu.as_mut() {
+                        m.hover(x, y);
+                    }
+                    self.redraw_main();
+                    return;
+                }
+                WindowEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    button: MouseButton::Left,
+                    ..
+                } => {
+                    let (x, y) = self.main.as_ref().map_or((0.0, 0.0), |v| v.cursor);
+                    let action = self.menu.as_ref().and_then(|m| m.action_at(x, y));
+                    self.menu = None;
+                    if let Some(a) = action {
+                        self.invoke(a, event_loop);
+                    }
+                    self.redraw_main();
+                    return;
+                }
+                _ => {}
+            }
+        }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
-            // `s` cycles to the next skin (hot-swap).
-            WindowEvent::KeyboardInput { event, .. }
-                if event.state == ElementState::Pressed
-                    && matches!(&event.logical_key, Key::Character(c) if c.as_str() == "s") =>
-            {
-                self.cycle_skin();
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                self.handle_key(&event.logical_key, event_loop);
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 if let Some(v) = self.main.as_mut() {
@@ -1084,6 +1401,10 @@ impl App {
                         self.viz_mode = self.viz_mode.next();
                         self.redraw_main();
                     }
+                    Some(Hit::TimeDisplay) => {
+                        self.show_remaining = !self.show_remaining;
+                        self.redraw_main();
+                    }
                     None => {
                         if y < TITLEBAR_H
                             && let Some(v) = &self.main
@@ -1118,8 +1439,8 @@ impl App {
                             }
                         }
                     }
-                    // Volume is set live; Visualizer toggles on press; nothing on release.
-                    Some(Hit::Volume | Hit::Visualizer) | None => {}
+                    // Set live / toggled on press; nothing to do on release.
+                    Some(Hit::Volume | Hit::Visualizer | Hit::TimeDisplay) | None => {}
                 }
                 self.redraw_main();
             }
@@ -1246,8 +1567,9 @@ impl App {
             scroll: self.playlist.scroll,
             colors,
         };
+        let sprites = playlist_window::frame_sprites(&ui, self.pl_menu, self.pl_menu_hover);
         if let Some(v) = self.pl.as_mut() {
-            v.renderer.render(&playlist_window::frame_sprites(&ui));
+            v.renderer.render(&sprites);
         }
     }
 
@@ -1257,7 +1579,41 @@ impl App {
         (idx < self.playlist.tracks.len()).then_some(idx)
     }
 
-    fn pl_event(&mut self, event: WindowEvent) {
+    fn pl_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
+        // An open flyout menu intercepts cursor/click input.
+        if let Some(open) = self.pl_menu {
+            match &event {
+                WindowEvent::CursorMoved { position, .. } => {
+                    if let Some(v) = self.pl.as_mut() {
+                        v.set_cursor(*position);
+                    }
+                    let (x, y) = self.pl.as_ref().map_or((0.0, 0.0), |v| v.cursor);
+                    self.pl_menu_hover = playlist_window::flyout_item_at(open, x, y);
+                    self.redraw_pl();
+                    return;
+                }
+                WindowEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    button: MouseButton::Left,
+                    ..
+                } => {
+                    let (x, y) = self.pl.as_ref().map_or((0.0, 0.0), |v| v.cursor);
+                    if let Some(i) = playlist_window::flyout_item_at(open, x, y) {
+                        self.pl_menu = None;
+                        self.pl_menu_hover = None;
+                        self.playlist_flyout(open, i, event_loop);
+                    } else if let Some(b) = playlist_window::menu_button_at(x, y) {
+                        // Switch to a different menu button.
+                        self.pl_menu = Some(b);
+                    } else {
+                        self.pl_menu = None; // click outside dismisses
+                    }
+                    self.redraw_pl();
+                    return;
+                }
+                _ => {}
+            }
+        }
         match event {
             WindowEvent::CloseRequested => self.pl = None,
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
@@ -1281,6 +1637,13 @@ impl App {
                 ..
             } => {
                 let (x, y) = self.pl.as_ref().map_or((0.0, 0.0), |v| v.cursor);
+                // Bottom menu buttons open their flyout.
+                if let Some(b) = playlist_window::menu_button_at(x, y) {
+                    self.pl_menu = Some(b);
+                    self.pl_menu_hover = None;
+                    self.redraw_pl();
+                    return;
+                }
                 match playlist_window::hit_test(x, y) {
                     Some(playlist_window::Hit::Close) => self.pl = None,
                     Some(playlist_window::Hit::TitleBar) => {
@@ -1463,7 +1826,7 @@ impl ApplicationHandler for App {
         } else if self.eq.as_ref().is_some_and(|v| v.window.id() == id) {
             self.eq_event(event);
         } else if self.pl.as_ref().is_some_and(|v| v.window.id() == id) {
-            self.pl_event(event);
+            self.pl_event(event_loop, event);
         } else if self.prefs.as_ref().is_some_and(|v| v.window.id() == id) {
             self.prefs_event(event);
         }
