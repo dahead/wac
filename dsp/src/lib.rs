@@ -20,10 +20,47 @@ mod tone;
 
 pub use builtin::{Gain, Reverb};
 pub use dynamics::{Compressor, Limiter, NoiseGate};
+// `Param` is part of the public API (re-exported below alongside the plugins).
 pub use host::DspHost;
 pub use modulation::{Chorus, Echo, Flanger, Phaser};
 pub use stereo::{Mono, StereoWidener, VocalRemover};
 pub use tone::{BassBoost, Bitcrusher, Overdrive, TrebleBoost};
+
+/// A tweakable plugin parameter (the UI renders one stepper per parameter).
+#[derive(Debug, Clone, Copy)]
+pub struct Param {
+    /// Short label shown in the UI.
+    pub name: &'static str,
+    /// Current value.
+    pub value: f32,
+    pub min: f32,
+    pub max: f32,
+    /// Step applied by the `−`/`+` buttons.
+    pub step: f32,
+    /// Optional unit suffix for display (e.g. "dB", "Hz", "ms", "%").
+    pub unit: &'static str,
+}
+
+impl Param {
+    /// Build a parameter descriptor.
+    pub fn new(
+        name: &'static str,
+        value: f32,
+        min: f32,
+        max: f32,
+        step: f32,
+        unit: &'static str,
+    ) -> Self {
+        Self {
+            name,
+            value,
+            min,
+            max,
+            step,
+            unit,
+        }
+    }
+}
 
 /// A processing stage in the audio chain.
 ///
@@ -41,6 +78,17 @@ pub trait DspPlugin: Send {
     /// Process one buffer of interleaved samples in place, at `sample_rate` (Hz)
     /// with `channels` interleaved channels.
     fn process(&mut self, samples: &mut [f32], sample_rate: u32, channels: usize);
+
+    /// The plugin's tweakable parameters (default: none).
+    fn params(&self) -> Vec<Param> {
+        Vec::new()
+    }
+
+    /// Set parameter `index` to `value` (default: no-op). The plugin should clamp
+    /// to the parameter's range.
+    fn set_param(&mut self, index: usize, value: f32) {
+        let _ = (index, value);
+    }
 }
 
 /// Export a `DspPlugin` from a cdylib as a loadable wac plugin.

@@ -95,6 +95,26 @@ impl DspHost {
         }
     }
 
+    /// Parameters of each plugin, in order.
+    pub fn all_params(&self) -> Vec<Vec<crate::Param>> {
+        self.slots.iter().map(|s| s.plugin.params()).collect()
+    }
+
+    /// Parameters of plugin `index` (empty if out of range).
+    pub fn params(&self, index: usize) -> Vec<crate::Param> {
+        self.slots
+            .get(index)
+            .map(|s| s.plugin.params())
+            .unwrap_or_default()
+    }
+
+    /// Set parameter `param` of plugin `plugin` to `value`.
+    pub fn set_param(&mut self, plugin: usize, param: usize, value: f32) {
+        if let Some(s) = self.slots.get_mut(plugin) {
+            s.plugin.set_param(param, value);
+        }
+    }
+
     /// Swap two plugins' positions (reordering the chain).
     pub fn swap(&mut self, a: usize, b: usize) {
         if a < self.slots.len() && b < self.slots.len() {

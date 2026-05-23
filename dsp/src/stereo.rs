@@ -1,7 +1,7 @@
 //! Stereo / spatial plugins. These need a stereo (2-channel) stream; on any
 //! other channel count they pass the signal through unchanged.
 
-use crate::DspPlugin;
+use crate::{DspPlugin, Param};
 
 /// Mid-side stereo widener: scales the side (L−R) component by `width`.
 #[derive(Debug, Clone, Copy)]
@@ -36,6 +36,16 @@ impl DspPlugin for StereoWidener {
             let side = (l - r) * 0.5 * self.width;
             frame[0] = mid + side;
             frame[1] = mid - side;
+        }
+    }
+
+    fn params(&self) -> Vec<Param> {
+        vec![Param::new("Width", self.width, 0.0, 2.0, 0.1, "")]
+    }
+
+    fn set_param(&mut self, index: usize, value: f32) {
+        if index == 0 {
+            self.width = value.clamp(0.0, 2.0);
         }
     }
 }

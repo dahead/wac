@@ -1,6 +1,6 @@
 //! Built-in reference DSP plugins.
 
-use crate::DspPlugin;
+use crate::{DspPlugin, Param};
 
 /// A constant-gain amplifier (defaults to a clearly-audible −6 dB).
 #[derive(Debug, Clone, Copy)]
@@ -31,6 +31,23 @@ impl DspPlugin for Gain {
     fn process(&mut self, samples: &mut [f32], _sample_rate: u32, _channels: usize) {
         for s in samples {
             *s *= self.gain;
+        }
+    }
+
+    fn params(&self) -> Vec<Param> {
+        vec![Param::new(
+            "Gain",
+            20.0 * self.gain.max(1e-6).log10(),
+            -24.0,
+            24.0,
+            1.0,
+            "dB",
+        )]
+    }
+
+    fn set_param(&mut self, index: usize, value: f32) {
+        if index == 0 {
+            self.gain = 10f32.powf(value.clamp(-24.0, 24.0) / 20.0);
         }
     }
 }
@@ -80,6 +97,21 @@ impl DspPlugin for Reverb {
             *s = out;
         }
     }
+
+    fn params(&self) -> Vec<Param> {
+        vec![
+            Param::new("Feedback", self.feedback, 0.0, 0.9, 0.05, ""),
+            Param::new("Mix", self.mix, 0.0, 1.0, 0.05, ""),
+        ]
+    }
+
+    fn set_param(&mut self, index: usize, value: f32) {
+        match index {
+            0 => self.feedback = value.clamp(0.0, 0.9),
+            1 => self.mix = value.clamp(0.0, 1.0),
+            _ => {}
+        }
+    }
 }
 
 #[cfg(test)]
@@ -93,6 +125,17 @@ mod tests {
         g.process(&mut buf, 44_100, 2);
         // -6 dB ≈ 0.501x.
         assert!(buf.iter().all(|&s| (s - 0.501).abs() < 0.01));
+    }
+
+    #[test]
+    fn gain_param_round_trips_and_affects_output() {
+        let mut g = Gain::default(); // −6 dB
+        assert!((g.params()[0].value - (-6.0)).abs() < 0.1);
+        g.set_param(0, 0.0); // 0 dB = unity
+        assert!((g.params()[0].value).abs() < 0.1);
+        let mut buf = [1.0f32; 4];
+        g.process(&mut buf, 44_100, 1);
+        assert!(buf.iter().all(|&s| (s - 1.0).abs() < 0.01), "0 dB ⇒ unity");
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 use std::f32::consts::{PI, TAU};
 
-use crate::DspPlugin;
+use crate::{DspPlugin, Param};
 
 const MAX_CH: usize = 8;
 
@@ -93,6 +93,24 @@ impl DspPlugin for Echo {
             *s = dry + self.mix * delayed;
         }
     }
+
+    fn params(&self) -> Vec<Param> {
+        vec![
+            Param::new("Time", self.secs * 1000.0, 50.0, 1000.0, 25.0, "ms"),
+            Param::new("Feedback", self.feedback, 0.0, 0.9, 0.05, ""),
+            Param::new("Mix", self.mix, 0.0, 1.0, 0.05, ""),
+        ]
+    }
+
+    fn set_param(&mut self, index: usize, value: f32) {
+        // The delay line resizes itself on the next `process` when `secs` changes.
+        match index {
+            0 => self.secs = (value / 1000.0).clamp(0.05, 1.0),
+            1 => self.feedback = value.clamp(0.0, 0.9),
+            2 => self.mix = value.clamp(0.0, 1.0),
+            _ => {}
+        }
+    }
 }
 
 /// Shared LFO-modulated short delay used by chorus and flanger.
@@ -135,6 +153,25 @@ impl DspPlugin for ModDelay {
                 }
             }
             *s = dry * (1.0 - self.mix) + wet * self.mix;
+        }
+    }
+
+    fn params(&self) -> Vec<Param> {
+        vec![
+            Param::new("Rate", self.rate_hz, 0.05, 5.0, 0.05, "Hz"),
+            Param::new("Depth", self.depth_ms, 0.5, 20.0, 0.5, "ms"),
+            Param::new("Feedback", self.feedback, 0.0, 0.9, 0.05, ""),
+            Param::new("Mix", self.mix, 0.0, 1.0, 0.05, ""),
+        ]
+    }
+
+    fn set_param(&mut self, index: usize, value: f32) {
+        match index {
+            0 => self.rate_hz = value.clamp(0.05, 5.0),
+            1 => self.depth_ms = value.clamp(0.5, 20.0),
+            2 => self.feedback = value.clamp(0.0, 0.9),
+            3 => self.mix = value.clamp(0.0, 1.0),
+            _ => {}
         }
     }
 }
@@ -243,6 +280,23 @@ impl DspPlugin for Phaser {
                 }
             }
             *s = dry * (1.0 - self.mix) + x * self.mix;
+        }
+    }
+
+    fn params(&self) -> Vec<Param> {
+        vec![
+            Param::new("Rate", self.rate_hz, 0.05, 5.0, 0.05, "Hz"),
+            Param::new("Depth", self.range_hz, 200.0, 4000.0, 100.0, "Hz"),
+            Param::new("Mix", self.mix, 0.0, 1.0, 0.05, ""),
+        ]
+    }
+
+    fn set_param(&mut self, index: usize, value: f32) {
+        match index {
+            0 => self.rate_hz = value.clamp(0.05, 5.0),
+            1 => self.range_hz = value.clamp(200.0, 4000.0),
+            2 => self.mix = value.clamp(0.0, 1.0),
+            _ => {}
         }
     }
 }
