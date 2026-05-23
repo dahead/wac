@@ -56,8 +56,9 @@ enum Command {
 struct Shared {
     /// Whether playback is active (gates both the decoder and the output callback).
     playing: AtomicBool,
-    /// Set when the current track decodes to EOF.
-    finished: AtomicBool,
+    /// Set when the current track has been fully *decoded* (EOF). The track is
+    /// only truly *finished* once this is set and the output buffer is drained.
+    decode_done: AtomicBool,
     /// Output gain in `[0, 1]`, stored as `f32` bits.
     volume_bits: AtomicU32,
     /// Frames emitted by the output callback (for the play position).
@@ -80,7 +81,7 @@ impl Shared {
     fn new(out_rate: u32, out_channels: usize) -> Self {
         Self {
             playing: AtomicBool::new(false),
-            finished: AtomicBool::new(false),
+            decode_done: AtomicBool::new(false),
             volume_bits: AtomicU32::new(1.0f32.to_bits()),
             played_frames: AtomicU64::new(0),
             total_bits: AtomicU64::new(0),
@@ -176,16 +177,20 @@ impl AudioEngine {
     pub fn load(&self, path: impl AsRef<Path>) {
         let _ = self.tx.send(Command::Load(path.as_ref().to_path_buf()));
     }
-    /// Start/resume playback.
+    /// Start/resume playback. Updates `playing` synchronously so the UI sees it
+    /// immediately; the decoder thread fills the buffer.
     pub fn play(&self) {
+        self.shared.playing.store(true, RELAXED);
         let _ = self.tx.send(Command::Play);
     }
     /// Pause playback (keeps position).
     pub fn pause(&self) {
+        self.shared.playing.store(false, RELAXED);
         let _ = self.tx.send(Command::Pause);
     }
     /// Stop and rewind to the start.
     pub fn stop(&self) {
+        self.shared.playing.store(false, RELAXED);
         let _ = self.tx.send(Command::Stop);
     }
     /// Seek to `secs` from the start.
@@ -208,7 +213,7 @@ impl AudioEngine {
     }
     /// Whether the current track has reached its end.
     pub fn is_finished(&self) -> bool {
-        self.shared.finished.load(RELAXED)
+        self.shared.decode_done.load(RELAXED) && self.shared.buffer.lock().unwrap().is_empty()
     }
     /// Current play position in seconds.
     pub fn position_secs(&self) -> f64 {
@@ -354,9 +359,9 @@ fn decoder_thread(rx: mpsc::Receiver<Command>, shared: Arc<Shared>) {
                 eq.process(&mut scratch);
                 shared.buffer.lock().unwrap().extend(scratch.drain(..));
             } else {
-                // End of stream.
-                shared.playing.store(false, RELAXED);
-                shared.finished.store(true, RELAXED);
+                // Decoder reached EOF. Keep `playing` set so the buffered tail
+                // plays out; the track is "finished" once that buffer drains.
+                shared.decode_done.store(true, RELAXED);
                 dec = None;
                 res = None;
             }
@@ -379,8 +384,9 @@ fn handle_command(
             Ok(d) => {
                 shared.set_total_secs(d.total_secs);
                 shared.played_frames.store(0, RELAXED);
-                shared.finished.store(false, RELAXED);
-                shared.playing.store(false, RELAXED);
+                shared.decode_done.store(false, RELAXED);
+                // Note: don't touch `playing` here — play()/pause() own it, so a
+                // load() immediately followed by play() keeps playing.
                 shared.buffer.lock().unwrap().clear();
                 *res = Some(resample::Resampler::new(d.sample_rate, out_rate, out_ch));
                 tracing::info!(path = %path.display(), rate = d.sample_rate,
@@ -391,13 +397,13 @@ fn handle_command(
         },
         Command::Play => {
             if dec.is_some() {
-                shared.finished.store(false, RELAXED);
                 shared.playing.store(true, RELAXED);
             }
         }
         Command::Pause => shared.playing.store(false, RELAXED),
         Command::Stop => {
             shared.playing.store(false, RELAXED);
+            shared.decode_done.store(false, RELAXED);
             shared.buffer.lock().unwrap().clear();
             shared.played_frames.store(0, RELAXED);
             if let (Some(d), Some(r)) = (dec.as_mut(), res.as_mut()) {

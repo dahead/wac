@@ -192,16 +192,16 @@ pub fn frame_sprites(ui: &Ui) -> Vec<render::Sprite<'static>> {
     // Volume: pick the level frame from the stacked background, then the thumb.
     let frame = (ui.volume.clamp(0.0, 1.0) * (VOLUME_FRAMES - 1.0)).round();
     if let Some((file, base)) = skin::find_sprite("MAIN_VOLUME_BACKGROUND") {
-        out.push(render::Sprite {
-            sheet: file,
-            src: [
+        out.push(render::Sprite::new(
+            file,
+            [
                 base.x as f32,
                 base.y as f32 + frame * VOLUME_FRAME_H,
                 VOLUME_W,
                 VOLUME_FRAME_H,
             ],
-            dst: [VOLUME_X, VOLUME_Y, VOLUME_W, VOLUME_FRAME_H],
-        });
+            [VOLUME_X, VOLUME_Y, VOLUME_W, VOLUME_FRAME_H],
+        ));
     }
     let vthumb = if ui.dragging_volume {
         "MAIN_VOLUME_THUMB_SELECTED"
@@ -241,10 +241,10 @@ pub fn frame_sprites(ui: &Ui) -> Vec<render::Sprite<'static>> {
 
 fn push_sprite(out: &mut Vec<render::Sprite<'static>>, name: &str, x: f32, y: f32) {
     if let Some((file, s)) = skin::find_sprite(name) {
-        out.push(render::Sprite {
-            sheet: file,
-            src: [s.x as f32, s.y as f32, s.width as f32, s.height as f32],
-            dst: [x, y, s.width as f32, s.height as f32],
-        });
+        out.push(render::Sprite::new(
+            file,
+            [s.x as f32, s.y as f32, s.width as f32, s.height as f32],
+            [x, y, s.width as f32, s.height as f32],
+        ));
     }
 }

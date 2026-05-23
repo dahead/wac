@@ -78,11 +78,15 @@ Test corpus lives in `skins/` (6 real `.wsz` files). They already expose the thr
 
 **Deferred:** EQ presets/auto, the graph-curve drawing, balance, and reopening the EQ window after closing it (no main-window EQ toggle button wired yet).
 
-## Phase 6 — Tracklist
+## Phase 6 — Tracklist ✅ done
 
 (`app` + `audio`) Playlist window driven by `pledit.txt` styling. Add/remove/reorder tracks, double-click to play, advance on track end. Windows are independently placed (no snapping — see constraints).
 
 **Exit:** a multi-track queue plays through in order with working selection and reordering.
+
+**Status:** Third window (`app/playlist_window.rs`): tiled PLEDIT chrome, track rows rendered with the bitmap font in pledit colors, selection + current-track highlight bars. Click selects, double-click plays, drag reorders, close hides. `Playlist` model in `app` with auto-advance. Pulled forward from Burnish to make this usable: **bitmap font** (`skin/font.rs`, FONT_LOOKUP) and **renderer tint** + a 1×1 white texture (`render`) for colored text and solid highlight bars (the font BMP is uploaded as a white alpha mask). `--play` is now repeatable and accepts directories; transport Prev/Next walk the queue. Auto-advance fix: a track is "finished" only when decode hits EOF **and** the output buffer drains, so tracks play fully before advancing (verified: a 1.2s track advances at ~1.23s, not on decode-EOF). Verified via `--shot-pl`, the `reindex` unit test, and a two-track end-to-end run.
+
+**Deferred:** resizable playlist window, scrollbar dragging, the add/remove/sort button actions (chrome is drawn but inert), file-open dialog, `.m3u` load/save.
 
 ## Phase 7 — Spectrum
 

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status
 
-Early but real. The cargo workspace exists with all five crates building. **Bootstrap**, **Canvas**, **Unpack**, **Facade**, **Playback**, and **Tone** are done: the app loads a `.wsz` skin, renders a clickable Winamp main window **plus an EQ window**, plays MP3s, and applies a 10-band EQ. `cargo run -p app` defaults to `skins/base-2.91.wsz`; `--play <mp3>` auto-plays. Transport buttons + draggable volume/position sliders drive the audio engine; the EQ window has an ON toggle and 11 draggable band/preamp sliders. The app runs **two windows** via a `View` abstraction dispatched by `WindowId` (the playlist will be a third). Toolchain is stable Rust (1.95, edition 2024) via `rust-toolchain.toml`. Next up is **Tracklist** (playlist window). See `ROADMAP.md` for per-phase status and deferrals (region-shape masking, bitmap fonts, sinc resampling, EQ presets/graph). DSP plugins, playlist, and visualizer are not built yet.
+Early but real. The cargo workspace exists with all five crates building. **Bootstrap → Tracklist** are done (6 phases): the app loads a `.wsz` skin and runs **three windows** — main, EQ, and playlist — via a `View` abstraction dispatched by `WindowId`. It plays MP3s through a 10-band EQ, with a multi-track playlist that auto-advances. `cargo run -p app` defaults to `skins/base-2.91.wsz`; `--play <mp3|dir>` (repeatable) populates the queue and auto-plays. Transport buttons, draggable volume/position sliders, the EQ (ON + 11 sliders), and playlist (select/double-click-play/drag-reorder) are all wired to the audio engine. `render` does textured sprites with per-sprite tint (for the bitmap font + solid fills); `skin` has a bitmap-font module. Toolchain is stable Rust (1.95, edition 2024) via `rust-toolchain.toml`. Next up is **Spectrum** (the visualizer). See `ROADMAP.md` for per-phase status and deferrals (region-shape masking, sinc resampling, EQ presets/graph, resizable/scrollable playlist). DSP plugins and the visualizer are not built yet.
 
 ### Build requirement (Linux)
 
@@ -15,6 +15,7 @@ The `audio` crate links ALSA through cpal's `alsa-sys`, which needs **`pkg-confi
 The `wac` binary has headless modes used to verify changes without a window/ears:
 - `--shot <png> [--press <button>]` — render one main-window frame to a PNG (compositing/press-state check).
 - `--shot-eq <png>` — render one EQ-window frame to a PNG (with a sample gain curve).
+- `--shot-pl <png>` — render one playlist-window frame to a PNG (with sample tracks).
 - `--probe <mp3>` — decode a file and log rate/channels/frames/duration/peak (no audio device).
 - `--selftest <mp3>` — exercise play/pause/seek/volume on the real engine and log positions.
 

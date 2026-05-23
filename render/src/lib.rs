@@ -15,6 +15,12 @@ use std::collections::HashMap;
 
 use wgpu::util::DeviceExt;
 
+/// Texture key for a built-in 1×1 white pixel, for drawing solid (tinted) fills.
+pub const WHITE: &str = "__white__";
+
+/// An RGBA tint that leaves the texture unchanged.
+pub const NO_TINT: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+
 /// One sprite to draw: a source rect in a named sheet, blitted to a canvas rect.
 #[derive(Debug, Clone, Copy)]
 pub struct Sprite<'a> {
@@ -24,6 +30,31 @@ pub struct Sprite<'a> {
     pub src: [f32; 4],
     /// Destination rect in canvas pixels: `[x, y, w, h]`.
     pub dst: [f32; 4],
+    /// RGBA multiplied with the sampled texel ([`NO_TINT`] for none). Combine
+    /// with [`WHITE`] to draw solid colored rectangles.
+    pub tint: [f32; 4],
+}
+
+impl<'a> Sprite<'a> {
+    /// A sprite drawn with its texture colors unchanged.
+    pub fn new(sheet: &'a str, src: [f32; 4], dst: [f32; 4]) -> Self {
+        Self {
+            sheet,
+            src,
+            dst,
+            tint: NO_TINT,
+        }
+    }
+
+    /// A solid `tint`-colored rectangle at `dst` (uses the built-in white pixel).
+    pub fn fill(dst: [f32; 4], tint: [f32; 4]) -> Self {
+        Self {
+            sheet: WHITE,
+            src: [0.0, 0.0, 1.0, 1.0],
+            dst,
+            tint,
+        }
+    }
 }
 
 #[repr(C)]
@@ -31,6 +62,7 @@ pub struct Sprite<'a> {
 struct Vertex {
     pos: [f32; 2],
     uv: [f32; 2],
+    color: [f32; 4],
 }
 
 struct TextureEntry {
@@ -139,7 +171,7 @@ impl Renderer {
         let pipeline = create_pipeline(&device, &bind_group_layout, format);
         let sampler = create_sampler(&device);
 
-        Self {
+        let mut this = Self {
             surface,
             device,
             queue,
@@ -149,7 +181,10 @@ impl Renderer {
             bind_group_layout,
             textures: HashMap::new(),
             canvas: (canvas_w, canvas_h),
-        }
+        };
+        // Built-in 1×1 white pixel for tinted solid fills.
+        this.upload_texture(WHITE, &[255, 255, 255, 255], 1, 1);
+        this
     }
 
     /// Upload (or replace) a texture under `key` from tightly-packed RGBA8 bytes.
@@ -291,6 +326,14 @@ async fn capture_async(
         let bind_group = uploader.upload(key, rgba, *w, *h);
         texmap.insert(key, (bind_group, (*w as f32, *h as f32)));
     }
+    // Built-in white pixel for tinted solid fills.
+    texmap.insert(
+        WHITE,
+        (
+            uploader.upload(WHITE, &[255, 255, 255, 255], 1, 1),
+            (1.0, 1.0),
+        ),
+    );
 
     let (verts, keys) = build_quads(sprites, (canvas_w as f32, canvas_h as f32), |k| {
         texmap.get(k).map(|(_, sz)| *sz)
@@ -420,7 +463,7 @@ fn create_pipeline(
     let vertex_layout = wgpu::VertexBufferLayout {
         array_stride: std::mem::size_of::<Vertex>() as wgpu::BufferAddress,
         step_mode: wgpu::VertexStepMode::Vertex,
-        attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2],
+        attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4],
     };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("sprite pipeline"),
@@ -559,21 +602,26 @@ fn build_quads<'a>(
         let u1 = (sx + sw) / tw;
         let v0 = sy / th;
         let v1 = (sy + sh) / th;
+        let c = s.tint;
         let tl = Vertex {
             pos: [x0, y0],
             uv: [u0, v0],
+            color: c,
         };
         let tr = Vertex {
             pos: [x1, y0],
             uv: [u1, v0],
+            color: c,
         };
         let br = Vertex {
             pos: [x1, y1],
             uv: [u1, v1],
+            color: c,
         };
         let bl = Vertex {
             pos: [x0, y1],
             uv: [u0, v1],
+            color: c,
         };
         verts.extend_from_slice(&[tl, tr, br, tl, br, bl]);
         keys.push(s.sheet);
@@ -585,13 +633,19 @@ const SHADER: &str = r#"
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
+    @location(1) color: vec4<f32>,
 };
 
 @vertex
-fn vs_main(@location(0) pos: vec2<f32>, @location(1) uv: vec2<f32>) -> VsOut {
+fn vs_main(
+    @location(0) pos: vec2<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) color: vec4<f32>,
+) -> VsOut {
     var out: VsOut;
     out.clip = vec4<f32>(pos, 0.0, 1.0);
     out.uv = uv;
+    out.color = color;
     return out;
 }
 
@@ -600,6 +654,6 @@ fn vs_main(@location(0) pos: vec2<f32>, @location(1) uv: vec2<f32>) -> VsOut {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    return textureSample(tex, samp, in.uv);
+    return textureSample(tex, samp, in.uv) * in.color;
 }
 "#;
