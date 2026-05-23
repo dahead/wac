@@ -22,16 +22,84 @@ const THUMB_W: f32 = 11.0;
 const THUMB_H: f32 = 11.0;
 
 const ON: (f32, f32, f32, f32) = (14.0, 18.0, 26.0, 12.0);
+const PRESETS: (f32, f32, f32, f32) = (217.0, 18.0, 44.0, 12.0);
 const CLOSE: (f32, f32, f32, f32) = (264.0, 3.0, 9.0, 9.0);
 
 /// What's under the cursor in the EQ window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hit {
     On,
+    Presets,
     Close,
     /// Slider index (0 = preamp, 1..=10 = bands).
     Slider(usize),
 }
+
+/// The classic Winamp 10-band EQ presets (band gains in dB, low→high). Applied
+/// values are clamped to ±[`GAIN_RANGE`]. Bands: 60, 170, 310, 600, 1k, 3k, 6k,
+/// 12k, 14k, 16k Hz.
+pub const PRESET_TABLE: &[(&str, [f32; 10])] = &[
+    ("Flat", [0.0; 10]),
+    (
+        "Classical",
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -7.0, -7.0, -7.0, -9.0],
+    ),
+    ("Club", [0.0, 0.0, 8.0, 6.0, 6.0, 6.0, 3.0, 0.0, 0.0, 0.0]),
+    (
+        "Dance",
+        [9.0, 7.0, 2.0, 0.0, 0.0, -6.0, -7.0, -7.0, 0.0, 0.0],
+    ),
+    (
+        "Full Bass",
+        [-8.0, 9.0, 9.0, 5.0, 1.0, -4.0, -8.0, -10.0, -11.0, -11.0],
+    ),
+    (
+        "Full Bass & Treble",
+        [7.0, 5.0, 0.0, -7.0, -5.0, 1.0, 8.0, 11.0, 11.0, 12.0],
+    ),
+    (
+        "Full Treble",
+        [-9.0, -9.0, -9.0, -4.0, 2.0, 11.0, 12.0, 12.0, 12.0, 12.0],
+    ),
+    (
+        "Headphones",
+        [4.0, 11.0, 5.0, -3.0, -2.0, 1.0, 5.0, 9.0, 12.0, 12.0],
+    ),
+    (
+        "Large Hall",
+        [10.0, 10.0, 5.0, 5.0, 0.0, -4.0, -4.0, -4.0, 0.0, 0.0],
+    ),
+    ("Live", [-5.0, 0.0, 4.0, 5.0, 6.0, 6.0, 5.0, 3.0, 3.0, 3.0]),
+    ("Party", [7.0, 7.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 7.0, 7.0]),
+    (
+        "Pop",
+        [-1.0, 4.0, 7.0, 8.0, 5.0, 0.0, -2.0, -2.0, -1.0, -1.0],
+    ),
+    (
+        "Reggae",
+        [0.0, 0.0, 0.0, -5.0, 0.0, 6.0, 6.0, 0.0, 0.0, 0.0],
+    ),
+    (
+        "Rock",
+        [8.0, 4.0, -5.0, -8.0, -3.0, 4.0, 8.0, 11.0, 11.0, 11.0],
+    ),
+    (
+        "Ska",
+        [-2.0, -4.0, -4.0, 0.0, 4.0, 5.0, 8.0, 9.0, 11.0, 9.0],
+    ),
+    (
+        "Soft",
+        [4.0, 1.0, 0.0, -2.0, 0.0, 4.0, 8.0, 9.0, 11.0, 12.0],
+    ),
+    (
+        "Soft Rock",
+        [4.0, 4.0, 2.0, 0.0, -4.0, -5.0, -3.0, 0.0, 4.0, 8.0],
+    ),
+    (
+        "Techno",
+        [8.0, 5.0, 0.0, -5.0, -4.0, 0.0, 8.0, 10.0, 11.0, 10.0],
+    ),
+];
 
 /// Per-frame EQ-window render state.
 #[derive(Debug, Clone, Copy)]
@@ -41,6 +109,8 @@ pub struct Ui {
     pub gains_db: [f32; 10],
     /// Slider currently being dragged (drawn with the selected thumb).
     pub dragging: Option<usize>,
+    /// Whether the presets dropdown is open (draws the button selected).
+    pub presets_open: bool,
 }
 
 /// X position of slider `i`'s thumb.
@@ -73,6 +143,9 @@ pub fn hit_test(x: f32, y: f32) -> Option<Hit> {
     if in_rect(x, y, ON) {
         return Some(Hit::On);
     }
+    if in_rect(x, y, PRESETS) {
+        return Some(Hit::Presets);
+    }
     for i in 0..SLIDERS {
         let sx = slider_x(i);
         if in_rect(x, y, (sx, TRACK_Y, THUMB_W, TRACK_TRAVEL + THUMB_H)) {
@@ -102,6 +175,12 @@ pub fn frame_sprites(ui: &Ui) -> Vec<render::Sprite<'static>> {
         "EQ_ON_BUTTON"
     };
     push(&mut out, on_sprite, ON.0, ON.1);
+    let presets_sprite = if ui.presets_open {
+        "EQ_PRESETS_BUTTON_SELECTED"
+    } else {
+        "EQ_PRESETS_BUTTON"
+    };
+    push(&mut out, presets_sprite, PRESETS.0, PRESETS.1);
     push(&mut out, "EQ_CLOSE_BUTTON", CLOSE.0, CLOSE.1);
 
     for i in 0..SLIDERS {
