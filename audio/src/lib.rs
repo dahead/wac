@@ -9,7 +9,10 @@
 //! thread; volume is a lock-free atomic read directly by the output callback.
 
 mod decode;
+mod eq;
 mod resample;
+
+pub use eq::{BANDS as EQ_BANDS, FREQS as EQ_FREQS, GAIN_DB_RANGE as EQ_GAIN_DB_RANGE};
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -65,6 +68,12 @@ struct Shared {
     buffer: std::sync::Mutex<VecDeque<f32>>,
     out_rate: u32,
     out_channels: usize,
+
+    // --- EQ settings (read by the decoder thread when `eq_dirty` is set) ---
+    eq_enabled: AtomicBool,
+    eq_preamp_bits: AtomicU32,
+    eq_gains: [AtomicU32; eq::BANDS],
+    eq_dirty: AtomicBool,
 }
 
 impl Shared {
@@ -78,6 +87,10 @@ impl Shared {
             buffer: std::sync::Mutex::new(VecDeque::new()),
             out_rate,
             out_channels,
+            eq_enabled: AtomicBool::new(false),
+            eq_preamp_bits: AtomicU32::new(0.0f32.to_bits()),
+            eq_gains: std::array::from_fn(|_| AtomicU32::new(0.0f32.to_bits())),
+            eq_dirty: AtomicBool::new(true),
         }
     }
 
@@ -205,6 +218,40 @@ impl AudioEngine {
     pub fn duration_secs(&self) -> f64 {
         self.shared.total_secs()
     }
+
+    /// Enable or bypass the equalizer.
+    pub fn set_eq_enabled(&self, on: bool) {
+        self.shared.eq_enabled.store(on, RELAXED);
+        self.shared.eq_dirty.store(true, RELAXED);
+    }
+    /// Whether the equalizer is enabled.
+    pub fn eq_enabled(&self) -> bool {
+        self.shared.eq_enabled.load(RELAXED)
+    }
+    /// Set band `i`'s gain in dB.
+    pub fn set_eq_band(&self, i: usize, db: f32) {
+        if let Some(slot) = self.shared.eq_gains.get(i) {
+            slot.store(db.to_bits(), RELAXED);
+            self.shared.eq_dirty.store(true, RELAXED);
+        }
+    }
+    /// Band `i`'s current gain in dB.
+    pub fn eq_band(&self, i: usize) -> f32 {
+        self.shared
+            .eq_gains
+            .get(i)
+            .map(|s| f32::from_bits(s.load(RELAXED)))
+            .unwrap_or(0.0)
+    }
+    /// Set the preamp gain in dB.
+    pub fn set_eq_preamp(&self, db: f32) {
+        self.shared.eq_preamp_bits.store(db.to_bits(), RELAXED);
+        self.shared.eq_dirty.store(true, RELAXED);
+    }
+    /// Current preamp gain in dB.
+    pub fn eq_preamp(&self) -> f32 {
+        f32::from_bits(self.shared.eq_preamp_bits.load(RELAXED))
+    }
 }
 
 /// Build a typed cpal output stream whose callback drains the shared buffer.
@@ -266,6 +313,7 @@ fn decoder_thread(rx: mpsc::Receiver<Command>, shared: Arc<Shared>) {
 
     let mut dec: Option<decode::Decoder> = None;
     let mut res: Option<resample::Resampler> = None;
+    let mut eq = eq::Eq::new(out_rate, out_ch);
     let mut scratch: Vec<f32> = Vec::new();
 
     loop {
@@ -276,6 +324,15 @@ fn decoder_thread(rx: mpsc::Receiver<Command>, shared: Arc<Shared>) {
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return,
             }
+        }
+
+        // Reload EQ settings if they changed.
+        if shared.eq_dirty.swap(false, RELAXED) {
+            eq.set_enabled(shared.eq_enabled.load(RELAXED));
+            eq.set_preamp_db(f32::from_bits(shared.eq_preamp_bits.load(RELAXED)));
+            let gains: [f32; eq::BANDS] =
+                std::array::from_fn(|i| f32::from_bits(shared.eq_gains[i].load(RELAXED)));
+            eq.set_gains(&gains);
         }
 
         let playing = shared.playing.load(RELAXED);
@@ -293,6 +350,8 @@ fn decoder_thread(rx: mpsc::Receiver<Command>, shared: Arc<Shared>) {
                 })
                 .is_some();
             if produced {
+                // Chain: decode → resample → EQ → buffer.
+                eq.process(&mut scratch);
                 shared.buffer.lock().unwrap().extend(scratch.drain(..));
             } else {
                 // End of stream.

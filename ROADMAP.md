@@ -68,11 +68,15 @@ Test corpus lives in `skins/` (6 real `.wsz` files). They already expose the thr
 
 **Deferred:** higher-quality (sinc) resampling, balance slider, EQ (that's **Tone**), file-open dialog for Eject, and the time/bitrate number displays (bitmap fonts — **Burnish**).
 
-## Phase 5 — Tone
+## Phase 5 — Tone ✅ done
 
 (`audio`) 10-band biquad EQ in the audio thread, slotted into the chain before the DSP insertion point. EQ window (second frameless window) with sliders bound to band gains.
 
 **Exit:** moving EQ sliders audibly changes the spectrum; EQ on/off bypass works.
+
+**Status:** `audio/eq.rs` — 10 RBJ peaking biquads (per channel, DF2T) at Winamp's frequencies + preamp, recomputed on change; runs in the decoder thread as `decode → resample → EQ → buffer`. Engine exposes `set_eq_enabled`/`set_eq_band`/`set_eq_preamp` via atomics + a dirty flag. App now drives **two windows** (`View` abstraction, dispatched by `WindowId`): the EQ window (`app/eq_window.rs`, EQMAIN sprites) has the ON toggle, close, and 11 draggable vertical sliders (preamp + 10 bands, ±12 dB). Verified: EQ DSP unit tests (flat=unity, band boost raises that frequency, disabled=passthrough), EQ window render (`--shot-eq`), and the two-window+audio app runs without panics.
+
+**Deferred:** EQ presets/auto, the graph-curve drawing, balance, and reopening the EQ window after closing it (no main-window EQ toggle button wired yet).
 
 ## Phase 6 — Tracklist
 
