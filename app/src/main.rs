@@ -472,8 +472,26 @@ fn save_eq_screenshot(skin: &Skin, path: &std::path::Path) {
         preamp_db: 6.0,
         gains_db: [12.0, 9.0, 4.0, 0.0, -4.0, -8.0, -4.0, 2.0, 7.0, 11.0],
         dragging: None,
+        presets_open: false,
     };
-    let sprites = eq_window::frame_sprites(&ui);
+    let mut sprites = eq_window::frame_sprites(&eq_window::Ui {
+        presets_open: std::env::var_os("WAC_EQ_PRESETS").is_some(),
+        ..ui
+    });
+    // Optionally render the presets dropdown open, to verify it fits the window.
+    if std::env::var_os("WAC_EQ_PRESETS").is_some() {
+        let items = eq_window::PRESET_TABLE
+            .iter()
+            .enumerate()
+            .map(|(i, (label, _))| menu::Item {
+                label,
+                action: i,
+                enabled: true,
+            })
+            .collect();
+        let m = menu::Menu::compact(217.0, 30.0, items, (CANVAS_W, CANVAS_H));
+        sprites.extend(m.sprites());
+    }
     let w = CANVAS_W as u32;
     let h = CANVAS_H as u32;
     let rgba = render::capture_offscreen(w, h, &textures, &sprites);
@@ -944,6 +962,8 @@ struct App {
     main_scrub: f32,
     /// EQ window: slider/button currently grabbed.
     eq_grab: Option<eq_window::Hit>,
+    /// EQ presets dropdown (preset index), if open.
+    eq_menu: Option<menu::Menu<usize>>,
     /// Playlist window: row/control currently grabbed.
     pl_grab: Option<playlist_window::Hit>,
     /// Prefs window: row/control currently grabbed, and the selected plugin row.
@@ -1012,6 +1032,7 @@ impl App {
             main_grab: None,
             main_scrub: 0.0,
             eq_grab: None,
+            eq_menu: None,
             pl_grab: None,
             prefs_grab: None,
             prefs_selected: None,
@@ -1840,13 +1861,46 @@ impl App {
                 Some(eq_window::Hit::Slider(i)) => Some(i),
                 _ => None,
             },
+            presets_open: self.eq_menu.is_some(),
         }
     }
 
     fn redraw_eq(&mut self) {
         let ui = self.eq_ui();
+        let mut sprites = eq_window::frame_sprites(&ui);
+        if let Some(m) = &self.eq_menu {
+            sprites.extend(m.sprites());
+        }
         if let Some(v) = self.eq.as_mut() {
-            v.renderer.render(&eq_window::frame_sprites(&ui));
+            v.renderer.render(&sprites);
+        }
+    }
+
+    /// Open the EQ presets dropdown below the PRESETS button.
+    fn open_eq_presets(&mut self) {
+        let items = eq_window::PRESET_TABLE
+            .iter()
+            .enumerate()
+            .map(|(i, (label, _))| menu::Item {
+                label,
+                action: i,
+                enabled: true,
+            })
+            .collect();
+        self.eq_menu = Some(menu::Menu::compact(
+            217.0,
+            30.0,
+            items,
+            (CANVAS_W, CANVAS_H),
+        ));
+    }
+
+    /// Apply EQ preset `i` to the engine (band gains, clamped to range).
+    fn apply_eq_preset(&mut self, i: usize) {
+        if let (Some(e), Some((_, gains))) = (&self.engine, eq_window::PRESET_TABLE.get(i)) {
+            for (band, &g) in gains.iter().enumerate() {
+                e.set_eq_band(band, g.clamp(-eq_window::GAIN_RANGE, eq_window::GAIN_RANGE));
+            }
         }
     }
 
@@ -1862,6 +1916,37 @@ impl App {
     }
 
     fn eq_event(&mut self, event: WindowEvent) {
+        // An open presets dropdown intercepts cursor/click input.
+        if self.eq_menu.is_some() {
+            match &event {
+                WindowEvent::CursorMoved { position, .. } => {
+                    if let Some(v) = self.eq.as_mut() {
+                        v.set_cursor(*position);
+                    }
+                    let (x, y) = self.eq.as_ref().map_or((0.0, 0.0), |v| v.cursor);
+                    if let Some(m) = self.eq_menu.as_mut() {
+                        m.hover(x, y);
+                    }
+                    self.redraw_eq();
+                    return;
+                }
+                WindowEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    button: MouseButton::Left,
+                    ..
+                } => {
+                    let (x, y) = self.eq.as_ref().map_or((0.0, 0.0), |v| v.cursor);
+                    let preset = self.eq_menu.as_ref().and_then(|m| m.action_at(x, y));
+                    self.eq_menu = None;
+                    if let Some(i) = preset {
+                        self.apply_eq_preset(i);
+                    }
+                    self.redraw_eq();
+                    return;
+                }
+                _ => {}
+            }
+        }
         match event {
             // Closing the EQ window just hides it; it doesn't quit the app.
             WindowEvent::CloseRequested => self.eq = None,
@@ -1899,6 +1984,10 @@ impl App {
                         self.redraw_eq();
                     }
                     Some(eq_window::Hit::Close) => self.eq = None,
+                    Some(eq_window::Hit::Presets) => {
+                        self.open_eq_presets();
+                        self.redraw_eq();
+                    }
                     Some(eq_window::Hit::Slider(i)) => {
                         self.eq_grab = Some(eq_window::Hit::Slider(i));
                         self.set_eq_slider(i, eq_window::gain_from_y(y));
@@ -2408,7 +2497,7 @@ impl ApplicationHandler for App {
         if playing {
             // Auto-scroll the title (paused while the user is dragging it).
             if !matches!(self.main_grab, Some(Hit::Title)) {
-                self.marquee_px += 0.5; // ~10 px/s at the 50 ms tick
+                self.marquee_px += 0.3; // ~6 px/s at the 50 ms tick
             }
             event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + TICK));
             if let Some(v) = &self.main {
