@@ -424,7 +424,8 @@ const TITLE_W: f32 = 153.0;
 const MONO: (f32, f32) = (212.0, 41.0);
 const STEREO: (f32, f32) = (239.0, 41.0);
 /// Minus sign (remaining-time mode) and the small kbps/kHz number positions.
-const TIME_MINUS: (f32, f32) = (36.0, 26.0);
+/// The dash is 1px tall, so it sits at the vertical middle of the 13px digit cell.
+const TIME_MINUS: (f32, f32) = (36.0, TIME_Y + 6.0);
 const KBPS_X: f32 = 111.0;
 const KHZ_X: f32 = 156.0;
 const RATE_Y: f32 = 43.0;

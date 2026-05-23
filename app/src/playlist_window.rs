@@ -70,6 +70,44 @@ fn rgb(c: [u8; 3]) -> [f32; 4] {
     ]
 }
 
+/// A bottom-right mini transport button (replicates the main-window controls).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mini {
+    Prev,
+    Play,
+    Pause,
+    Stop,
+    Next,
+    Eject,
+}
+
+const MINI: [Mini; 6] = [
+    Mini::Prev,
+    Mini::Play,
+    Mini::Pause,
+    Mini::Stop,
+    Mini::Next,
+    Mini::Eject,
+];
+
+/// Which mini transport button is under `(x, y)`, for a window of size `(w, h)`.
+/// The cluster sits in the bottom-right corner at corner-local (3 + i*10, 22),
+/// each 10px wide; the corner is anchored at `(w-150, h-38)`.
+pub fn mini_button_at(x: f32, y: f32, w: f32, h: f32) -> Option<Mini> {
+    let by = h - 16.0; // (h-38) + 22
+    if !(by..by + 10.0).contains(&y) {
+        return None;
+    }
+    let bx0 = w - 150.0 + 3.0;
+    MINI.iter()
+        .enumerate()
+        .find(|(i, _)| {
+            let bx = bx0 + *i as f32 * 10.0;
+            (bx..bx + 10.0).contains(&x)
+        })
+        .map(|(_, &m)| m)
+}
+
 /// What's under the cursor in the playlist window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hit {
@@ -77,6 +115,8 @@ pub enum Hit {
     TitleBar,
     /// Bottom-right resize grip.
     Resize,
+    /// A bottom-right mini transport button.
+    Mini(Mini),
     /// A visible row offset (0..`visible_rows`); caller adds `scroll`.
     Row(usize),
 }
@@ -185,8 +225,23 @@ pub struct Ui<'a> {
     pub current: Option<usize>,
     /// Per-track selection flags (parallel to `titles`).
     pub selected: &'a [bool],
+    /// Per-track durations in seconds (parallel to `titles`; `None` if unknown).
+    pub durations: &'a [Option<f64>],
+    /// Total running time of the whole playlist, in seconds.
+    pub total_secs: f64,
     pub scroll: usize,
     pub colors: Colors,
+}
+
+/// Format seconds as `M:SS` (or `H:MM:SS` past an hour).
+pub fn fmt_time(secs: f64) -> String {
+    let s = secs.max(0.0) as u64;
+    let (h, m, sec) = (s / 3600, (s % 3600) / 60, s % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{sec:02}")
+    } else {
+        format!("{m}:{sec:02}")
+    }
 }
 
 /// What (if anything) is under `(x, y)` in a window of size `(w, h)`.
@@ -197,6 +252,9 @@ pub fn hit_test(x: f32, y: f32, w: f32, h: f32) -> Option<Hit> {
     }
     if in_rect(grip_rect(w, h)) {
         return Some(Hit::Resize);
+    }
+    if let Some(m) = mini_button_at(x, y, w, h) {
+        return Some(Hit::Mini(m));
     }
     if y < TITLEBAR_H {
         return Some(Hit::TitleBar);
@@ -225,7 +283,8 @@ pub fn frame_sprites(
 
     chrome(&mut out, w, h);
 
-    // Track rows.
+    // Track rows: "N. title" left-aligned, duration right-aligned.
+    let adv = skin::font::CHAR_W as f32;
     for row in 0..visible_rows(h) {
         let idx = ui.scroll + row;
         let Some(title) = ui.titles.get(idx) else {
@@ -240,7 +299,30 @@ pub fn frame_sprites(
         } else {
             ui.colors.normal
         };
-        push_text(&mut out, title, lx + 2.0, y, lw - 4.0, tint);
+        // Right-aligned duration (e.g. "3:45"); reserve its width from the title.
+        let dur = ui.durations.get(idx).copied().flatten();
+        let dur_str = dur.map(fmt_time);
+        let dur_w = dur_str.as_ref().map_or(0.0, |s| s.len() as f32 * adv + 4.0);
+        let row_label = format!("{}. {title}", idx + 1);
+        push_text(&mut out, &row_label, lx + 2.0, y, lw - 4.0 - dur_w, tint);
+        if let Some(s) = dur_str {
+            let dx = lx + lw - 2.0 - s.len() as f32 * adv;
+            push_text(&mut out, &s, dx, y, dur_w, tint);
+        }
+    }
+
+    // Total running time in the bottom-right corner box (local 7,10 in the
+    // 150-wide bottom-right corner, drawn at x = w-150).
+    if ui.total_secs > 0.0 {
+        let total = fmt_time(ui.total_secs);
+        push_text(
+            &mut out,
+            &total,
+            w - 150.0 + 7.0,
+            h - 28.0,
+            60.0,
+            ui.colors.normal,
+        );
     }
 
     // Open flyout (3 stacked sub-buttons above the clicked menu button).

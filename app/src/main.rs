@@ -434,7 +434,7 @@ fn save_screenshot(skin: &Skin, path: &std::path::Path, pressed: Option<Action>)
             ],
             marquee_px: 0.0,
             time_secs: 95, // 1:35
-            time_negative: false,
+            time_negative: std::env::var_os("WAC_TIME_NEG").is_some(),
             state: main_window::PlayState::Playing,
             stereo: true,
             bitrate_kbps: 128,
@@ -491,10 +491,16 @@ fn save_pl_screenshot(skin: &Skin, path: &std::path::Path) {
     let mut titles: Vec<String> = vec!["winamp - it really whips the llama's ass".to_string()];
     titles.extend((1..=24).map(|n| format!("{n:02} - track number {n}")));
     let selected = [false, false, true, false, false];
+    let durations: Vec<Option<f64>> = (0..titles.len())
+        .map(|i| Some(60.0 + i as f64 * 17.0))
+        .collect();
+    let total: f64 = durations.iter().flatten().sum();
     let ui = playlist_window::Ui {
         titles: &titles,
         current: Some(1),
         selected: &selected,
+        durations: &durations,
+        total_secs: total,
         scroll: 0,
         colors: playlist_window::Colors::from_pledit(&skin.pledit),
     };
@@ -556,6 +562,8 @@ struct Track {
     path: PathBuf,
     /// Display title (filename without extension; no tag parsing yet).
     title: String,
+    /// Track length in seconds (from the file header), if known.
+    duration: Option<f64>,
 }
 
 /// The playback queue and its selection/scroll state.
@@ -575,6 +583,16 @@ struct Playlist {
 impl Playlist {
     fn titles(&self) -> Vec<String> {
         self.tracks.iter().map(|t| t.title.clone()).collect()
+    }
+
+    /// Per-track durations in seconds (parallel to `tracks`).
+    fn durations(&self) -> Vec<Option<f64>> {
+        self.tracks.iter().map(|t| t.duration).collect()
+    }
+
+    /// Total running time of all tracks with a known duration, in seconds.
+    fn total_secs(&self) -> f64 {
+        self.tracks.iter().filter_map(|t| t.duration).sum()
     }
 
     /// Per-track selection flags (length = `tracks.len()`), for rendering.
@@ -724,14 +742,19 @@ fn font_alpha_mask(rgba: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Turn a track path into a [`Track`] (title = file stem).
+/// Turn a track path into a [`Track`] (title = file stem; duration from header).
 fn track_from(path: PathBuf) -> Track {
     let title = path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("?")
         .to_string();
-    Track { path, title }
+    let duration = audio::duration_secs(&path);
+    Track {
+        path,
+        title,
+        duration,
+    }
 }
 
 /// Expand `--play` paths into tracks: files are added directly; directories
@@ -1817,11 +1840,14 @@ impl App {
     fn redraw_pl(&mut self) {
         let titles = self.playlist.titles();
         let selected = self.playlist.selection_flags();
+        let durations = self.playlist.durations();
         let colors = playlist_window::Colors::from_pledit(&self.skin.pledit);
         let ui = playlist_window::Ui {
             titles: &titles,
             current: self.playlist.current,
             selected: &selected,
+            durations: &durations,
+            total_secs: self.playlist.total_secs(),
             scroll: self.playlist.scroll,
             colors,
         };
@@ -1933,6 +1959,20 @@ impl App {
                         if let Some(v) = &self.pl {
                             let _ = v.window.drag_resize_window(ResizeDirection::SouthEast);
                         }
+                    }
+                    Some(playlist_window::Hit::Mini(m)) => {
+                        use playlist_window::Mini;
+                        let action = match m {
+                            Mini::Prev => Action::Previous,
+                            Mini::Play => Action::Play,
+                            Mini::Pause => Action::Pause,
+                            Mini::Stop => Action::Stop,
+                            Mini::Next => Action::Next,
+                            Mini::Eject => Action::Eject,
+                        };
+                        self.activate(action, event_loop);
+                        self.redraw_main();
+                        self.redraw_pl();
                     }
                     Some(playlist_window::Hit::TitleBar) => {
                         if let Some(v) = &self.pl {
@@ -2170,6 +2210,7 @@ mod tests {
                 .map(|t| Track {
                     path: PathBuf::from(format!("/m/{t}.mp3")),
                     title: t.to_string(),
+                    duration: None,
                 })
                 .collect(),
             current,
