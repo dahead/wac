@@ -88,11 +88,15 @@ Test corpus lives in `skins/` (6 real `.wsz` files). They already expose the thr
 
 **Deferred:** resizable playlist window, scrollbar dragging, the add/remove/sort button actions (chrome is drawn but inert), file-open dialog, `.m3u` load/save.
 
-## Phase 7 — Spectrum
+## Phase 7 — Spectrum ✅ done
 
 (`audio` + `render`) Tap PCM from the audio chain; `rustfft` for the spectrum analyzer, raw samples for the oscilloscope. Color from the **Unpack** viscolor palette. Render in the main window's vis area.
 
 **Exit:** the visualizer animates in time with playback in both spectrum and scope modes, using the skin's palette.
+
+**Status:** `audio/viz.rs` — the output callback feeds a mono `VizRing` tap; `engine.peek_samples(n)` reads it; `Analyzer` (rustfft, 512-pt Hann, log-grouped bins) produces 19 bar magnitudes. `main_window::visualizer_sprites` renders the spectrum (viscolor 2–17 gradient, bottom→top) or the oscilloscope (viscolor 18 dots) as tinted fills in the 24×43×76×16 vis area. The app recomputes from the tap on each ~20 fps playing tick; clicking the vis area cycles Spectrum→Scope→Off. Verified: `Analyzer` unit tests (silence flat, tone excites a bar), both modes via `--shot`, a non-zero `tap_peak` during playback, and a no-panic three-window run.
+
+**Deferred:** per-pixel oscilloscope line interpolation (currently one dot per column), peak-hold dots, the playlist mini-visualizer.
 
 ## Phase 8 — Pipeline
 

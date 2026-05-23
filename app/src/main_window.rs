@@ -127,12 +127,41 @@ pub const POSBAR_W: f32 = 248.0;
 const POSBAR_H: f32 = 10.0;
 const POSBAR_THUMB_W: f32 = 29.0;
 
-/// What's under the cursor: a button or a slider track.
+/// Visualizer area (the classic Winamp analyzer/scope window).
+pub const VIS_X: f32 = 24.0;
+pub const VIS_Y: f32 = 43.0;
+pub const VIS_W: f32 = 76.0;
+pub const VIS_H: f32 = 16.0;
+/// Number of spectrum-analyzer bars.
+pub const VIS_BARS: usize = 19;
+
+/// What's under the cursor: a button, a slider track, or the visualizer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hit {
     Button(Action),
     Volume,
     Position,
+    Visualizer,
+}
+
+/// Visualizer display mode (clicking the vis area cycles through these).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VizMode {
+    #[default]
+    Spectrum,
+    Scope,
+    Off,
+}
+
+impl VizMode {
+    /// Next mode in the cycle.
+    pub fn next(self) -> Self {
+        match self {
+            VizMode::Spectrum => VizMode::Scope,
+            VizMode::Scope => VizMode::Off,
+            VizMode::Off => VizMode::Spectrum,
+        }
+    }
 }
 
 /// Per-frame UI state used to compose the window.
@@ -168,6 +197,9 @@ pub fn hit_test(x: f32, y: f32) -> Option<Hit> {
     }
     if in_rect(x, y, POSBAR_X, POSBAR_Y, POSBAR_W, POSBAR_H) {
         return Some(Hit::Position);
+    }
+    if in_rect(x, y, VIS_X, VIS_Y, VIS_W, VIS_H) {
+        return Some(Hit::Visualizer);
     }
     None
 }
@@ -246,5 +278,60 @@ fn push_sprite(out: &mut Vec<render::Sprite<'static>>, name: &str, x: f32, y: f3
             [s.x as f32, s.y as f32, s.width as f32, s.height as f32],
             [x, y, s.width as f32, s.height as f32],
         ));
+    }
+}
+
+/// Append visualizer sprites for the current mode/data over the vis area.
+///
+/// `bars` are spectrum heights in `[0, 1]`; `scope` are samples in `[-1, 1]`
+/// (one per horizontal pixel); `viscolor` is the 24-entry palette.
+pub fn visualizer_sprites(
+    out: &mut Vec<render::Sprite<'static>>,
+    mode: VizMode,
+    bars: &[f32],
+    scope: &[f32],
+    viscolor: &[[u8; 3]],
+) {
+    let col = |i: usize| -> [f32; 4] {
+        let c = viscolor.get(i).copied().unwrap_or([0, 0, 0]);
+        [
+            c[0] as f32 / 255.0,
+            c[1] as f32 / 255.0,
+            c[2] as f32 / 255.0,
+            1.0,
+        ]
+    };
+
+    // Background (palette index 0).
+    out.push(render::Sprite::fill([VIS_X, VIS_Y, VIS_W, VIS_H], col(0)));
+    let h = VIS_H as i32;
+
+    match mode {
+        VizMode::Off => {}
+        VizMode::Spectrum => {
+            let n = bars.len().max(1);
+            let slot = VIS_W / n as f32;
+            let bar_w = (slot - 1.0).max(1.0);
+            for (b, &v) in bars.iter().enumerate() {
+                let px = (v.clamp(0.0, 1.0) * VIS_H).round() as i32;
+                let x = VIS_X + b as f32 * slot;
+                for row in 0..px {
+                    // `top_row` 0 = top of the area → red; 15 = bottom → green.
+                    let top_row = (h - 1 - row).clamp(0, 15) as usize;
+                    let y = VIS_Y + (h - 1 - row) as f32;
+                    out.push(render::Sprite::fill([x, y, bar_w, 1.0], col(2 + top_row)));
+                }
+            }
+        }
+        VizMode::Scope => {
+            let mid = VIS_H / 2.0;
+            for (i, &s) in scope.iter().take(VIS_W as usize).enumerate() {
+                let y = VIS_Y + mid - s.clamp(-1.0, 1.0) * (mid - 1.0);
+                out.push(render::Sprite::fill(
+                    [VIS_X + i as f32, y, 1.0, 1.0],
+                    col(18),
+                ));
+            }
+        }
     }
 }
