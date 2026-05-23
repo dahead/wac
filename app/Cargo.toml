@@ -1,0 +1,21 @@
+[package]
+name = "app"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "wac"
+path = "src/main.rs"
+
+[dependencies]
+skin.workspace = true
+render.workspace = true
+audio.workspace = true
+dsp.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

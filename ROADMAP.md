@@ -1,0 +1,94 @@
+# Roadmap — Winamp Clone
+
+Named development phases. Each phase has a one-word codename used throughout the project (e.g. "blocked on **Playback**", "that's a **Burnish** task"). A phase is *done* only when its exit criterion is demonstrably met.
+
+Standing constraints that apply to every phase: **Wayland-first** (no global window positioning), **MP3-only for v1**, audio chain order is **decode → EQ → DSP → output**, hit-testing is **region-polygon** not rectangular. Window edge-snapping is **out of scope** (Wayland blocks the global coordinates it needs).
+
+| # | Codename | One-line goal |
+|---|----------|---------------|
+| 0 | **Bootstrap** | Cargo workspace stands up and builds. |
+| 1 | **Canvas** | A frameless wgpu window paints on Wayland. |
+| 2 | **Unpack** | `.wsz` skins parse into sprites + regions. |
+| 3 | **Facade** | The main window looks and clicks like Winamp. |
+| 4 | **Playback** | MP3s decode and play through the buttons. |
+| 5 | **Tone** | 10-band EQ shapes the audio. |
+| 6 | **Tracklist** | Playlist window manages a queue. |
+| 7 | **Spectrum** | Visualizer reacts to the audio. |
+| 8 | **Pipeline** | DSP plugins load and process post-EQ. |
+| 9 | **Burnish** | Fonts, marquee, shade mode, hot-swap, config. |
+
+---
+
+## Phase 0 — Bootstrap ✅ done
+
+Scaffold the cargo workspace: root `Cargo.toml` plus the five crates (`app`, `skin`, `render`, `audio`, `dsp`). Wire `tracing` for logging. Establish `cargo fmt` / `cargo clippy` clean baseline.
+
+**Exit:** `cargo build` succeeds across the workspace; `cargo run -p app` launches an (empty) process that exits cleanly.
+
+## Phase 1 — Canvas
+
+(`render` + `app`) winit event loop opening a frameless, transparent window; wgpu surface configured for Wayland; render a test quad. This is the riskiest platform work — prove the frameless + transparent + wgpu combination on Mutter/KWin/Sway before building on it.
+
+**Exit:** a 275×116 frameless transparent window shows a colored quad on all three compositors; clean resize/close.
+
+## Phase 2 — Unpack
+
+(`skin`) Unzip `.wsz` (`zip`), decode BMPs (`image`), parse `region.txt`, `pledit.txt`, `viscolor.txt`. Build the sprite atlas and the coordinate tables (port `skinSprites.ts` from Webamp). Pure data work — no rendering dependency, can proceed in parallel with **Canvas**.
+
+Test corpus lives in `skins/` (6 real `.wsz` files). They already expose the three quirks the loader **must** handle — verify against all six:
+1. **Case-insensitive filename lookup** — `MAIN.BMP` (base-2.91) vs `Main.bmp` (3_Micron2winamp) vs `main.bmp` (hitachi_v11e). Never match by exact case.
+2. **Files may be nested in a subfolder** — `hitachi_v11e.wsz` wraps everything under `hitachi_v11e/`. Don't assume archive-root paths; resolve by basename.
+3. **Optional files are often absent** — `3_Micron2winamp.wsz` ships no `region.txt`, no `balance.bmp`, no cursors. Missing `region.txt` ⇒ fall back to a rectangular main window; tolerate every optional asset being absent.
+
+**Exit:** all six `skins/` files parse into a populated atlas + (region polygons or rectangular fallback) + viscolor palette, covered by unit tests that assert the three quirks above.
+
+## Phase 3 — Facade
+
+(`app` + `render` + `skin`) Blit the main-window sprites through the **Canvas** pipeline. Shape the window from the `region.txt` polygon (transparent pixels outside). Polygon hit-testing for buttons. Window drag via `Window::drag_window()`. Buttons fire UI events (not yet wired to audio).
+
+**Exit:** the main window is visually a Winamp skin, draggable, with buttons that visibly depress and emit events.
+
+## Phase 4 — Playback
+
+(`audio` + `app`) `symphonia` decodes MP3 → ring buffer → `cpal` output on a dedicated audio thread. Wire play/pause/stop/seek/volume from the **Facade** buttons. Establish the command channel between UI thread and audio thread.
+
+**Exit:** clicking play on a skinned button plays an MP3; pause/seek/volume work; no audio glitches under normal use.
+
+## Phase 5 — Tone
+
+(`audio`) 10-band biquad EQ in the audio thread, slotted into the chain before the DSP insertion point. EQ window (second frameless window) with sliders bound to band gains.
+
+**Exit:** moving EQ sliders audibly changes the spectrum; EQ on/off bypass works.
+
+## Phase 6 — Tracklist
+
+(`app` + `audio`) Playlist window driven by `pledit.txt` styling. Add/remove/reorder tracks, double-click to play, advance on track end. Windows are independently placed (no snapping — see constraints).
+
+**Exit:** a multi-track queue plays through in order with working selection and reordering.
+
+## Phase 7 — Spectrum
+
+(`audio` + `render`) Tap PCM from the audio chain; `rustfft` for the spectrum analyzer, raw samples for the oscilloscope. Color from the **Unpack** viscolor palette. Render in the main window's vis area.
+
+**Exit:** the visualizer animates in time with playback in both spectrum and scope modes, using the skin's palette.
+
+## Phase 8 — Pipeline
+
+(`dsp` + `audio` + `app`) `DspPlugin` trait (`process(&mut [f32], sample_rate)`); `libloading` loader for `.so` files in `~/.config/wac/plugins/`; insert plugins **post-EQ**. Ship built-in reference plugins (gain, simple reverb). Plugin list UI in a prefs window.
+
+**Exit:** a built-in and an external `.so` plugin both load and audibly process; enabling/disabling/reordering plugins works live.
+
+## Phase 9 — Burnish
+
+(all) Bitmap fonts (`numbers.bmp`, `text.bmp`), marquee title scroll, shade mode, skin hot-swap, config persistence. The catch-all for fit-and-finish.
+
+**Exit:** skin can be hot-swapped at runtime; window/EQ/volume/playlist state persists across restarts; title marquee and shade mode match Winamp behavior.
+
+---
+
+### Dependency notes
+- **Bootstrap → Canvas** is the only hard early gate. **Unpack** can run parallel to **Canvas**.
+- **Facade** needs both **Canvas** and **Unpack**.
+- **Playback** can be developed against a stub UI in parallel with **Facade**; wiring needs **Facade**.
+- **Tone**, **Tracklist**, **Spectrum** all depend on **Playback**. **Pipeline** depends on **Tone** (it inserts after the EQ).
+- **Burnish** is last and touches everything.
