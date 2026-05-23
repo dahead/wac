@@ -166,6 +166,13 @@ pub struct DecodeStats {
     pub peak: f32,
 }
 
+/// Read a file's duration in seconds from its header only (no decoding), or
+/// `None` if it can't be determined. Cheap enough to call when adding tracks.
+pub fn duration_secs(path: &Path) -> Option<f64> {
+    let secs = Decoder::open(path).ok()?.total_secs;
+    (secs > 0.0).then_some(secs)
+}
+
 /// Fully decode `path` and report statistics (no playback).
 pub fn probe(path: &Path) -> Result<DecodeStats, DecodeError> {
     let mut dec = Decoder::open(path)?;
