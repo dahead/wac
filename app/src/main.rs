@@ -126,6 +126,11 @@ fn do_selftest(path: &Path) {
     engine.play();
     nap(500);
     let after_play = engine.position_secs(); // ~0.5
+    // The visualizer tap should carry signal while playing.
+    let tap_peak = engine
+        .peek_samples(512)
+        .iter()
+        .fold(0.0f32, |m, s| m.max(s.abs()));
 
     engine.pause();
     nap(300);
@@ -140,6 +145,7 @@ fn do_selftest(path: &Path) {
         after_play,
         after_pause,
         after_seek,
+        tap_peak,
         volume = engine.volume(),
         duration = engine.duration_secs(),
         "selftest"
@@ -246,7 +252,18 @@ fn save_screenshot(skin: &Skin, path: &std::path::Path, pressed: Option<Action>)
         has_track: true,
         ..Ui::default()
     };
-    let sprites = main_window::frame_sprites(&ui);
+    let mut sprites = main_window::frame_sprites(&ui);
+    // Draw a synthetic spectrum so the visualizer is visible without playback.
+    let bars: Vec<f32> = (0..main_window::VIS_BARS)
+        .map(|b| 0.5 + 0.45 * (b as f32 * 0.8).sin())
+        .collect();
+    main_window::visualizer_sprites(
+        &mut sprites,
+        main_window::VizMode::Spectrum,
+        &bars,
+        &[],
+        &skin.viscolor,
+    );
     let w = CANVAS_W as u32;
     let h = CANVAS_H as u32;
     let rgba = render::capture_offscreen(w, h, &textures, &sprites);
@@ -474,6 +491,10 @@ struct App {
     last_click: Option<(usize, Instant)>,
     /// Latches `engine.is_finished()` so a track only auto-advances once.
     was_finished: bool,
+    /// Visualizer display mode.
+    viz_mode: main_window::VizMode,
+    /// FFT spectrum analyzer.
+    analyzer: audio::Analyzer,
 }
 
 impl App {
@@ -504,6 +525,8 @@ impl App {
             pl_grab: None,
             last_click: None,
             was_finished: false,
+            viz_mode: main_window::VizMode::default(),
+            analyzer: audio::Analyzer::new(),
         }
     }
 
@@ -576,8 +599,25 @@ impl App {
 
     fn redraw_main(&mut self) {
         let ui = self.main_ui();
+        let mut sprites = main_window::frame_sprites(&ui);
+        // Visualizer: tap recent PCM, compute spectrum + scope, append.
+        if let Some(e) = &self.engine {
+            let samples = e.peek_samples(512);
+            let bars = self
+                .analyzer
+                .compute(&samples, main_window::VIS_BARS)
+                .to_vec();
+            let scope_start = samples.len().saturating_sub(main_window::VIS_W as usize);
+            main_window::visualizer_sprites(
+                &mut sprites,
+                self.viz_mode,
+                &bars,
+                &samples[scope_start..],
+                &self.skin.viscolor,
+            );
+        }
         if let Some(v) = self.main.as_mut() {
-            v.renderer.render(&main_window::frame_sprites(&ui));
+            v.renderer.render(&sprites);
         }
     }
 
@@ -695,6 +735,10 @@ impl App {
                             self.redraw_main();
                         }
                     }
+                    Some(Hit::Visualizer) => {
+                        self.viz_mode = self.viz_mode.next();
+                        self.redraw_main();
+                    }
                     None => {
                         if y < TITLEBAR_H
                             && let Some(v) = &self.main
@@ -724,7 +768,8 @@ impl App {
                             }
                         }
                     }
-                    Some(Hit::Volume) | None => {}
+                    // Volume is set live; Visualizer toggles on press; nothing on release.
+                    Some(Hit::Volume | Hit::Visualizer) | None => {}
                 }
                 self.redraw_main();
             }

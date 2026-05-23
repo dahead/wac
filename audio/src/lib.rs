@@ -11,8 +11,10 @@
 mod decode;
 mod eq;
 mod resample;
+mod viz;
 
 pub use eq::{BANDS as EQ_BANDS, FREQS as EQ_FREQS, GAIN_DB_RANGE as EQ_GAIN_DB_RANGE};
+pub use viz::Analyzer;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -67,6 +69,8 @@ struct Shared {
     total_bits: AtomicU64,
     /// Decoded, resampled, interleaved samples awaiting output.
     buffer: std::sync::Mutex<VecDeque<f32>>,
+    /// Mono tap of recently-output samples, for the visualizer.
+    viz: std::sync::Mutex<viz::VizRing>,
     out_rate: u32,
     out_channels: usize,
 
@@ -86,6 +90,7 @@ impl Shared {
             played_frames: AtomicU64::new(0),
             total_bits: AtomicU64::new(0),
             buffer: std::sync::Mutex::new(VecDeque::new()),
+            viz: std::sync::Mutex::new(viz::VizRing::new()),
             out_rate,
             out_channels,
             eq_enabled: AtomicBool::new(false),
@@ -257,6 +262,13 @@ impl AudioEngine {
     pub fn eq_preamp(&self) -> f32 {
         f32::from_bits(self.shared.eq_preamp_bits.load(RELAXED))
     }
+
+    /// Copy the most recent `n` mono output samples (for the visualizer).
+    pub fn peek_samples(&self, n: usize) -> Vec<f32> {
+        let mut out = Vec::with_capacity(n);
+        self.shared.viz.lock().unwrap().latest(n, &mut out);
+        out
+    }
 }
 
 /// Build a typed cpal output stream whose callback drains the shared buffer.
@@ -288,15 +300,27 @@ where
     if shared.playing.load(RELAXED) {
         let vol = shared.volume();
         let mut buf = shared.buffer.lock().unwrap();
+        let mut viz = shared.viz.lock().unwrap();
+        let mut frame_sum = 0.0f32;
+        let mut ch_i = 0usize;
         for slot in data.iter_mut() {
             match buf.pop_front() {
                 Some(s) => {
-                    *slot = T::from_sample(s * vol);
+                    let v = s * vol;
+                    *slot = T::from_sample(v);
+                    frame_sum += v;
+                    ch_i += 1;
+                    if ch_i == channels {
+                        viz.push(frame_sum / channels as f32);
+                        frame_sum = 0.0;
+                        ch_i = 0;
+                    }
                     written += 1;
                 }
                 None => break, // underrun
             }
         }
+        drop(viz);
         drop(buf);
         let frames = (written / channels) as u64;
         if frames > 0 {
