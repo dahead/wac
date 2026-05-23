@@ -56,11 +56,17 @@ Test corpus lives in `skins/` (6 real `.wsz` files). They already expose the thr
 
 **Deferred from this phase:** window *shape* masking from `region.txt` (irregular skins like `hitachi` show their would-be-transparent areas as opaque); bitmap-font song title / time digits / sliders (volume, balance, position) / mono-stereo / shuffle-repeat — these are display-only and slot in alongside Playback/Burnish.
 
-## Phase 4 — Playback
+## Phase 4 — Playback ✅ done
 
 (`audio` + `app`) `symphonia` decodes MP3 → ring buffer → `cpal` output on a dedicated audio thread. Wire play/pause/stop/seek/volume from the **Facade** buttons. Establish the command channel between UI thread and audio thread.
 
 **Exit:** clicking play on a skinned button plays an MP3; pause/seek/volume work; no audio glitches under normal use.
+
+**Status:** `audio` crate implemented — `Decoder` (symphonia 0.6, interleaved f32), streaming linear `Resampler` + channel map (source rate/channels → device), and `AudioEngine` (cpal output stream + decoder thread + `Mutex<VecDeque>` sample buffer + command channel; volume is a lock-free atomic read in the callback). Transport buttons drive it; volume slider and position bar are draggable (`Ui` render-state, position thumb animates via a ~20 fps tick while playing). `--play <mp3>` auto-plays; `--probe`/`--selftest` are headless verification tools. Verified: decode (correct rate/frames/duration), and play/pause/seek/volume via `--selftest` (position 0.46 → frozen 0.46 → seek 2.50).
+
+**Build note:** the `audio` crate links ALSA via cpal's `alsa-sys`, which **requires `pkg-config`** at build time (the dev box has `alsa-lib` but was missing `pkgconf`). Install `pkgconf` (Arch) / `pkg-config` (Debian) or `cargo build` fails in `alsa-sys`.
+
+**Deferred:** higher-quality (sinc) resampling, balance slider, EQ (that's **Tone**), file-open dialog for Eject, and the time/bitrate number displays (bitmap fonts — **Burnish**).
 
 ## Phase 5 — Tone
 

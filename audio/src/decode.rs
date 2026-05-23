@@ -1,0 +1,178 @@
+//! MP3 decoding via symphonia, yielding interleaved `f32` frames.
+
+use std::fs::File;
+use std::path::Path;
+
+use symphonia::core::codecs::CodecParameters;
+use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
+use symphonia::core::errors::Error as Sym;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
+use symphonia::core::io::MediaSourceStream;
+use symphonia::core::meta::MetadataOptions;
+use symphonia::core::units::Time;
+
+/// Errors from opening/decoding a file.
+#[derive(Debug, thiserror::Error)]
+pub enum DecodeError {
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("no audio track in file")]
+    NoAudioTrack,
+    #[error("symphonia: {0}")]
+    Symphonia(#[from] Sym),
+}
+
+/// A streaming MP3 decoder over one file.
+pub struct Decoder {
+    format: Box<dyn FormatReader>,
+    decoder: Box<dyn AudioDecoder>,
+    track_id: u32,
+    /// Source sample rate (Hz).
+    pub sample_rate: u32,
+    /// Source channel count.
+    pub channels: usize,
+    /// Total duration in seconds (0.0 if unknown).
+    pub total_secs: f64,
+    /// Reused interleaved decode scratch buffer.
+    buf: Vec<f32>,
+}
+
+impl Decoder {
+    /// Open and prepare a decoder for `path`.
+    pub fn open(path: &Path) -> Result<Self, DecodeError> {
+        let file = File::open(path)?;
+        let mss = MediaSourceStream::new(Box::new(file), Default::default());
+
+        let mut hint = Hint::new();
+        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+            hint.with_extension(ext);
+        }
+
+        let format = symphonia::default::get_probe().probe(
+            &hint,
+            mss,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )?;
+
+        let track = format
+            .default_track(TrackType::Audio)
+            .or_else(|| {
+                format
+                    .tracks()
+                    .iter()
+                    .find(|t| matches!(t.codec_params, Some(CodecParameters::Audio(_))))
+            })
+            .ok_or(DecodeError::NoAudioTrack)?;
+        let track_id = track.id;
+
+        let Some(CodecParameters::Audio(params)) = &track.codec_params else {
+            return Err(DecodeError::NoAudioTrack);
+        };
+        let sample_rate = params.sample_rate.unwrap_or(44_100);
+        let channels = params
+            .channels
+            .as_ref()
+            .map(|c| c.count())
+            .unwrap_or(2)
+            .max(1);
+        let total_secs = track
+            .num_frames
+            .map(|n| n as f64 / sample_rate as f64)
+            .unwrap_or(0.0);
+
+        let decoder = symphonia::default::get_codecs()
+            .make_audio_decoder(params, &AudioDecoderOptions::default())?;
+
+        Ok(Self {
+            format,
+            decoder,
+            track_id,
+            sample_rate,
+            channels,
+            total_secs,
+            buf: Vec::new(),
+        })
+    }
+
+    /// Decode the next non-empty chunk of interleaved `f32` samples, or `None` at
+    /// end of stream. Bad packets are skipped.
+    pub fn next_chunk(&mut self) -> Option<&[f32]> {
+        loop {
+            let packet = match self.format.next_packet() {
+                Ok(Some(p)) => p,
+                Ok(None) => return None,
+                Err(Sym::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                    return None;
+                }
+                Err(_) => return None,
+            };
+            if packet.track_id != self.track_id {
+                continue;
+            }
+            match self.decoder.decode(&packet) {
+                Ok(decoded) => {
+                    self.buf.clear();
+                    decoded.copy_to_vec_interleaved::<f32>(&mut self.buf);
+                    if self.buf.is_empty() {
+                        continue;
+                    }
+                    return Some(&self.buf);
+                }
+                // A decode error on one packet is recoverable; skip it.
+                Err(Sym::DecodeError(_)) => continue,
+                Err(_) => return None,
+            }
+        }
+    }
+
+    /// Seek to `secs` from the start (best-effort).
+    pub fn seek(&mut self, secs: f64) {
+        let secs = secs.max(0.0);
+        if let Some(time) = Time::try_new(secs.trunc() as i64, (secs.fract() * 1e9) as u32) {
+            let _ = self.format.seek(
+                SeekMode::Accurate,
+                SeekTo::Time {
+                    time,
+                    track_id: Some(self.track_id),
+                },
+            );
+            self.decoder.reset();
+        }
+    }
+}
+
+/// Summary of a fully-decoded file, for testing/verification.
+#[derive(Debug, Clone, Copy)]
+pub struct DecodeStats {
+    pub sample_rate: u32,
+    pub channels: usize,
+    /// Total decoded frames (samples per channel).
+    pub frames: u64,
+    /// Decoded duration in seconds (from frame count).
+    pub decoded_secs: f64,
+    /// Peak absolute sample amplitude seen.
+    pub peak: f32,
+}
+
+/// Fully decode `path` and report statistics (no playback).
+pub fn probe(path: &Path) -> Result<DecodeStats, DecodeError> {
+    let mut dec = Decoder::open(path)?;
+    let (sample_rate, channels) = (dec.sample_rate, dec.channels);
+    let mut frames: u64 = 0;
+    let mut peak = 0.0f32;
+    while let Some(chunk) = dec.next_chunk() {
+        frames += (chunk.len() / channels) as u64;
+        for &s in chunk {
+            peak = peak.max(s.abs());
+        }
+    }
+    Ok(DecodeStats {
+        sample_rate,
+        channels,
+        frames,
+        decoded_secs: frames as f64 / sample_rate as f64,
+        peak,
+    })
+}

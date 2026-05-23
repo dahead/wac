@@ -4,8 +4,6 @@
 //! Sprite *source* rects come from the skin's tables (`skin::find_sprite`); the
 //! *destination* positions here are the fixed main-window layout.
 
-use skin::Skin;
-
 /// Logical skin-space canvas dimensions of the main window.
 pub const CANVAS_W: f32 = 275.0;
 pub const CANVAS_H: f32 = 116.0;
@@ -112,38 +110,126 @@ const BUTTONS: &[ButtonDef] = &[
     },
 ];
 
-/// Static background layers, drawn bottom-up before the buttons.
-const BACKGROUND: &[(&str, f32, f32)] = &[
-    ("MAIN_WINDOW_BACKGROUND", 0.0, 0.0),
-    ("MAIN_TITLE_BAR_SELECTED", 0.0, 0.0),
-];
+// --- Sliders (volume + position), in classic Winamp main-window coordinates ---
 
-/// Width/height of a sprite from its source rect, or `None` if unknown.
-fn sprite_size(name: &str) -> Option<(f32, f32)> {
-    skin::find_sprite(name).map(|(_, s)| (s.width as f32, s.height as f32))
+/// Volume slider track (the colored level background is 28 stacked 15px frames).
+pub const VOLUME_X: f32 = 107.0;
+pub const VOLUME_Y: f32 = 57.0;
+pub const VOLUME_W: f32 = 68.0;
+const VOLUME_FRAME_H: f32 = 15.0;
+const VOLUME_FRAMES: f32 = 28.0;
+const VOLUME_THUMB_W: f32 = 14.0;
+
+/// Position bar track.
+pub const POSBAR_X: f32 = 16.0;
+pub const POSBAR_Y: f32 = 72.0;
+pub const POSBAR_W: f32 = 248.0;
+const POSBAR_H: f32 = 10.0;
+const POSBAR_THUMB_W: f32 = 29.0;
+
+/// What's under the cursor: a button or a slider track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hit {
+    Button(Action),
+    Volume,
+    Position,
 }
 
-/// Which button (if any) is under the given canvas-space point.
-pub fn hit_test(x: f32, y: f32) -> Option<Action> {
-    BUTTONS
-        .iter()
-        .find(|b| {
-            sprite_size(b.normal)
-                .map(|(w, h)| x >= b.x && x < b.x + w && y >= b.y && y < b.y + h)
-                .unwrap_or(false)
-        })
-        .map(|b| b.action)
+/// Per-frame UI state used to compose the window.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Ui {
+    /// Button currently held down (drawn depressed).
+    pub pressed: Option<Action>,
+    /// Output volume in `[0, 1]`.
+    pub volume: f32,
+    /// Play position fraction in `[0, 1]`.
+    pub position: f32,
+    /// Whether a track is loaded (gates the position thumb).
+    pub has_track: bool,
+    pub dragging_volume: bool,
+    pub dragging_position: bool,
 }
 
-/// The sprites composing the current frame, given which button is held down.
-pub fn frame_sprites(skin: &Skin, pressed: Option<Action>) -> Vec<render::Sprite<'static>> {
-    let _ = skin; // sprite presence is validated by the renderer's texture map
-    let mut out = Vec::with_capacity(BACKGROUND.len() + BUTTONS.len());
-    for (name, x, y) in BACKGROUND {
-        push_sprite(&mut out, name, *x, *y);
+fn in_rect(x: f32, y: f32, rx: f32, ry: f32, rw: f32, rh: f32) -> bool {
+    x >= rx && x < rx + rw && y >= ry && y < ry + rh
+}
+
+/// What (if anything) is under the given canvas-space point.
+pub fn hit_test(x: f32, y: f32) -> Option<Hit> {
+    if let Some(b) = BUTTONS.iter().find(|b| {
+        skin::find_sprite(b.normal)
+            .map(|(_, s)| in_rect(x, y, b.x, b.y, s.width as f32, s.height as f32))
+            .unwrap_or(false)
+    }) {
+        return Some(Hit::Button(b.action));
     }
+    if in_rect(x, y, VOLUME_X, VOLUME_Y, VOLUME_W, VOLUME_FRAME_H) {
+        return Some(Hit::Volume);
+    }
+    if in_rect(x, y, POSBAR_X, POSBAR_Y, POSBAR_W, POSBAR_H) {
+        return Some(Hit::Position);
+    }
+    None
+}
+
+/// Map a cursor x to a volume value in `[0, 1]`.
+pub fn volume_from_x(x: f32) -> f32 {
+    ((x - VOLUME_X) / VOLUME_W).clamp(0.0, 1.0)
+}
+
+/// Map a cursor x to a position fraction in `[0, 1]`.
+pub fn position_from_x(x: f32) -> f32 {
+    ((x - POSBAR_X) / POSBAR_W).clamp(0.0, 1.0)
+}
+
+/// The sprites composing the current frame.
+pub fn frame_sprites(ui: &Ui) -> Vec<render::Sprite<'static>> {
+    let mut out = Vec::with_capacity(BUTTONS.len() + 6);
+
+    push_sprite(&mut out, "MAIN_WINDOW_BACKGROUND", 0.0, 0.0);
+    push_sprite(&mut out, "MAIN_TITLE_BAR_SELECTED", 0.0, 0.0);
+
+    // Volume: pick the level frame from the stacked background, then the thumb.
+    let frame = (ui.volume.clamp(0.0, 1.0) * (VOLUME_FRAMES - 1.0)).round();
+    if let Some((file, base)) = skin::find_sprite("MAIN_VOLUME_BACKGROUND") {
+        out.push(render::Sprite {
+            sheet: file,
+            src: [
+                base.x as f32,
+                base.y as f32 + frame * VOLUME_FRAME_H,
+                VOLUME_W,
+                VOLUME_FRAME_H,
+            ],
+            dst: [VOLUME_X, VOLUME_Y, VOLUME_W, VOLUME_FRAME_H],
+        });
+    }
+    let vthumb = if ui.dragging_volume {
+        "MAIN_VOLUME_THUMB_SELECTED"
+    } else {
+        "MAIN_VOLUME_THUMB"
+    };
+    let vx = VOLUME_X + ui.volume.clamp(0.0, 1.0) * (VOLUME_W - VOLUME_THUMB_W);
+    push_sprite(&mut out, vthumb, vx, VOLUME_Y + 1.0);
+
+    // Position bar background + thumb.
+    push_sprite(
+        &mut out,
+        "MAIN_POSITION_SLIDER_BACKGROUND",
+        POSBAR_X,
+        POSBAR_Y,
+    );
+    if ui.has_track {
+        let pthumb = if ui.dragging_position {
+            "MAIN_POSITION_SLIDER_THUMB_SELECTED"
+        } else {
+            "MAIN_POSITION_SLIDER_THUMB"
+        };
+        let px = POSBAR_X + ui.position.clamp(0.0, 1.0) * (POSBAR_W - POSBAR_THUMB_W);
+        push_sprite(&mut out, pthumb, px, POSBAR_Y);
+    }
+
     for b in BUTTONS {
-        let name = if pressed == Some(b.action) {
+        let name = if ui.pressed == Some(b.action) {
             b.active
         } else {
             b.normal

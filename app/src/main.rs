@@ -9,16 +9,21 @@
 
 mod main_window;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use main_window::{Action, CANVAS_H, CANVAS_W, TITLEBAR_H};
+use audio::AudioEngine;
+use main_window::{Action, CANVAS_H, CANVAS_W, Hit, TITLEBAR_H, Ui};
 use skin::Skin;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowId};
+
+/// Position-bar/visualizer refresh interval while playing (~20 fps).
+const TICK: Duration = Duration::from_millis(50);
 
 const DEFAULT_SKIN: &str = "skins/base-2.91.wsz";
 
@@ -27,6 +32,18 @@ fn main() {
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "wac starting");
 
     let args = Args::parse();
+
+    // Debug: decode a file and print stats (no audio device, no window).
+    if let Some(path) = &args.probe {
+        do_probe(path);
+        return;
+    }
+    // Debug: run the full audio engine for ~1.5s and report the play position.
+    if let Some(path) = &args.selftest {
+        do_selftest(path);
+        return;
+    }
+
     let skin = match Skin::load(&args.skin) {
         Ok(s) => {
             tracing::info!(path = %args.skin.display(), sheets = s.bitmaps.len(), "skin loaded");
@@ -46,37 +63,117 @@ fn main() {
         return;
     }
 
+    // Open the audio output; continue without sound if it fails.
+    let engine = match AudioEngine::new() {
+        Ok(e) => Some(e),
+        Err(e) => {
+            tracing::error!(error = %e, "audio init failed; continuing without sound");
+            None
+        }
+    };
+    // Auto-load and play a track passed with `--play`.
+    if let (Some(eng), Some(track)) = (&engine, &args.play) {
+        eng.load(track);
+        eng.play();
+    }
+
     let event_loop = EventLoop::new().expect("create event loop");
     event_loop.set_control_flow(ControlFlow::Wait);
 
-    let mut app = App::new(skin);
+    let mut app = App::new(skin, engine, args.play);
     event_loop.run_app(&mut app).expect("run event loop");
 
     tracing::info!("wac exiting");
 }
 
+/// `--probe`: decode a file fully and report stats.
+fn do_probe(path: &Path) {
+    match audio::probe(path) {
+        Ok(s) => tracing::info!(
+            rate = s.sample_rate,
+            channels = s.channels,
+            frames = s.frames,
+            secs = s.decoded_secs,
+            peak = s.peak,
+            "probe ok"
+        ),
+        Err(e) => tracing::error!(error = %e, "probe failed"),
+    }
+}
+
+/// `--selftest`: exercise play/pause/seek/volume on the full engine and report
+/// the play position at each step (so audio flow can be verified without ears).
+fn do_selftest(path: &Path) {
+    let engine = match AudioEngine::new() {
+        Ok(e) => e,
+        Err(e) => {
+            tracing::error!(error = %e, "selftest: audio init failed");
+            return;
+        }
+    };
+    let nap = |ms| std::thread::sleep(Duration::from_millis(ms));
+
+    engine.set_volume(0.3);
+    engine.load(path);
+    engine.play();
+    nap(500);
+    let after_play = engine.position_secs(); // ~0.5
+
+    engine.pause();
+    nap(300);
+    let after_pause = engine.position_secs(); // ~unchanged from after_play
+
+    engine.seek(2.0);
+    engine.play();
+    nap(500);
+    let after_seek = engine.position_secs(); // ~2.5
+
+    tracing::info!(
+        after_play,
+        after_pause,
+        after_seek,
+        volume = engine.volume(),
+        duration = engine.duration_secs(),
+        "selftest"
+    );
+}
+
 /// Command-line arguments.
 struct Args {
     skin: PathBuf,
+    /// `--play <mp3>`: load and start this track on launch (also used by Eject).
+    play: Option<PathBuf>,
     /// `--shot <png>`: render one frame to a PNG and exit.
     shot: Option<PathBuf>,
     /// `--press <button>`: which button to draw depressed in the shot.
     press: Option<Action>,
+    /// `--probe <mp3>`: decode-only stats, then exit.
+    probe: Option<PathBuf>,
+    /// `--selftest <mp3>`: run the engine briefly, then exit.
+    selftest: Option<PathBuf>,
 }
 
 impl Args {
     fn parse() -> Self {
         let raw: Vec<String> = std::env::args().skip(1).collect();
         let mut skin = None;
+        let mut play = None;
         let mut shot = None;
         let mut press = None;
+        let mut probe = None;
+        let mut selftest = None;
         let mut i = 0;
+        let take = |i: &mut usize| {
+            let v = raw.get(*i + 1).map(PathBuf::from);
+            *i += 2;
+            v
+        };
         while i < raw.len() {
             match raw[i].as_str() {
-                "--shot" => {
-                    shot = raw.get(i + 1).map(PathBuf::from);
-                    i += 2;
-                }
+                "--play" => play = take(&mut i),
+                "--shot" => shot = take(&mut i),
+                "--probe" => probe = take(&mut i),
+                "--selftest" => selftest = take(&mut i),
                 "--press" => {
                     press = raw.get(i + 1).and_then(|s| parse_action(s));
                     i += 2;
@@ -89,8 +186,11 @@ impl Args {
         }
         Self {
             skin: skin.unwrap_or_else(|| PathBuf::from(DEFAULT_SKIN)),
+            play,
             shot,
             press,
+            probe,
+            selftest,
         }
     }
 }
@@ -116,7 +216,14 @@ fn save_screenshot(skin: &Skin, path: &std::path::Path, pressed: Option<Action>)
         .iter()
         .map(|(k, b)| (*k, b.rgba.as_slice(), b.width, b.height))
         .collect();
-    let sprites = main_window::frame_sprites(skin, pressed);
+    let ui = Ui {
+        pressed,
+        volume: 0.78,
+        position: 0.33,
+        has_track: true,
+        ..Ui::default()
+    };
+    let sprites = main_window::frame_sprites(&ui);
     let w = CANVAS_W as u32;
     let h = CANVAS_H as u32;
     let rgba = render::capture_offscreen(w, h, &textures, &sprites);
@@ -126,48 +233,116 @@ fn save_screenshot(skin: &Skin, path: &std::path::Path, pressed: Option<Action>)
 
 struct App {
     skin: Skin,
+    /// Audio output (None if the device couldn't be opened).
+    engine: Option<AudioEngine>,
+    /// Track to (re)load on Eject, if any (from `--play`).
+    track: Option<PathBuf>,
     window: Option<Arc<Window>>,
     renderer: Option<render::Renderer>,
     /// Window scale factor, to map physical cursor coords to canvas space.
     scale: f64,
     /// Last cursor position in canvas (skin) coordinates.
     cursor: (f32, f32),
-    /// Button currently held down, if any.
-    pressed: Option<Action>,
+    /// What the mouse is currently grabbing (button press or slider drag).
+    grab: Option<Hit>,
+    /// Position fraction while dragging the position bar.
+    scrub: f32,
 }
 
 impl App {
-    fn new(skin: Skin) -> Self {
+    fn new(skin: Skin, engine: Option<AudioEngine>, track: Option<PathBuf>) -> Self {
         Self {
             skin,
+            engine,
+            track,
             window: None,
             renderer: None,
             scale: 1.0,
             cursor: (0.0, 0.0),
-            pressed: None,
+            grab: None,
+            scrub: 0.0,
+        }
+    }
+
+    fn request_redraw(&self) {
+        if let Some(w) = &self.window {
+            w.request_redraw();
+        }
+    }
+
+    /// Build the current UI render-state from engine + grab state.
+    fn ui(&self) -> Ui {
+        let (volume, mut position, has_track) = match &self.engine {
+            Some(e) => {
+                let dur = e.duration_secs();
+                let pos = if dur > 0.0 {
+                    (e.position_secs() / dur) as f32
+                } else {
+                    0.0
+                };
+                (e.volume(), pos, dur > 0.0)
+            }
+            None => (1.0, 0.0, false),
+        };
+        let dragging_position = matches!(self.grab, Some(Hit::Position));
+        if dragging_position {
+            position = self.scrub;
+        }
+        Ui {
+            pressed: match self.grab {
+                Some(Hit::Button(a)) => Some(a),
+                _ => None,
+            },
+            volume,
+            position,
+            has_track,
+            dragging_volume: matches!(self.grab, Some(Hit::Volume)),
+            dragging_position,
         }
     }
 
     /// Recompute the frame and submit it.
     fn redraw(&mut self) {
+        let ui = self.ui();
         if let Some(r) = self.renderer.as_mut() {
-            let sprites = main_window::frame_sprites(&self.skin, self.pressed);
-            r.render(&sprites);
+            r.render(&main_window::frame_sprites(&ui));
         }
     }
 
     /// Handle a completed click (press + release on the same button).
     fn activate(&mut self, action: Action, event_loop: &ActiveEventLoop) {
         match action {
-            Action::Close => {
-                tracing::info!("close clicked");
-                event_loop.exit();
+            Action::Play => {
+                if let Some(e) = &self.engine {
+                    e.play();
+                }
+            }
+            Action::Pause => {
+                if let Some(e) = &self.engine {
+                    e.pause();
+                }
+            }
+            Action::Stop => {
+                if let Some(e) = &self.engine {
+                    e.stop();
+                }
+            }
+            Action::Eject => {
+                // No file dialog yet (Burnish); reload the `--play` track if known.
+                match (&self.engine, &self.track) {
+                    (Some(e), Some(track)) => {
+                        e.load(track);
+                        e.play();
+                    }
+                    _ => tracing::info!("eject: no file picker yet (pass --play <mp3>)"),
+                }
             }
             Action::Minimize => {
                 if let Some(w) = &self.window {
                     w.set_minimized(true);
                 }
             }
+            Action::Close => event_loop.exit(),
             other => tracing::info!(?other, "button activated"),
         }
     }
@@ -219,6 +394,19 @@ impl ApplicationHandler for App {
             WindowEvent::CursorMoved { position, .. } => {
                 let lp: PhysicalPosition<f64> = position;
                 self.cursor = ((lp.x / self.scale) as f32, (lp.y / self.scale) as f32);
+                match self.grab {
+                    Some(Hit::Volume) => {
+                        if let Some(e) = &self.engine {
+                            e.set_volume(main_window::volume_from_x(self.cursor.0));
+                        }
+                        self.request_redraw();
+                    }
+                    Some(Hit::Position) => {
+                        self.scrub = main_window::position_from_x(self.cursor.0);
+                        self.request_redraw();
+                    }
+                    _ => {}
+                }
             }
 
             WindowEvent::MouseInput {
@@ -227,15 +415,37 @@ impl ApplicationHandler for App {
                 ..
             } => {
                 let (x, y) = self.cursor;
-                if let Some(action) = main_window::hit_test(x, y) {
-                    self.pressed = Some(action);
-                    if let Some(w) = &self.window {
-                        w.request_redraw();
+                match main_window::hit_test(x, y) {
+                    Some(hit @ Hit::Button(_)) => {
+                        self.grab = Some(hit);
+                        self.request_redraw();
                     }
-                } else if y < TITLEBAR_H {
-                    // Drag the window from the title bar (Wayland-friendly).
-                    if let Some(w) = &self.window {
-                        let _ = w.drag_window();
+                    Some(Hit::Volume) => {
+                        self.grab = Some(Hit::Volume);
+                        if let Some(e) = &self.engine {
+                            e.set_volume(main_window::volume_from_x(x));
+                        }
+                        self.request_redraw();
+                    }
+                    Some(Hit::Position) => {
+                        // Only scrub if a track with a known duration is loaded.
+                        if self
+                            .engine
+                            .as_ref()
+                            .is_some_and(|e| e.duration_secs() > 0.0)
+                        {
+                            self.grab = Some(Hit::Position);
+                            self.scrub = main_window::position_from_x(x);
+                            self.request_redraw();
+                        }
+                    }
+                    None => {
+                        if y < TITLEBAR_H {
+                            // Drag the window from the title bar (Wayland-friendly).
+                            if let Some(w) = &self.window {
+                                let _ = w.drag_window();
+                            }
+                        }
                     }
                 }
             }
@@ -245,21 +455,42 @@ impl ApplicationHandler for App {
                 button: MouseButton::Left,
                 ..
             } => {
-                if let Some(action) = self.pressed.take() {
-                    let (x, y) = self.cursor;
-                    // Only fire if the release lands on the same button.
-                    if main_window::hit_test(x, y) == Some(action) {
-                        self.activate(action, event_loop);
+                match self.grab.take() {
+                    Some(Hit::Button(action)) => {
+                        // Only fire if the release lands on the same button.
+                        if main_window::hit_test(self.cursor.0, self.cursor.1)
+                            == Some(Hit::Button(action))
+                        {
+                            self.activate(action, event_loop);
+                        }
                     }
-                    if let Some(w) = &self.window {
-                        w.request_redraw();
+                    Some(Hit::Position) => {
+                        if let Some(e) = &self.engine {
+                            let dur = e.duration_secs();
+                            if dur > 0.0 {
+                                e.seek(self.scrub as f64 * dur);
+                            }
+                        }
                     }
+                    Some(Hit::Volume) | None => {}
                 }
+                self.request_redraw();
             }
 
             WindowEvent::RedrawRequested => self.redraw(),
 
             _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // While playing, repaint periodically so the position bar advances.
+        let playing = self.engine.as_ref().is_some_and(AudioEngine::is_playing);
+        if playing {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + TICK));
+            self.request_redraw();
+        } else {
+            event_loop.set_control_flow(ControlFlow::Wait);
         }
     }
 }
