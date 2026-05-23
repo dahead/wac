@@ -1,0 +1,108 @@
+//! Integration tests over the real `.wsz` corpus in `skins/`.
+//!
+//! These lock in the three loader quirks the corpus exercises: case-insensitive
+//! filename lookup, basename resolution through subfolders, and graceful
+//! fallback when optional files are missing.
+
+use std::path::{Path, PathBuf};
+
+use skin::Skin;
+
+const CORPUS: &[&str] = &[
+    "base-2.91.wsz",
+    "3_Micron2winamp.wsz",
+    "hitachi_v11e.wsz",
+    "Sony_Esprit.wsz",
+    "Winamp3_Classified_v5.5.wsz",
+    "Winamp5_Classified_v5.5.wsz",
+];
+
+fn skins_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace root")
+        .join("skins")
+}
+
+#[test]
+fn every_corpus_skin_loads_with_a_populated_atlas() {
+    for name in CORPUS {
+        let skin = Skin::load(skins_dir().join(name))
+            .unwrap_or_else(|e| panic!("failed to load {name}: {e}"));
+        assert!(
+            !skin.bitmaps.is_empty(),
+            "{name} produced an empty sprite atlas"
+        );
+        assert_eq!(
+            skin.viscolor.len(),
+            24,
+            "{name} viscolor must be 24 entries"
+        );
+    }
+}
+
+#[test]
+fn quirk_case_insensitive_lookup() {
+    // base-2.91 stores `MAIN.BMP` (upper); 3_Micron2winamp stores `Main.bmp` (mixed).
+    // Both must resolve under the canonical `MAIN.BMP` key.
+    for name in ["base-2.91.wsz", "3_Micron2winamp.wsz"] {
+        let skin = Skin::load(skins_dir().join(name)).unwrap();
+        assert!(
+            skin.bitmap("MAIN.BMP").is_some(),
+            "{name}: MAIN.BMP not resolved case-insensitively"
+        );
+    }
+}
+
+#[test]
+fn quirk_subfolder_resolved_by_basename() {
+    // hitachi_v11e wraps every asset under `hitachi_v11e/`.
+    let skin = Skin::load(skins_dir().join("hitachi_v11e.wsz")).unwrap();
+    assert!(
+        skin.bitmap("MAIN.BMP").is_some(),
+        "nested MAIN.BMP not resolved by basename"
+    );
+    assert!(skin.archive.get("region.txt").is_some());
+}
+
+#[test]
+fn quirk_missing_files_fall_back() {
+    // 3_Micron2winamp ships no region.txt and no BALANCE.BMP.
+    let skin = Skin::load(skins_dir().join("3_Micron2winamp.wsz")).unwrap();
+    assert!(skin.region.is_empty(), "expected no region polygons");
+    assert!(
+        skin.bitmap("BALANCE.BMP").is_none(),
+        "BALANCE.BMP should be absent in this skin"
+    );
+    // But the skin still loaded usable sprites and a palette.
+    assert!(skin.bitmap("MAIN.BMP").is_some());
+}
+
+#[test]
+fn base_skin_region_txt_is_all_comments_so_falls_back() {
+    // base-2.91's region.txt is the documented template — every line is a `;`
+    // comment, so it defines no polygons and the window stays rectangular.
+    let skin = Skin::load(skins_dir().join("base-2.91.wsz")).unwrap();
+    assert!(
+        skin.region.is_empty(),
+        "base skin's commented-out region.txt should yield no polygons"
+    );
+    // Its viscolor index 0 is black (the canonical background entry).
+    assert_eq!(skin.viscolor[0], [0, 0, 0]);
+}
+
+#[test]
+fn real_region_parses_into_polygons() {
+    // Sony_Esprit defines [Normal] with NumPoints=4,4,4 → three 4-vertex polygons.
+    let skin = Skin::load(skins_dir().join("Sony_Esprit.wsz")).unwrap();
+    let normal = skin
+        .region
+        .section("normal")
+        .expect("Sony_Esprit defines a Normal region");
+    assert_eq!(normal.len(), 3, "expected three polygons");
+    assert!(
+        normal.iter().all(|p| p.len() == 4),
+        "each polygon has 4 vertices"
+    );
+    assert_eq!(normal[0][0], (0, 0));
+}

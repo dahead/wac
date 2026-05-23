@@ -25,13 +25,15 @@ Scaffold the cargo workspace: root `Cargo.toml` plus the five crates (`app`, `sk
 
 **Exit:** `cargo build` succeeds across the workspace; `cargo run -p app` launches an (empty) process that exits cleanly.
 
-## Phase 1 — Canvas
+## Phase 1 — Canvas ✅ done (verified on dev Wayland session; cross-compositor check still recommended)
 
 (`render` + `app`) winit event loop opening a frameless, transparent window; wgpu surface configured for Wayland; render a test quad. This is the riskiest platform work — prove the frameless + transparent + wgpu combination on Mutter/KWin/Sway before building on it.
 
 **Exit:** a 275×116 frameless transparent window shows a colored quad on all three compositors; clean resize/close.
 
-## Phase 2 — Unpack
+**Status:** `Renderer` (wgpu 29) + winit 0.30 `ApplicationHandler` implemented. Verified launching cleanly on the dev box (Vulkan, 275×116 window, no errors over an 8s run). Surface uses a transparency-capable composite mode and clears to alpha 0. Still TODO: confirm the visual (transparent surround + quad) on Mutter/KWin/Sway specifically.
+
+## Phase 2 — Unpack ✅ done
 
 (`skin`) Unzip `.wsz` (`zip`), decode BMPs (`image`), parse `region.txt`, `pledit.txt`, `viscolor.txt`. Build the sprite atlas and the coordinate tables (port `skinSprites.ts` from Webamp). Pure data work — no rendering dependency, can proceed in parallel with **Canvas**.
 
@@ -42,11 +44,17 @@ Test corpus lives in `skins/` (6 real `.wsz` files). They already expose the thr
 
 **Exit:** all six `skins/` files parse into a populated atlas + (region polygons or rectangular fallback) + viscolor palette, covered by unit tests that assert the three quirks above.
 
-## Phase 3 — Facade
+**Status:** `skin` crate implemented — `Skin::load` (archive + BMP atlas + region/viscolor/pledit), sprite tables generated from Webamp via `skin/tools/gen_sprites.py` (15 sheets, ~212 sprites). 17 tests green, including all 6 corpus skins and the 3 quirks. Note: `base-2.91`'s `region.txt` is entirely commented out, exercising the rectangular fallback. Not yet done: bitmap font (TEXT.BMP) sprites, sprite-pixel extraction helpers (deferred to Facade).
+
+## Phase 3 — Facade ✅ done (region-masking deferred)
 
 (`app` + `render` + `skin`) Blit the main-window sprites through the **Canvas** pipeline. Shape the window from the `region.txt` polygon (transparent pixels outside). Polygon hit-testing for buttons. Window drag via `Window::drag_window()`. Buttons fire UI events (not yet wired to audio).
 
 **Exit:** the main window is visually a Winamp skin, draggable, with buttons that visibly depress and emit events.
+
+**Status:** `render` is now a textured sprite blitter (`Sprite{sheet, src_px, dst_px}` → canvas-space → clip-space); `app/main_window.rs` holds the main-window layout (background + active titlebar + transport/title buttons at classic Winamp coords) and rectangular per-button hit-testing. Mouse press shows the `_ACTIVE` sprite + emits an `Action` (logged; Close exits, Minimize minimizes); title-bar click drags via `drag_window()`. Verified by rendering `base-2.91`, `hitachi`, and `Sony_Esprit` headlessly (`wac --shot <png> [--press <btn>]`, powered by `render::capture_offscreen`) — all show a correct, recognizable main window, and the pressed state visibly differs.
+
+**Deferred from this phase:** window *shape* masking from `region.txt` (irregular skins like `hitachi` show their would-be-transparent areas as opaque); bitmap-font song title / time digits / sliders (volume, balance, position) / mono-stereo / shuffle-repeat — these are display-only and slot in alongside Playback/Burnish.
 
 ## Phase 4 — Playback
 
