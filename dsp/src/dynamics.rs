@@ -3,7 +3,7 @@
 //! Each tracks a channel-linked gain envelope (one gain for the whole frame,
 //! driven by the loudest channel) and smooths it with attack/release coefficients.
 
-use crate::DspPlugin;
+use crate::{DspPlugin, Param};
 
 /// Smoothing coefficient for a one-pole follower with time constant `secs`.
 fn coeff(secs: f32, fs: f32) -> f32 {
@@ -68,6 +68,16 @@ impl DspPlugin for Limiter {
             }
         }
     }
+
+    fn params(&self) -> Vec<Param> {
+        vec![Param::new("Ceiling", self.ceiling, 0.1, 1.0, 0.05, "")]
+    }
+
+    fn set_param(&mut self, index: usize, value: f32) {
+        if index == 0 {
+            self.ceiling = value.clamp(0.1, 1.0);
+        }
+    }
 }
 
 /// A downward compressor (fixed threshold/ratio, no makeup gain).
@@ -124,6 +134,21 @@ impl DspPlugin for Compressor {
             }
         }
     }
+
+    fn params(&self) -> Vec<Param> {
+        vec![
+            Param::new("Threshold", self.threshold_db, -48.0, 0.0, 1.0, "dB"),
+            Param::new("Ratio", self.ratio, 1.0, 20.0, 0.5, ":1"),
+        ]
+    }
+
+    fn set_param(&mut self, index: usize, value: f32) {
+        match index {
+            0 => self.threshold_db = value.clamp(-48.0, 0.0),
+            1 => self.ratio = value.clamp(1.0, 20.0),
+            _ => {}
+        }
+    }
 }
 
 /// A noise gate: attenuates the signal while it sits below `threshold`.
@@ -170,6 +195,23 @@ impl DspPlugin for NoiseGate {
             for s in &mut samples[base..base + ch] {
                 *s *= self.gain;
             }
+        }
+    }
+
+    fn params(&self) -> Vec<Param> {
+        vec![Param::new(
+            "Threshold",
+            20.0 * self.threshold.max(1e-6).log10(),
+            -60.0,
+            -10.0,
+            1.0,
+            "dB",
+        )]
+    }
+
+    fn set_param(&mut self, index: usize, value: f32) {
+        if index == 0 {
+            self.threshold = 10f32.powf(value.clamp(-60.0, -10.0) / 20.0);
         }
     }
 }

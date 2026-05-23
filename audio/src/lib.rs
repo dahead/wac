@@ -27,6 +27,7 @@ use std::time::Duration;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 pub use decode::{DecodeError, DecodeStats, duration_secs, probe};
+pub use dsp::Param;
 
 const RELAXED: Ordering = Ordering::Relaxed;
 
@@ -54,6 +55,7 @@ enum Command {
     Seek(f64),
     DspEnable(usize, bool),
     DspSwap(usize, usize),
+    DspParam(usize, usize, f32),
 }
 
 /// State shared between the UI thread, decoder thread, and output callback.
@@ -85,6 +87,8 @@ struct Shared {
     /// Published plugin chain: `(name, enabled)` per plugin, in order. Written by
     /// the decoder thread, read by the UI.
     dsp_list: std::sync::Mutex<Vec<(String, bool)>>,
+    /// Published plugin parameters, per plugin (parallel to `dsp_list`).
+    dsp_params: std::sync::Mutex<Vec<Vec<dsp::Param>>>,
 
     /// Current track's source sample rate (Hz) and average bitrate (kbps), for
     /// the main-window readout. Set on load.
@@ -109,6 +113,7 @@ impl Shared {
             eq_gains: std::array::from_fn(|_| AtomicU32::new(0.0f32.to_bits())),
             eq_dirty: AtomicBool::new(true),
             dsp_list: std::sync::Mutex::new(Vec::new()),
+            dsp_params: std::sync::Mutex::new(Vec::new()),
             track_rate: AtomicU32::new(0),
             track_kbps: AtomicU32::new(0),
         }
@@ -314,7 +319,38 @@ impl AudioEngine {
                 list.swap(a, b);
             }
         }
+        {
+            let mut params = self.shared.dsp_params.lock().unwrap();
+            if a < params.len() && b < params.len() {
+                params.swap(a, b);
+            }
+        }
         let _ = self.tx.send(Command::DspSwap(a, b));
+    }
+    /// Parameters of plugin `i`.
+    pub fn dsp_params(&self, i: usize) -> Vec<dsp::Param> {
+        self.shared
+            .dsp_params
+            .lock()
+            .unwrap()
+            .get(i)
+            .cloned()
+            .unwrap_or_default()
+    }
+    /// Set parameter `param` of plugin `plugin` to `value`.
+    pub fn set_dsp_param(&self, plugin: usize, param: usize, value: f32) {
+        // Mirror into the shared snapshot synchronously (UI reads it immediately).
+        if let Some(p) = self
+            .shared
+            .dsp_params
+            .lock()
+            .unwrap()
+            .get_mut(plugin)
+            .and_then(|ps| ps.get_mut(param))
+        {
+            p.value = value.clamp(p.min, p.max);
+        }
+        let _ = self.tx.send(Command::DspParam(plugin, param, value));
     }
 }
 
@@ -422,6 +458,7 @@ fn decoder_thread(rx: mpsc::Receiver<Command>, shared: Arc<Shared>) {
     dsp.add(Box::new(dsp::Mono::new()));
     dsp.load_dir(&plugin_dir());
     *shared.dsp_list.lock().unwrap() = dsp.list();
+    *shared.dsp_params.lock().unwrap() = dsp.all_params();
 
     loop {
         // Drain pending commands.
@@ -536,6 +573,14 @@ fn handle_command(
         Command::DspSwap(a, b) => {
             dsp.swap(a, b);
             *shared.dsp_list.lock().unwrap() = dsp.list();
+            *shared.dsp_params.lock().unwrap() = dsp.all_params();
+        }
+        Command::DspParam(plugin, param, value) => {
+            dsp.set_param(plugin, param, value);
+            // Re-publish this plugin's params so the snapshot matches its clamping.
+            if let Some(slot) = shared.dsp_params.lock().unwrap().get_mut(plugin) {
+                *slot = dsp.params(plugin);
+            }
         }
     }
 }

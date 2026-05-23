@@ -590,14 +590,20 @@ fn save_prefs_screenshot(skin: &Skin, path: &std::path::Path) {
         .enumerate()
         .map(|(i, n)| (n.to_string(), i % 3 == 0))
         .collect();
+    // Sample params for the selected plugin (Overdrive), to exercise the panel.
+    let params = [
+        audio::Param::new("Drive", 3.0, 1.0, 20.0, 0.5, ""),
+        audio::Param::new("Mix", 0.5, 0.0, 1.0, 0.05, ""),
+    ];
     let ui = prefs_window::Ui {
         plugins: &plugins,
         selected: Some(3),
         scroll: 0,
+        params: &params,
     };
     let sprites = prefs_window::frame_sprites(&ui);
-    let w = CANVAS_W as u32;
-    let h = CANVAS_H as u32;
+    let w = prefs_window::W as u32;
+    let h = prefs_window::H as u32;
     let rgba = render::capture_offscreen(w, h, &textures, &sprites);
     image::save_buffer(path, &rgba, w, h, image::ColorType::Rgba8).expect("write png");
     tracing::info!(path = %path.display(), "wrote prefs screenshot");
@@ -1325,10 +1331,24 @@ impl App {
             };
             return;
         }
+        // The DSP prefs window is self-drawn and taller than the skin canvas.
+        if matches!(kind, WinKind::Prefs) {
+            self.prefs = match self.prefs {
+                Some(_) => None,
+                None => Some(View::sized(
+                    event_loop,
+                    &self.skin,
+                    "wac — dsp plugins",
+                    prefs_window::W,
+                    prefs_window::H,
+                    None,
+                )),
+            };
+            return;
+        }
         let (slot, title) = match kind {
             WinKind::Eq => (&mut self.eq, "wac — equalizer"),
-            WinKind::Prefs => (&mut self.prefs, "wac — dsp plugins"),
-            WinKind::Playlist | WinKind::Settings => unreachable!(),
+            WinKind::Playlist | WinKind::Settings | WinKind::Prefs => unreachable!(),
         };
         if slot.is_some() {
             *slot = None;
@@ -2263,14 +2283,31 @@ impl App {
             .as_ref()
             .map(AudioEngine::dsp_plugins)
             .unwrap_or_default();
+        // Parameters of the currently-selected plugin (for the lower panel).
+        let params = match (&self.engine, self.prefs_selected) {
+            (Some(e), Some(i)) if i < plugins.len() => e.dsp_params(i),
+            _ => Vec::new(),
+        };
         let ui = prefs_window::Ui {
             plugins: &plugins,
             selected: self.prefs_selected,
             scroll: self.prefs_scroll,
+            params: &params,
         };
         if let Some(v) = self.prefs.as_mut() {
             v.renderer.render(&prefs_window::frame_sprites(&ui));
         }
+    }
+
+    /// Step parameter `p` of the selected plugin by `dir` (±1) × its step size.
+    fn step_param(&mut self, p: usize, dir: f32) {
+        if let (Some(plugin), Some(e)) = (self.prefs_selected, &self.engine)
+            && let Some(param) = e.dsp_params(plugin).get(p)
+        {
+            let v = (param.value + dir * param.step).clamp(param.min, param.max);
+            e.set_dsp_param(plugin, p, v);
+        }
+        self.redraw_prefs();
     }
 
     fn prefs_event(&mut self, event: WindowEvent) {
@@ -2322,6 +2359,9 @@ impl App {
                         self.prefs_grab = Some(prefs_window::Hit::Row(abs(r)));
                         self.redraw_prefs();
                     }
+                    // Parameter steppers act on press (and repeat on re-click).
+                    Some(prefs_window::Hit::ParamDec(p)) => self.step_param(p, -1.0),
+                    Some(prefs_window::Hit::ParamInc(p)) => self.step_param(p, 1.0),
                     _ => {}
                 }
             }
@@ -2499,7 +2539,14 @@ impl ApplicationHandler for App {
         self.main = Some(View::new(event_loop, &self.skin, "wac"));
         self.eq = Some(View::new(event_loop, &self.skin, "wac — equalizer"));
         self.pl = Some(self.new_pl_view(event_loop));
-        self.prefs = Some(View::new(event_loop, &self.skin, "wac — dsp plugins"));
+        self.prefs = Some(View::sized(
+            event_loop,
+            &self.skin,
+            "wac — dsp plugins",
+            prefs_window::W,
+            prefs_window::H,
+            None,
+        ));
         tracing::info!(textures = self.skin.bitmaps.len(), "windows ready");
     }
 

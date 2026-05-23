@@ -1,37 +1,58 @@
 //! Preferences window: the DSP plugin chain manager.
 //!
-//! A simple self-drawn panel (not the GEN/GENEX generic-window chrome yet —
-//! that's deferred). Lists each plugin with an enabled checkbox; clicking a row
-//! toggles it, dragging a row onto another reorders the chain. Text uses the
-//! bitmap font; the panel and highlights are solid tinted fills.
+//! A self-drawn (non-skinned) panel. The upper half lists each plugin with an
+//! enabled checkbox (click toggles, drag reorders, scroll wheel scrolls). The
+//! lower half shows the selected plugin's parameters, each with `−`/`+` steppers.
+//! Text uses the bitmap font; the panel and highlights are solid tinted fills.
 
+use audio::Param;
 use render::Sprite;
 
-const W: f32 = 275.0;
-const H: f32 = 116.0;
+pub const W: f32 = 275.0;
+pub const H: f32 = 238.0;
 pub const TITLEBAR_H: f32 = 14.0;
 const ROW_H: f32 = 9.0;
 const LIST_Y: f32 = 18.0;
 const PAD: f32 = 6.0;
-/// Rows visible at once (the list scrolls when there are more plugins).
-pub const VISIBLE_ROWS: usize = ((H - LIST_Y) / ROW_H) as usize;
+
+/// Plugin rows visible at once (the list scrolls when there are more plugins).
+pub const VISIBLE_ROWS: usize = 10;
+const LIST_BOTTOM: f32 = LIST_Y + VISIBLE_ROWS as f32 * ROW_H;
+
+// --- Parameter panel geometry ---
+const PARAM_HDR_Y: f32 = LIST_BOTTOM + 4.0;
+const PARAM_Y: f32 = PARAM_HDR_Y + 12.0;
+const PARAM_H: f32 = 15.0;
+const BTN_W: f32 = 13.0;
+const BTN_H: f32 = 11.0;
+const DEC_X: f32 = 150.0;
+const VAL_X: f32 = 170.0;
+const INC_X: f32 = 232.0;
 
 const CLOSE: (f32, f32, f32, f32) = (264.0, 3.0, 9.0, 9.0);
 
 // Panel palette (RGBA).
 const BG: [f32; 4] = [0.12, 0.13, 0.18, 1.0];
 const TITLE_BG: [f32; 4] = [0.20, 0.22, 0.32, 1.0];
+const PANEL_BG: [f32; 4] = [0.08, 0.09, 0.13, 1.0];
 const SEL_BG: [f32; 4] = [0.0, 0.0, 0.78, 1.0];
+const BTN_BG: [f32; 4] = [0.28, 0.30, 0.40, 1.0];
 const TEXT_ON: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
 const TEXT_OFF: [f32; 4] = [0.5, 0.5, 0.5, 1.0];
 const TEXT_TITLE: [f32; 4] = [0.85, 0.87, 1.0, 1.0];
+const TEXT_VALUE: [f32; 4] = [0.45, 0.85, 0.45, 1.0];
 
 /// What's under the cursor in the prefs window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hit {
     Close,
     TitleBar,
+    /// A visible plugin-list row offset (caller adds `scroll`).
     Row(usize),
+    /// The `−` stepper of parameter `i` of the selected plugin.
+    ParamDec(usize),
+    /// The `+` stepper of parameter `i` of the selected plugin.
+    ParamInc(usize),
 }
 
 /// Per-frame prefs render state.
@@ -42,26 +63,53 @@ pub struct Ui<'a> {
     pub selected: Option<usize>,
     /// Index of the first visible row.
     pub scroll: usize,
+    /// Parameters of the selected plugin (empty if none/no params).
+    pub params: &'a [Param],
 }
 
-/// Which row a y-coordinate maps to (regardless of plugin count).
-fn row_at_y(y: f32) -> Option<usize> {
-    if y < LIST_Y {
-        return None;
-    }
-    Some(((y - LIST_Y) / ROW_H) as usize)
+fn in_rect(x: f32, y: f32, r: (f32, f32, f32, f32)) -> bool {
+    x >= r.0 && x < r.0 + r.2 && y >= r.1 && y < r.1 + r.3
+}
+
+fn dec_rect(i: usize) -> (f32, f32, f32, f32) {
+    (DEC_X, PARAM_Y + i as f32 * PARAM_H - 1.0, BTN_W, BTN_H)
+}
+
+fn inc_rect(i: usize) -> (f32, f32, f32, f32) {
+    (INC_X, PARAM_Y + i as f32 * PARAM_H - 1.0, BTN_W, BTN_H)
 }
 
 /// What (if anything) is under the given canvas-space point.
 pub fn hit_test(x: f32, y: f32) -> Option<Hit> {
-    let in_rect = |r: (f32, f32, f32, f32)| x >= r.0 && x < r.0 + r.2 && y >= r.1 && y < r.1 + r.3;
-    if in_rect(CLOSE) {
+    if in_rect(x, y, CLOSE) {
         return Some(Hit::Close);
     }
     if y < TITLEBAR_H {
         return Some(Hit::TitleBar);
     }
-    row_at_y(y).map(Hit::Row)
+    if (LIST_Y..LIST_BOTTOM).contains(&y) {
+        return Some(Hit::Row(((y - LIST_Y) / ROW_H) as usize));
+    }
+    if y >= PARAM_Y {
+        let i = ((y - PARAM_Y) / PARAM_H) as usize;
+        if in_rect(x, y, dec_rect(i)) {
+            return Some(Hit::ParamDec(i));
+        }
+        if in_rect(x, y, inc_rect(i)) {
+            return Some(Hit::ParamInc(i));
+        }
+    }
+    None
+}
+
+/// Format a parameter value compactly (integers without decimals).
+fn fmt_value(p: &Param) -> String {
+    let v = p.value;
+    if (v.fract()).abs() < 0.05 {
+        format!("{:.0}{}", v, p.unit)
+    } else {
+        format!("{:.1}{}", v, p.unit)
+    }
 }
 
 /// The sprites composing the prefs window for the current state.
@@ -71,6 +119,7 @@ pub fn frame_sprites(ui: &Ui) -> Vec<Sprite<'static>> {
     out.push(Sprite::fill([0.0, 0.0, W, TITLEBAR_H], TITLE_BG));
     push_text(&mut out, "DSP PLUGINS", PAD, 4.0, TEXT_TITLE);
 
+    // Plugin list.
     for row in 0..VISIBLE_ROWS {
         let i = ui.scroll + row;
         let Some((name, enabled)) = ui.plugins.get(i) else {
@@ -86,6 +135,37 @@ pub fn frame_sprites(ui: &Ui) -> Vec<Sprite<'static>> {
         let tint = if *enabled { TEXT_ON } else { TEXT_OFF };
         let mark = if *enabled { "[x] " } else { "[ ] " };
         push_text(&mut out, &format!("{mark}{name}"), PAD, y, tint);
+    }
+
+    // Parameter panel for the selected plugin.
+    out.push(Sprite::fill(
+        [0.0, PARAM_HDR_Y - 2.0, W, H - PARAM_HDR_Y + 2.0],
+        PANEL_BG,
+    ));
+    let sel_name = ui
+        .selected
+        .and_then(|i| ui.plugins.get(i))
+        .map(|p| p.0.as_str());
+    let header = match sel_name {
+        Some(name) if !ui.params.is_empty() => format!("PARAMS: {name}"),
+        Some(name) => format!("{name} - NO PARAMETERS"),
+        None => "SELECT A PLUGIN".to_string(),
+    };
+    push_text(&mut out, &header, PAD, PARAM_HDR_Y, TEXT_TITLE);
+
+    for (i, p) in ui.params.iter().enumerate() {
+        let y = PARAM_Y + i as f32 * PARAM_H;
+        push_text(&mut out, p.name, PAD, y, TEXT_TITLE);
+        // − button
+        let d = dec_rect(i);
+        out.push(Sprite::fill([d.0, d.1, d.2, d.3], BTN_BG));
+        push_text(&mut out, "-", d.0 + 4.0, y, TEXT_TITLE);
+        // value
+        push_text(&mut out, &fmt_value(p), VAL_X, y, TEXT_VALUE);
+        // + button
+        let n = inc_rect(i);
+        out.push(Sprite::fill([n.0, n.1, n.2, n.3], BTN_BG));
+        push_text(&mut out, "+", n.0 + 4.0, y, TEXT_TITLE);
     }
     out
 }

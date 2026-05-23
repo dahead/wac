@@ -1,7 +1,7 @@
 //! Tone / character plugins: bit-crusher, overdrive, and bass/treble shelves.
 
-use crate::DspPlugin;
 use crate::biquad::Biquad;
+use crate::{DspPlugin, Param};
 
 const MAX_CH: usize = 8;
 
@@ -55,6 +55,21 @@ impl DspPlugin for Bitcrusher {
             *s = self.held[ch];
         }
     }
+
+    fn params(&self) -> Vec<Param> {
+        vec![
+            Param::new("Bits", self.levels.log2() + 1.0, 2.0, 16.0, 1.0, ""),
+            Param::new("Reduce", self.decim as f32, 1.0, 32.0, 1.0, "x"),
+        ]
+    }
+
+    fn set_param(&mut self, index: usize, value: f32) {
+        match index {
+            0 => self.levels = 2f32.powf(value.clamp(2.0, 16.0) - 1.0),
+            1 => self.decim = (value.round() as usize).clamp(1, 32),
+            _ => {}
+        }
+    }
 }
 
 /// Soft-clipping overdrive (a `tanh` waveshaper). Output stays within ±1.
@@ -83,6 +98,16 @@ impl DspPlugin for Overdrive {
     fn process(&mut self, samples: &mut [f32], _sample_rate: u32, _channels: usize) {
         for s in samples {
             *s = (*s * self.drive).tanh();
+        }
+    }
+
+    fn params(&self) -> Vec<Param> {
+        vec![Param::new("Drive", self.drive, 1.0, 20.0, 0.5, "")]
+    }
+
+    fn set_param(&mut self, index: usize, value: f32) {
+        if index == 0 {
+            self.drive = value.clamp(1.0, 20.0);
         }
     }
 }
@@ -122,6 +147,25 @@ impl DspPlugin for Shelf {
         if let Some(f) = self.filter.as_mut() {
             f.process(samples, channels);
         }
+    }
+
+    fn params(&self) -> Vec<Param> {
+        let fmax = if self.high { 12000.0 } else { 500.0 };
+        let fmin = if self.high { 1000.0 } else { 40.0 };
+        let fstep = if self.high { 250.0 } else { 10.0 };
+        vec![
+            Param::new("Gain", self.gain_db, -12.0, 12.0, 1.0, "dB"),
+            Param::new("Freq", self.freq, fmin, fmax, fstep, "Hz"),
+        ]
+    }
+
+    fn set_param(&mut self, index: usize, value: f32) {
+        match index {
+            0 => self.gain_db = value.clamp(-12.0, 12.0),
+            1 => self.freq = value.max(10.0),
+            _ => return,
+        }
+        self.filter = None; // force a rebuild with the new coefficients
     }
 }
 
