@@ -109,11 +109,15 @@ Test corpus lives in `skins/` (6 real `.wsz` files). They already expose the thr
 
 **Caveats/deferred:** the prefs window uses a simple self-drawn panel (not GEN/GENEX chrome); all four windows open at launch (on-demand open/close arrives with **Conjure**'s menus); plugin ABI requires the same toolchain as the host.
 
-## Phase 9 — Burnish
+## Phase 9 — Burnish ✅ done
 
 (all) Bitmap fonts (`numbers.bmp`, `text.bmp`), marquee title scroll, shade mode, skin hot-swap, config persistence. The catch-all for fit-and-finish.
 
 **Exit:** skin can be hot-swapped at runtime; window/EQ/volume/playlist state persists across restarts; title marquee and shade mode match Winamp behavior.
+
+**Status:** Main display now renders the **song title** (TEXT font, tinted to pledit color, **marquee**-scrolls at ~20 fps), **elapsed time** (NUMBERS digits), the play/pause/stop indicator, and mono/stereo. **Config persistence** (`app/config.rs`, serde+toml at `~/.config/wac/config.toml`): volume, EQ, viz mode, skin, and playlist save on graceful exit and restore on launch (CLI overrides). **Skin hot-swap**: pressing `s` cycles `.wsz` files in the skin's directory, re-uploading textures to all windows. **Shade mode**: the shade button collapses the main window to a 275×14 title bar (`render::set_canvas` + window resize). Verified: `--shot` (title/time/indicators), `--shot-shade`, config load proven end-to-end (config-selected skin loads) + a toml roundtrip test, hot-swap re-uses the verified upload path.
+
+**Deferred:** kbps/kHz numeric readouts; the full shade-mode mini time/title; shade for the EQ/playlist windows; double-click-titlebar to shade; bitmap-font lowercase (the font is uppercase-only by design).
 
 ## Phase 10 — Conjure
 

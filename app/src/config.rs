@@ -1,0 +1,105 @@
+//! Persisted player state: `~/.config/wac/config.toml`.
+//!
+//! Saved on exit and restored on launch (CLI arguments take precedence for the
+//! skin and playlist).
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+/// On-disk player configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub volume: f32,
+    pub eq_enabled: bool,
+    pub eq_preamp: f32,
+    pub eq_gains: Vec<f32>,
+    /// Visualizer mode: 0 = spectrum, 1 = scope, 2 = off.
+    pub viz_mode: u8,
+    pub skin: Option<String>,
+    /// Playlist track paths.
+    pub tracks: Vec<String>,
+    pub current: Option<usize>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            volume: 1.0,
+            eq_enabled: false,
+            eq_preamp: 0.0,
+            eq_gains: vec![0.0; 10],
+            viz_mode: 0,
+            skin: None,
+            tracks: Vec::new(),
+            current: None,
+        }
+    }
+}
+
+impl Config {
+    /// Path to the config file.
+    pub fn path() -> PathBuf {
+        config_dir().join("config.toml")
+    }
+
+    /// Load the config, or defaults if missing/unparseable.
+    pub fn load() -> Self {
+        std::fs::read_to_string(Self::path())
+            .ok()
+            .and_then(|s| toml::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    /// Write the config (best-effort; errors are logged).
+    pub fn save(&self) {
+        let path = Self::path();
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        match toml::to_string_pretty(self) {
+            Ok(s) => {
+                if let Err(e) = std::fs::write(&path, s) {
+                    tracing::warn!(path = %path.display(), error = %e, "failed to save config");
+                }
+            }
+            Err(e) => tracing::warn!(error = %e, "failed to serialize config"),
+        }
+    }
+}
+
+fn config_dir() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .unwrap_or_else(|| PathBuf::from(".config"))
+        .join("wac")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Config;
+
+    #[test]
+    fn toml_roundtrip_preserves_state() {
+        let cfg = Config {
+            volume: 0.42,
+            eq_enabled: true,
+            eq_preamp: -3.0,
+            eq_gains: vec![1.0, -2.0, 0.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            viz_mode: 1,
+            skin: Some("skins/base-2.91.wsz".into()),
+            tracks: vec!["a.mp3".into(), "b.mp3".into()],
+            current: Some(1),
+        };
+        let text = toml::to_string_pretty(&cfg).unwrap();
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.volume, 0.42);
+        assert!(back.eq_enabled);
+        assert_eq!(back.eq_gains.len(), 10);
+        assert_eq!(back.viz_mode, 1);
+        assert_eq!(back.tracks, vec!["a.mp3", "b.mp3"]);
+        assert_eq!(back.current, Some(1));
+    }
+}
