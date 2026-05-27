@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
-pub use decode::{DecodeError, DecodeStats, duration_secs, probe};
+pub use decode::{DecodeError, DecodeStats, TrackMeta, duration_secs, probe, read_meta};
 pub use dsp::Param;
 
 const RELAXED: Ordering = Ordering::Relaxed;
