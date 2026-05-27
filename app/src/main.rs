@@ -39,6 +39,11 @@ const REPEAT_INTERVAL: Duration = Duration::from_millis(90);
 
 const DEFAULT_SKIN: &str = "skins/base-2.91.wsz";
 
+/// True if the named environment variable is set (used for `WAC_*` debug flags).
+fn env_flag(key: &str) -> bool {
+    std::env::var_os(key).is_some()
+}
+
 fn main() {
     init_tracing();
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "wac starting");
@@ -451,7 +456,7 @@ fn save_screenshot(skin: &Skin, path: &std::path::Path, pressed: Option<Action>)
             ],
             marquee_px: 0.0,
             time_secs: 95, // 1:35
-            time_negative: std::env::var_os("WAC_TIME_NEG").is_some(),
+            time_negative: env_flag("WAC_TIME_NEG"),
             state: main_window::PlayState::Playing,
             stereo: true,
             bitrate_kbps: 128,
@@ -480,11 +485,11 @@ fn save_eq_screenshot(skin: &Skin, path: &std::path::Path) {
         presets_open: false,
     };
     let mut sprites = eq_window::frame_sprites(&eq_window::Ui {
-        presets_open: std::env::var_os("WAC_EQ_PRESETS").is_some(),
+        presets_open: env_flag("WAC_EQ_PRESETS"),
         ..ui
     });
     // Optionally render the presets dropdown open, to verify it fits the window.
-    if std::env::var_os("WAC_EQ_PRESETS").is_some() {
+    if env_flag("WAC_EQ_PRESETS") {
         let items = eq_window::PRESET_TABLE
             .iter()
             .enumerate()
@@ -601,7 +606,7 @@ fn save_prefs_screenshot(skin: &Skin, path: &std::path::Path) {
         audio::Param::new("Mix", 0.5, 0.0, 1.0, 0.05, ""),
     ];
     // WAC_PREFS_EMPTY renders the "no selection" state (cleared params panel).
-    let empty = std::env::var_os("WAC_PREFS_EMPTY").is_some();
+    let empty = env_flag("WAC_PREFS_EMPTY");
     let ui = prefs_window::Ui {
         plugins: &plugins,
         selected: if empty { None } else { Some(3) },
@@ -1000,10 +1005,9 @@ struct App {
     prefs_selected: Option<usize>,
     /// First visible row of the (scrollable) prefs plugin list.
     prefs_scroll: usize,
-    /// A held parameter stepper `(param index, direction)` for auto-repeat.
-    prefs_param_held: Option<(usize, f32)>,
-    /// When the next auto-repeat step is due.
-    prefs_repeat_at: Instant,
+    /// A held parameter stepper `(param index, direction, next-repeat time)`
+    /// for auto-repeat. `None` when no stepper is held.
+    prefs_param_held: Option<(usize, f32, Instant)>,
     /// Last row click (index, time) for double-click detection.
     last_click: Option<(usize, Instant)>,
     /// Latches `engine.is_finished()` so a track only auto-advances once.
@@ -1073,7 +1077,6 @@ impl App {
             prefs_selected: None,
             prefs_scroll: 0,
             prefs_param_held: None,
-            prefs_repeat_at: Instant::now(),
             last_click: None,
             was_finished: false,
             viz_mode: s.viz_mode,
@@ -1346,17 +1349,18 @@ impl App {
         }
         // The DSP prefs window is self-drawn and taller than the skin canvas.
         if matches!(kind, WinKind::Prefs) {
-            self.prefs = match self.prefs {
-                Some(_) => None,
-                None => Some(View::sized(
+            if self.prefs.is_some() {
+                self.close_prefs();
+            } else {
+                self.prefs = Some(View::sized(
                     event_loop,
                     &self.skin,
                     "wac — dsp plugins",
                     prefs_window::W,
                     prefs_window::H,
                     None,
-                )),
-            };
+                ));
+            }
             return;
         }
         let (slot, title) = match kind {
@@ -2313,11 +2317,19 @@ impl App {
         }
     }
 
+    /// Dismiss the prefs window. Also cancels any in-flight stepper auto-repeat:
+    /// the mouse-release that normally stops it never arrives once the window
+    /// is gone, which would otherwise leave the event loop spinning at the
+    /// repeat interval and ramping the parameter forever.
+    fn close_prefs(&mut self) {
+        self.prefs = None;
+        self.prefs_param_held = None;
+    }
+
     /// Begin a parameter step: apply it once and arm auto-repeat while held.
     fn begin_param_step(&mut self, p: usize, dir: f32) {
         self.step_param(p, dir);
-        self.prefs_param_held = Some((p, dir));
-        self.prefs_repeat_at = Instant::now() + REPEAT_DELAY;
+        self.prefs_param_held = Some((p, dir, Instant::now() + REPEAT_DELAY));
     }
 
     /// Step parameter `p` of the selected plugin by `dir` (±1) × its step size.
@@ -2336,7 +2348,7 @@ impl App {
         // Map a hit's visible row offset to an absolute plugin index.
         let abs = |r: usize| r + self.prefs_scroll;
         match event {
-            WindowEvent::CloseRequested => self.prefs = None,
+            WindowEvent::CloseRequested => self.close_prefs(),
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 if let Some(v) = self.prefs.as_mut() {
                     v.scale = scale_factor;
@@ -2369,7 +2381,7 @@ impl App {
             } => {
                 let (x, y) = self.prefs.as_ref().map_or((0.0, 0.0), |v| v.cursor);
                 match prefs_window::hit_test(x, y) {
-                    Some(prefs_window::Hit::Close) => self.prefs = None,
+                    Some(prefs_window::Hit::Close) => self.close_prefs(),
                     Some(prefs_window::Hit::TitleBar) => {
                         if let Some(v) = &self.prefs {
                             let _ = v.window.drag_window();
@@ -2401,12 +2413,11 @@ impl App {
                         prefs_window::Hit::Row(r) => prefs_window::Hit::Row(abs(r)),
                         other => other,
                     }) {
-                        // Released on the same row → toggle that plugin. Select it
-                        // while enabled; clear the selection (and panel) when off.
+                        // Released on the same row → toggle that plugin's enabled
+                        // state. The row stays selected (set on press); the params
+                        // panel reflects enabled-ness on its own via `redraw_prefs`.
                         Some(prefs_window::Hit::Row(to)) if to == from && from < plugins.len() => {
-                            let now_enabled = !plugins[from].1;
-                            e.set_dsp_enabled(from, now_enabled);
-                            self.prefs_selected = now_enabled.then_some(from);
+                            e.set_dsp_enabled(from, !plugins[from].1);
                         }
                         // Released on a different valid row → reorder the chain.
                         Some(prefs_window::Hit::Row(to)) if to < plugins.len() => {
@@ -2603,12 +2614,15 @@ impl ApplicationHandler for App {
         let mut wake: Option<Instant> = None;
 
         // Auto-repeat a held parameter stepper in the prefs window.
-        if let Some((p, dir)) = self.prefs_param_held {
-            if now >= self.prefs_repeat_at {
+        if let Some((p, dir, due)) = self.prefs_param_held {
+            if now >= due {
                 self.step_param(p, dir);
-                self.prefs_repeat_at = now + REPEAT_INTERVAL;
+                let due = now + REPEAT_INTERVAL;
+                self.prefs_param_held = Some((p, dir, due));
+                wake = Some(due);
+            } else {
+                wake = Some(due);
             }
-            wake = Some(self.prefs_repeat_at);
         }
 
         // While playing, repaint the main window periodically so the position
