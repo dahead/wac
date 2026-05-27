@@ -30,17 +30,19 @@ pub enum Setting {
     Repeat,
     Viz,
     TimeMode,
+    DoubleSize,
     Skin,
     Dsp,
 }
 
-const ROWS: [Setting; 8] = [
+const ROWS: [Setting; 9] = [
     Setting::Volume,
     Setting::Eq,
     Setting::Shuffle,
     Setting::Repeat,
     Setting::Viz,
     Setting::TimeMode,
+    Setting::DoubleSize,
     Setting::Skin,
     Setting::Dsp,
 ];
@@ -58,6 +60,7 @@ pub enum Action {
     ToggleRepeat,
     CycleViz,
     ToggleTime,
+    ToggleDoubleSize,
     CycleSkin,
     OpenDsp,
     Close,
@@ -74,6 +77,8 @@ pub struct Ui<'a> {
     pub viz: &'a str,
     /// Time display mode (remaining vs elapsed).
     pub remaining: bool,
+    /// Double-size (2×) window mode.
+    pub double_size: bool,
     /// Current skin name.
     pub skin: &'a str,
 }
@@ -119,6 +124,7 @@ pub fn hit_test(x: f32, y: f32) -> Option<Action> {
         Setting::Repeat => Action::ToggleRepeat,
         Setting::Viz => Action::CycleViz,
         Setting::TimeMode => Action::ToggleTime,
+        Setting::DoubleSize => Action::ToggleDoubleSize,
         Setting::Skin => Action::CycleSkin,
         Setting::Dsp => Action::OpenDsp,
     })
@@ -149,6 +155,7 @@ fn row_text(s: Setting, ui: &Ui) -> (&'static str, String) {
             "TIME DISPLAY",
             if ui.remaining { "REMAINING" } else { "ELAPSED" }.to_string(),
         ),
+        Setting::DoubleSize => ("DOUBLE SIZE", on(ui.double_size)),
         Setting::Skin => ("SKIN", ui.skin.to_string()),
         Setting::Dsp => ("DSP PLUGINS", "OPEN".to_string()),
     }
