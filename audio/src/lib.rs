@@ -286,7 +286,8 @@ impl AudioEngine {
     pub fn track_sample_rate(&self) -> u32 {
         self.shared.track_rate.load(RELAXED)
     }
-    /// Current track's average bitrate in kbps (0 if none).
+    /// Current bitrate in kbps (0 if none). Tracks the local rate while playing
+    /// a VBR file; equals the file average on CBR.
     pub fn track_bitrate(&self) -> u32 {
         self.shared.track_kbps.load(RELAXED)
     }
@@ -496,6 +497,10 @@ fn decoder_thread(rx: mpsc::Receiver<Command>, shared: Arc<Shared>) {
                 })
                 .is_some();
             if produced {
+                // Live bitrate readout (tracks VBR; equals the average on CBR).
+                shared
+                    .track_kbps
+                    .store(dec.as_ref().unwrap().live_kbps(), RELAXED);
                 // Chain: decode → resample → EQ → DSP → buffer.
                 eq.process(&mut scratch);
                 dsp.process(&mut scratch, out_rate, out_ch);

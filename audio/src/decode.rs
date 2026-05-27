@@ -36,6 +36,9 @@ pub struct Decoder {
     pub total_secs: f64,
     /// Average bitrate in kbps (from file size / duration; 0 if unknown).
     pub bitrate_kbps: u32,
+    /// Smoothed instantaneous bitrate (kbps), updated per decoded packet. On VBR
+    /// files this tracks the local rate instead of the constant file average.
+    live_kbps: f32,
     /// Reused interleaved decode scratch buffer.
     buf: Vec<f32>,
 }
@@ -102,8 +105,28 @@ impl Decoder {
             channels,
             total_secs,
             bitrate_kbps,
+            live_kbps: bitrate_kbps as f32,
             buf: Vec::new(),
         })
+    }
+
+    /// Current (smoothed) bitrate in kbps. Equals the average on CBR files and
+    /// tracks the local rate on VBR files.
+    pub fn live_kbps(&self) -> u32 {
+        self.live_kbps.round() as u32
+    }
+
+    /// Fold the just-decoded packet (`packet_bytes` of compressed data, now in
+    /// `self.buf`) into the smoothed live bitrate.
+    fn update_live_kbps(&mut self, packet_bytes: usize) {
+        let frames = self.buf.len() / self.channels.max(1);
+        if frames == 0 || self.sample_rate == 0 {
+            return;
+        }
+        let secs = frames as f64 / self.sample_rate as f64;
+        let inst = (packet_bytes as f64 * 8.0 / secs / 1000.0) as f32;
+        // Light EMA so the readout tracks VBR without flickering frame-to-frame.
+        self.live_kbps += 0.1 * (inst - self.live_kbps);
     }
 
     /// Decode the next non-empty chunk of interleaved `f32` samples, or `None` at
@@ -121,6 +144,7 @@ impl Decoder {
             if packet.track_id != self.track_id {
                 continue;
             }
+            let packet_bytes = packet.data.len();
             match self.decoder.decode(&packet) {
                 Ok(decoded) => {
                     self.buf.clear();
@@ -128,6 +152,7 @@ impl Decoder {
                     if self.buf.is_empty() {
                         continue;
                     }
+                    self.update_live_kbps(packet_bytes);
                     return Some(&self.buf);
                 }
                 // A decode error on one packet is recoverable; skip it.
