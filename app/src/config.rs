@@ -28,6 +28,8 @@ pub struct Config {
     /// Playlist track paths.
     pub tracks: Vec<String>,
     pub current: Option<usize>,
+    /// Playback position (seconds) within the current track, to resume on launch.
+    pub position_secs: f64,
 }
 
 impl Default for Config {
@@ -46,6 +48,7 @@ impl Default for Config {
             skin: None,
             tracks: Vec::new(),
             current: None,
+            position_secs: 0.0,
         }
     }
 }
@@ -109,6 +112,7 @@ mod tests {
             skin: Some("skins/base-2.91.wsz".into()),
             tracks: vec!["a.mp3".into(), "b.mp3".into()],
             current: Some(1),
+            position_secs: 42.5,
         };
         let text = toml::to_string_pretty(&cfg).unwrap();
         let back: Config = toml::from_str(&text).unwrap();
@@ -122,5 +126,6 @@ mod tests {
         assert!(back.double_size);
         assert_eq!(back.tracks, vec!["a.mp3", "b.mp3"]);
         assert_eq!(back.current, Some(1));
+        assert_eq!(back.position_secs, 42.5);
     }
 }

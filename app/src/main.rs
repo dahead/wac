@@ -147,14 +147,15 @@ fn main() {
     }
 
     // Playlist: CLI `--play` (auto-plays) takes precedence over the saved playlist.
-    let (tracks, current, auto_play) = if !args.play.is_empty() {
+    // Only the restored playlist resumes its last playback position.
+    let (tracks, current, auto_play, position_secs) = if !args.play.is_empty() {
         let t = collect_tracks(&args.play);
         let cur = (!t.is_empty()).then_some(0);
-        (t, cur, true)
+        (t, cur, true, 0.0)
     } else {
         let t = collect_tracks(&config.tracks.iter().map(PathBuf::from).collect::<Vec<_>>());
         let cur = config.current.filter(|&i| i < t.len());
-        (t, cur, false)
+        (t, cur, false, config.position_secs)
     };
 
     let event_loop = EventLoop::new().expect("create event loop");
@@ -172,6 +173,7 @@ fn main() {
         repeat: config.repeat,
         pl_size: (config.pl_width, config.pl_height),
         double_size: config.double_size,
+        position_secs,
     });
     event_loop.run_app(&mut app).expect("run event loop");
 
@@ -998,6 +1000,8 @@ struct Startup {
     repeat: bool,
     pl_size: (f32, f32),
     double_size: bool,
+    /// Position (seconds) to resume the restored track at.
+    position_secs: f64,
 }
 
 struct App {
@@ -1078,6 +1082,11 @@ impl App {
             playlist.ensure_visible(i, playlist_window::visible_rows(s.pl_size.1));
             if let Some(e) = &s.engine {
                 e.load(&playlist.tracks[i].path);
+                // Resume where we left off (the Seek lands after Load in the
+                // decode thread's queue, so it cues the position even paused).
+                if s.position_secs > 0.0 {
+                    e.seek(s.position_secs);
+                }
                 if s.auto_play {
                     e.play();
                 }
@@ -1202,6 +1211,8 @@ impl App {
                 .map(|t| t.path.display().to_string())
                 .collect(),
             current: self.playlist.current,
+            // Where playback stopped, so the next launch resumes the track.
+            position_secs: self.engine.as_ref().map_or(0.0, AudioEngine::position_secs),
         }
         .save();
     }
