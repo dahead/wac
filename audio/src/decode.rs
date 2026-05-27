@@ -1,4 +1,5 @@
-//! MP3 decoding via symphonia, yielding interleaved `f32` frames.
+//! Audio decoding via symphonia (mp3, flac, ogg/vorbis, mp4/aac/alac, wav,
+//! aiff, …), yielding interleaved `f32` frames.
 
 use std::fs::File;
 use std::path::Path;
@@ -9,7 +10,7 @@ use symphonia::core::errors::Error as Sym;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
 use symphonia::core::io::MediaSourceStream;
-use symphonia::core::meta::MetadataOptions;
+use symphonia::core::meta::{MetadataOptions, StandardTag};
 use symphonia::core::units::Time;
 
 /// Errors from opening/decoding a file.
@@ -46,21 +47,7 @@ pub struct Decoder {
 impl Decoder {
     /// Open and prepare a decoder for `path`.
     pub fn open(path: &Path) -> Result<Self, DecodeError> {
-        let file = File::open(path)?;
-        let file_bytes = file.metadata().map(|m| m.len()).unwrap_or(0);
-        let mss = MediaSourceStream::new(Box::new(file), Default::default());
-
-        let mut hint = Hint::new();
-        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-            hint.with_extension(ext);
-        }
-
-        let format = symphonia::default::get_probe().probe(
-            &hint,
-            mss,
-            FormatOptions::default(),
-            MetadataOptions::default(),
-        )?;
+        let (format, file_bytes) = open_format(path)?;
 
         let track = format
             .default_track(TrackType::Audio)
@@ -176,6 +163,84 @@ impl Decoder {
             self.decoder.reset();
         }
     }
+}
+
+/// Open and probe `path`, returning the format reader and the file size in bytes.
+fn open_format(path: &Path) -> Result<(Box<dyn FormatReader>, u64), DecodeError> {
+    let file = File::open(path)?;
+    let file_bytes = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ext);
+    }
+
+    let format = symphonia::default::get_probe().probe(
+        &hint,
+        mss,
+        FormatOptions::default(),
+        MetadataOptions::default(),
+    )?;
+    Ok((format, file_bytes))
+}
+
+/// Display metadata read from a file header (no decoding): duration plus the
+/// common tags shown in the UI.
+#[derive(Debug, Default, Clone)]
+pub struct TrackMeta {
+    /// Duration in seconds (from the header), if known.
+    pub duration: Option<f64>,
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+}
+
+/// Read `path`'s duration and display tags without decoding audio. Returns
+/// defaults if the file can't be opened or probed.
+pub fn read_meta(path: &Path) -> TrackMeta {
+    let Ok((mut format, _)) = open_format(path) else {
+        return TrackMeta::default();
+    };
+    let duration = format.default_track(TrackType::Audio).and_then(|t| {
+        let Some(CodecParameters::Audio(p)) = &t.codec_params else {
+            return None;
+        };
+        let rate = p.sample_rate?;
+        t.num_frames.map(|n| n as f64 / rate as f64)
+    });
+    let (title, artist, album) = read_display_tags(format.as_mut());
+    TrackMeta {
+        duration,
+        title,
+        artist,
+        album,
+    }
+}
+
+/// Pull title / artist / album from the latest metadata revision (id3v2/id3v1,
+/// Vorbis comments, MP4 atoms, …), if present.
+fn read_display_tags(
+    format: &mut dyn FormatReader,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let mut meta = format.metadata();
+    let Some(rev) = meta.skip_to_latest() else {
+        return (None, None, None);
+    };
+    let (mut title, mut artist, mut album_artist, mut album) = (None, None, None, None);
+    for tag in &rev.media.tags {
+        match &tag.std {
+            Some(StandardTag::TrackTitle(s)) if title.is_none() => title = Some(s.to_string()),
+            Some(StandardTag::Artist(s)) if artist.is_none() => artist = Some(s.to_string()),
+            Some(StandardTag::AlbumArtist(s)) if album_artist.is_none() => {
+                album_artist = Some(s.to_string());
+            }
+            Some(StandardTag::Album(s)) if album.is_none() => album = Some(s.to_string()),
+            _ => {}
+        }
+    }
+    // Fall back to the album artist when a track-level artist is absent.
+    (title, artist.or(album_artist), album)
 }
 
 /// Summary of a fully-decoded file, for testing/verification.

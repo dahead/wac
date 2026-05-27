@@ -238,8 +238,16 @@ fn viz_mode_from_u8(n: u8) -> main_window::VizMode {
     }
 }
 
-/// `--probe`: decode a file fully and report stats.
+/// `--probe`: decode a file fully and report stats + display tags.
 fn do_probe(path: &Path) {
+    let meta = audio::read_meta(path);
+    tracing::info!(
+        title = ?meta.title,
+        artist = ?meta.artist,
+        album = ?meta.album,
+        duration = ?meta.duration,
+        "tags"
+    );
     match audio::probe(path) {
         Ok(s) => tracing::info!(
             rate = s.sample_rate,
@@ -661,7 +669,8 @@ fn save_settings_screenshot(skin: &Skin, path: &std::path::Path) {
 /// One playlist entry.
 struct Track {
     path: PathBuf,
-    /// Display title (filename without extension; no tag parsing yet).
+    /// Display title: `"Artist - Title"` from the file's tags, falling back to
+    /// the title tag alone, then the file name.
     title: String,
     /// Track length in seconds (from the file header), if known.
     duration: Option<f64>,
@@ -843,14 +852,34 @@ fn font_alpha_mask(rgba: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Turn a track path into a [`Track`] (title = file stem; duration from header).
+/// Audio file extensions we attempt to decode (covers the symphonia codecs and
+/// containers enabled in the `audio` crate). Used to filter directory scans.
+const AUDIO_EXTS: &[&str] = &[
+    "mp3", "m4a", "m4b", "aac", "flac", "ogg", "oga", "wav", "wave", "aiff", "aif", "aifc", "caf",
+    "mka", "mp1", "mp2", "mpa",
+];
+
+/// Whether `path` has a known audio extension (case-insensitive).
+fn is_audio_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| AUDIO_EXTS.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+/// Turn a track path into a [`Track`], reading tags + duration from its header.
 fn track_from(path: PathBuf) -> Track {
-    let title = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("?")
-        .to_string();
-    let duration = audio::duration_secs(&path);
+    let meta = audio::read_meta(&path);
+    let duration = meta.duration;
+    // Prefer tags ("Artist - Title"), then the title tag, then the file name.
+    let title = match (meta.artist, meta.title) {
+        (Some(a), Some(t)) => format!("{a} - {t}"),
+        (_, Some(t)) => t,
+        _ => path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("?")
+            .to_string(),
+    };
     Track {
         path,
         title,
@@ -859,7 +888,7 @@ fn track_from(path: PathBuf) -> Track {
 }
 
 /// Expand `--play` paths into tracks: files are added directly; directories
-/// contribute their `.mp3` files (sorted).
+/// contribute their audio files (sorted).
 fn collect_tracks(paths: &[PathBuf]) -> Vec<Track> {
     let mut out = Vec::new();
     for p in paths {
@@ -868,7 +897,7 @@ fn collect_tracks(paths: &[PathBuf]) -> Vec<Track> {
                 let mut files: Vec<PathBuf> = rd
                     .flatten()
                     .map(|e| e.path())
-                    .filter(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp3")))
+                    .filter(|f| is_audio_path(f))
                     .collect();
                 files.sort();
                 out.extend(files.into_iter().map(track_from));
@@ -1374,7 +1403,10 @@ impl App {
                 // `pick_file` doesn't open under some xdg-portal versions, while
                 // the plural variant (also used by Eject) does — and multi-select
                 // matches Winamp's "Add file(s)".
-                if let Some(files) = rfd::FileDialog::new().pick_files() {
+                if let Some(files) = rfd::FileDialog::new()
+                    .add_filter("Audio files", AUDIO_EXTS)
+                    .pick_files()
+                {
                     self.playlist
                         .tracks
                         .extend(files.into_iter().map(track_from));

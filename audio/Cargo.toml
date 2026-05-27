@@ -12,6 +12,9 @@ workspace = true
 cpal = "0.17.3"
 dsp.workspace = true
 rustfft = "6.4.1"
-symphonia = { version = "0.6.0", default-features = false, features = ["mp3"] }
+# `all` = every royalty-free + patented codec and container symphonia ships
+# (mp3, flac, vorbis/ogg, aac/alac/mp4, wav, aiff, mkv, …) plus the id3/ape
+# metadata parsers used for tag display. `opt-simd` enables SIMD decode paths.
+symphonia = { version = "0.6.0", default-features = false, features = ["all", "opt-simd"] }
 thiserror = "2.0.18"
 tracing.workspace = true
