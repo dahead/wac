@@ -918,6 +918,9 @@ struct View {
     /// `Some((w, h))` unscaled minimum if the window is user-resizable; `None`
     /// for fixed windows (which winit pins via matching min/max constraints).
     min_size: Option<(f32, f32)>,
+    /// Set while a forced resize is in flight: drop the temporary `max` pin once
+    /// the matching `Resized` event lands, so a later drag has no min==max pair.
+    unpin_pending: bool,
     /// Last cursor position in canvas (skin) coordinates.
     cursor: (f32, f32),
 }
@@ -964,8 +967,37 @@ impl View {
             scale,
             ui_scale,
             min_size: min,
+            unpin_pending: false,
             cursor: (0.0, 0.0),
         }
+    }
+
+    /// Reconfigure the surface for an OS resize, and once a forced magnification
+    /// resize has landed, drop the temporary `max` pin (see `forced_resize`).
+    fn resized(&mut self, width: u32, height: u32) {
+        self.renderer.resize(width, height);
+        if std::mem::take(&mut self.unpin_pending) {
+            self.window.set_max_inner_size(None::<LogicalSize<f64>>);
+        }
+    }
+
+    /// Resize a fixed (non-resizable) window to `req`. winit pins such a window
+    /// via matching min==max, so `request_inner_size` alone is clamped away —
+    /// set min==max to force the new size (this also forces shrinking), then drop
+    /// the `max` again once it lands so a later `drag_window` has no equal
+    /// constraint pair to renegotiate (which made the window flicker mid-drag).
+    fn forced_resize(&mut self, req: LogicalSize<f64>) {
+        self.window.set_min_inner_size(Some(req));
+        self.window.set_max_inner_size(Some(req));
+        if let Some(new) = self.window.request_inner_size(req) {
+            // Synchronous resize: it has already landed, so unpin now.
+            self.renderer.resize(new.width, new.height);
+            self.window.set_max_inner_size(None::<LogicalSize<f64>>);
+        } else {
+            // Async: unpin when the `Resized` event arrives (see `resized`).
+            self.unpin_pending = true;
+        }
+        self.window.request_redraw();
     }
 
     fn set_cursor(&mut self, pos: PhysicalPosition<f64>) {
@@ -980,29 +1012,20 @@ impl View {
         self.ui_scale = ui_scale;
         let (cw, ch) = self.renderer.canvas();
         let req = LogicalSize::new(cw as f64 * ui_scale, ch as f64 * ui_scale);
-        // A non-resizable window is pinned by winit's matching min/max size
-        // constraints, so `request_inner_size` alone gets clamped straight back
-        // (this is why double-size only took effect on a fresh launch). Move the
-        // constraints to the new size first; resizable windows just rescale
-        // their minimum so the user can still shrink them.
         match self.min_size {
-            None => {
-                self.window.set_min_inner_size(Some(req));
-                self.window.set_max_inner_size(Some(req));
-            }
+            // Fixed windows: force the size, then unpin (see `forced_resize`).
+            None => self.forced_resize(req),
+            // The resizable playlist isn't pinned, so just rescale its minimum
+            // floor and request the new size.
             Some((mw, mh)) => {
                 let min = LogicalSize::new(mw as f64 * ui_scale, mh as f64 * ui_scale);
                 self.window.set_min_inner_size(Some(min));
+                if let Some(new) = self.window.request_inner_size(req) {
+                    self.renderer.resize(new.width, new.height);
+                }
+                self.window.request_redraw();
             }
         }
-        // If the resize is synchronous (no `Resized` event follows), reconfigure
-        // the surface from the returned size.
-        let synced = self.window.request_inner_size(req);
-        if let Some(new) = synced {
-            self.renderer.resize(new.width, new.height);
-        }
-        tracing::debug!(w = req.width, h = req.height, sync = synced.is_some(), "ui-scale resize");
-        self.window.request_redraw();
     }
 
     fn request_redraw(&self) {
@@ -1192,14 +1215,7 @@ impl App {
         if let Some(v) = self.main.as_mut() {
             v.renderer.set_canvas(CANVAS_W, h);
             let req = LogicalSize::new(CANVAS_W as f64 * v.ui_scale, h as f64 * v.ui_scale);
-            // The main window is fixed-size, so move its min/max constraints to
-            // the new size (otherwise the request is clamped back), then resize.
-            v.window.set_min_inner_size(Some(req));
-            v.window.set_max_inner_size(Some(req));
-            if let Some(new) = v.window.request_inner_size(req) {
-                v.renderer.resize(new.width, new.height);
-            }
-            v.window.request_redraw();
+            v.forced_resize(req);
         }
     }
 
@@ -1872,7 +1888,7 @@ impl App {
             }
             WindowEvent::Resized(size) => {
                 if let Some(v) = self.main.as_mut() {
-                    v.renderer.resize(size.width, size.height);
+                    v.resized(size.width, size.height);
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -2110,7 +2126,7 @@ impl App {
             }
             WindowEvent::Resized(size) => {
                 if let Some(v) = self.eq.as_mut() {
-                    v.renderer.resize(size.width, size.height);
+                    v.resized(size.width, size.height);
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -2262,7 +2278,7 @@ impl App {
                 // Adopt the new size: resize the surface and remap the canvas so
                 // sprites stay at skin-pixel scale; the chrome tiles to fit.
                 if let Some(v) = self.pl.as_mut() {
-                    v.renderer.resize(size.width, size.height);
+                    v.resized(size.width, size.height);
                     let f = v.scale * v.ui_scale;
                     // Round to whole skin pixels so the chrome tiles land on the
                     // scene's integer grid (no fractional-scale seams).
@@ -2456,7 +2472,7 @@ impl App {
             }
             WindowEvent::Resized(size) => {
                 if let Some(v) = self.prefs.as_mut() {
-                    v.renderer.resize(size.width, size.height);
+                    v.resized(size.width, size.height);
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -2625,7 +2641,7 @@ impl App {
             }
             WindowEvent::Resized(size) => {
                 if let Some(v) = self.settings.as_mut() {
-                    v.renderer.resize(size.width, size.height);
+                    v.resized(size.width, size.height);
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
