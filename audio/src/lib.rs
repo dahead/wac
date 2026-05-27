@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
@@ -461,6 +461,10 @@ fn decoder_thread(rx: mpsc::Receiver<Command>, shared: Arc<Shared>) {
     *shared.dsp_list.lock().unwrap() = dsp.list();
     *shared.dsp_params.lock().unwrap() = dsp.all_params();
 
+    // Throttle the bitrate readout: it would otherwise update on every decoded
+    // packet (many per second on VBR), too fast to read.
+    let mut next_kbps_at = Instant::now();
+
     loop {
         // Drain pending commands.
         loop {
@@ -497,10 +501,15 @@ fn decoder_thread(rx: mpsc::Receiver<Command>, shared: Arc<Shared>) {
                 })
                 .is_some();
             if produced {
-                // Live bitrate readout (tracks VBR; equals the average on CBR).
-                shared
-                    .track_kbps
-                    .store(dec.as_ref().unwrap().live_kbps(), RELAXED);
+                // Live bitrate readout (tracks VBR; equals the average on CBR),
+                // refreshed at a readable cadence rather than every packet.
+                let now = Instant::now();
+                if now >= next_kbps_at {
+                    shared
+                        .track_kbps
+                        .store(dec.as_ref().unwrap().live_kbps(), RELAXED);
+                    next_kbps_at = now + Duration::from_millis(700);
+                }
                 // Chain: decode → resample → EQ → DSP → buffer.
                 eq.process(&mut scratch);
                 dsp.process(&mut scratch, out_rate, out_ch);
