@@ -975,10 +975,14 @@ impl View {
     fn apply_ui_scale(&mut self, ui_scale: f64) {
         self.ui_scale = ui_scale;
         let (cw, ch) = self.renderer.canvas();
-        let _ = self.window.request_inner_size(LogicalSize::new(
-            cw as f64 * ui_scale,
-            ch as f64 * ui_scale,
-        ));
+        let req = LogicalSize::new(cw as f64 * ui_scale, ch as f64 * ui_scale);
+        // On some platforms the resize completes synchronously and emits no
+        // `Resized` event, so reconfigure the surface from the returned size;
+        // otherwise the window grows but its swapchain (and the rendered image)
+        // stays at the old size and nothing visibly changes.
+        if let Some(new) = self.window.request_inner_size(req) {
+            self.renderer.resize(new.width, new.height);
+        }
         self.window.request_redraw();
     }
 
@@ -1168,10 +1172,11 @@ impl App {
         };
         if let Some(v) = self.main.as_mut() {
             v.renderer.set_canvas(CANVAS_W, h);
-            let _ = v.window.request_inner_size(LogicalSize::new(
-                CANVAS_W as f64 * v.ui_scale,
-                h as f64 * v.ui_scale,
-            ));
+            let req = LogicalSize::new(CANVAS_W as f64 * v.ui_scale, h as f64 * v.ui_scale);
+            // Reconfigure now if the resize is synchronous (no `Resized` event).
+            if let Some(new) = v.window.request_inner_size(req) {
+                v.renderer.resize(new.width, new.height);
+            }
             v.window.request_redraw();
         }
     }
