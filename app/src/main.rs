@@ -915,6 +915,9 @@ struct View {
     /// User-chosen window magnification (1.0 normal, 2.0 "double size"). Folds
     /// into the physical→canvas mapping alongside `scale`.
     ui_scale: f64,
+    /// `Some((w, h))` unscaled minimum if the window is user-resizable; `None`
+    /// for fixed windows (which winit pins via matching min/max constraints).
+    min_size: Option<(f32, f32)>,
     /// Last cursor position in canvas (skin) coordinates.
     cursor: (f32, f32),
 }
@@ -960,6 +963,7 @@ impl View {
             renderer,
             scale,
             ui_scale,
+            min_size: min,
             cursor: (0.0, 0.0),
         }
     }
@@ -976,13 +980,28 @@ impl View {
         self.ui_scale = ui_scale;
         let (cw, ch) = self.renderer.canvas();
         let req = LogicalSize::new(cw as f64 * ui_scale, ch as f64 * ui_scale);
-        // On some platforms the resize completes synchronously and emits no
-        // `Resized` event, so reconfigure the surface from the returned size;
-        // otherwise the window grows but its swapchain (and the rendered image)
-        // stays at the old size and nothing visibly changes.
-        if let Some(new) = self.window.request_inner_size(req) {
+        // A non-resizable window is pinned by winit's matching min/max size
+        // constraints, so `request_inner_size` alone gets clamped straight back
+        // (this is why double-size only took effect on a fresh launch). Move the
+        // constraints to the new size first; resizable windows just rescale
+        // their minimum so the user can still shrink them.
+        match self.min_size {
+            None => {
+                self.window.set_min_inner_size(Some(req));
+                self.window.set_max_inner_size(Some(req));
+            }
+            Some((mw, mh)) => {
+                let min = LogicalSize::new(mw as f64 * ui_scale, mh as f64 * ui_scale);
+                self.window.set_min_inner_size(Some(min));
+            }
+        }
+        // If the resize is synchronous (no `Resized` event follows), reconfigure
+        // the surface from the returned size.
+        let synced = self.window.request_inner_size(req);
+        if let Some(new) = synced {
             self.renderer.resize(new.width, new.height);
         }
+        tracing::debug!(w = req.width, h = req.height, sync = synced.is_some(), "ui-scale resize");
         self.window.request_redraw();
     }
 
@@ -1173,7 +1192,10 @@ impl App {
         if let Some(v) = self.main.as_mut() {
             v.renderer.set_canvas(CANVAS_W, h);
             let req = LogicalSize::new(CANVAS_W as f64 * v.ui_scale, h as f64 * v.ui_scale);
-            // Reconfigure now if the resize is synchronous (no `Resized` event).
+            // The main window is fixed-size, so move its min/max constraints to
+            // the new size (otherwise the request is clamped back), then resize.
+            v.window.set_min_inner_size(Some(req));
+            v.window.set_max_inner_size(Some(req));
             if let Some(new) = v.window.request_inner_size(req) {
                 v.renderer.resize(new.width, new.height);
             }
