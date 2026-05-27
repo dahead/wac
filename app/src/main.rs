@@ -2226,8 +2226,10 @@ impl App {
                 if let Some(v) = self.pl.as_mut() {
                     v.renderer.resize(size.width, size.height);
                     let f = v.scale * v.ui_scale;
-                    let lw = (size.width as f64 / f) as f32;
-                    let lh = (size.height as f64 / f) as f32;
+                    // Round to whole skin pixels so the chrome tiles land on the
+                    // scene's integer grid (no fractional-scale seams).
+                    let lw = (size.width as f64 / f).round() as f32;
+                    let lh = (size.height as f64 / f).round() as f32;
                     self.pl_size = (
                         lw.max(playlist_window::MIN_W),
                         lh.max(playlist_window::MIN_H),
