@@ -71,6 +71,16 @@ struct TextureEntry {
     height: f32,
 }
 
+/// Offscreen canvas-resolution render target. Sprites are drawn here at an
+/// integer 1:1 skin-pixel grid (so tiled chrome seams land on whole pixels),
+/// then blitted to the surface as one continuous texture. This decouples
+/// tiling from window scaling, so fractional HiDPI no longer seams the tiles.
+struct SceneTarget {
+    view: wgpu::TextureView,
+    bind_group: wgpu::BindGroup,
+    size: (u32, u32),
+}
+
 /// Owns the GPU resources for one window's surface and its uploaded skin textures.
 pub struct Renderer {
     surface: wgpu::Surface<'static>,
@@ -83,6 +93,8 @@ pub struct Renderer {
     textures: HashMap<String, TextureEntry>,
     /// Logical skin-space canvas size used to map sprite coords to clip space.
     canvas: (f32, f32),
+    /// Cached offscreen scene target, re-created when the canvas size changes.
+    scene: Option<SceneTarget>,
 }
 
 impl std::fmt::Debug for Renderer {
@@ -181,6 +193,7 @@ impl Renderer {
             bind_group_layout,
             textures: HashMap::new(),
             canvas: (canvas_w, canvas_h),
+            scene: None,
         };
         // Built-in 1×1 white pixel for tinted solid fills.
         this.upload_texture(WHITE, &[255, 255, 255, 255], 1, 1);
@@ -227,7 +240,52 @@ impl Renderer {
         self.surface.configure(&self.device, &self.config);
     }
 
-    /// Draw one frame: transparent clear, then the given sprites in order.
+    /// (Re)create the offscreen scene target if its size no longer matches the
+    /// integer canvas. Sized to the rounded canvas so sprites land on a whole
+    /// skin-pixel grid.
+    fn ensure_scene(&mut self, w: u32, h: u32) {
+        if self.scene.as_ref().is_some_and(|s| s.size == (w, h)) {
+            return;
+        }
+        let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("scene"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.config.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+        // The bind group keeps the texture+view alive (wgpu refcounts).
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("scene bind group"),
+            layout: &self.bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
+        self.scene = Some(SceneTarget {
+            view,
+            bind_group,
+            size: (w, h),
+        });
+    }
+
+    /// Draw one frame: sprites into the canvas-resolution scene target, then a
+    /// single quad blits the scene to the surface (scaling without seaming).
     pub fn render(&mut self, sprites: &[Sprite]) {
         use wgpu::CurrentSurfaceTexture as Cst;
         let frame = match self.surface.get_current_texture() {
@@ -241,11 +299,16 @@ impl Renderer {
                 return;
             }
         };
-        let view = frame
+        let surf_view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
 
-        let (verts, keys) = build_quads(sprites, self.canvas, |k| {
+        // Scene is the integer skin-pixel grid; sprites map 1:1 into it.
+        let sw = self.canvas.0.round().max(1.0);
+        let sh = self.canvas.1.round().max(1.0);
+        self.ensure_scene(sw as u32, sh as u32);
+
+        let (verts, keys) = build_quads(sprites, (sw, sh), |k| {
             self.textures.get(k).map(|t| (t.width, t.height))
         });
         let vbuf = self
@@ -255,14 +318,25 @@ impl Renderer {
                 contents: bytemuck::cast_slice(&verts),
                 usage: wgpu::BufferUsages::VERTEX,
             });
+        // Fullscreen blit quad (clip-space, full-texture uv, untinted).
+        let blit = blit_quad();
+        let blit_vbuf = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("blit vertices"),
+                contents: bytemuck::cast_slice(&blit),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
 
+        let scene = self.scene.as_ref().expect("scene created above");
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("frame encoder"),
             });
+        // Pass 1: sprites → scene (1:1, integer pixels — seam-free tiling).
         {
-            let mut pass = begin_clear_pass(&mut encoder, &view);
+            let mut pass = begin_clear_pass(&mut encoder, &scene.view);
             pass.set_pipeline(&self.pipeline);
             pass.set_vertex_buffer(0, vbuf.slice(..));
             for (i, key) in keys.iter().enumerate() {
@@ -273,6 +347,14 @@ impl Renderer {
                 pass.set_bind_group(0, &tex.bind_group, &[]);
                 pass.draw(base..base + 6, 0..1);
             }
+        }
+        // Pass 2: scene → surface (one continuous texture, scaled to fit).
+        {
+            let mut pass = begin_clear_pass(&mut encoder, &surf_view);
+            pass.set_pipeline(&self.pipeline);
+            pass.set_vertex_buffer(0, blit_vbuf.slice(..));
+            pass.set_bind_group(0, &scene.bind_group, &[]);
+            pass.draw(0..6, 0..1);
         }
         self.queue.submit(Some(encoder.finish()));
         frame.present();
@@ -589,6 +671,33 @@ fn begin_clear_pass<'e>(
     })
 }
 
+/// Six vertices for a fullscreen clip-space quad sampling the whole scene
+/// texture, untinted — used to blit the scene onto the surface.
+fn blit_quad() -> [Vertex; 6] {
+    let c = NO_TINT;
+    let tl = Vertex {
+        pos: [-1.0, 1.0],
+        uv: [0.0, 0.0],
+        color: c,
+    };
+    let tr = Vertex {
+        pos: [1.0, 1.0],
+        uv: [1.0, 0.0],
+        color: c,
+    };
+    let br = Vertex {
+        pos: [1.0, -1.0],
+        uv: [1.0, 1.0],
+        color: c,
+    };
+    let bl = Vertex {
+        pos: [-1.0, -1.0],
+        uv: [0.0, 1.0],
+        color: c,
+    };
+    [tl, tr, br, tl, br, bl]
+}
+
 /// Build 6 vertices per sprite (two triangles), converting canvas px → clip space
 /// and texture px → uv. Returns vertices and the parallel list of sheet keys.
 fn build_quads<'a>(
@@ -668,3 +777,137 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     return textureSample(tex, samp, in.uv) * in.color;
 }
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Blit a 2×2 scene to a 4×4 target (2× scale) and check each corner keeps
+    /// its color and orientation. Guards the scene→surface blit used by
+    /// `render`: a flipped uv, wrong blend, or a sampling bug would show here.
+    /// Skips silently if no GPU adapter is available (headless CI).
+    #[test]
+    fn blit_preserves_orientation_and_color() {
+        let Some(px) = pollster::block_on(blit_2x2_to_4x4()) else {
+            eprintln!("no GPU adapter; skipping blit test");
+            return;
+        };
+        // px[(x,y)] -> [r,g,b,a]. Corners of the 4×4 target map to the 2×2 scene.
+        let at = |x: usize, y: usize| {
+            let i = (y * 4 + x) * 4;
+            [px[i], px[i + 1], px[i + 2], px[i + 3]]
+        };
+        assert_eq!(at(0, 0), [255, 0, 0, 255], "top-left should be red");
+        assert_eq!(at(3, 0), [0, 255, 0, 255], "top-right should be green");
+        assert_eq!(at(0, 3), [0, 0, 255, 255], "bottom-left should be blue");
+        assert_eq!(at(3, 3), [255, 255, 255, 255], "bottom-right should be white");
+    }
+
+    /// Render a 2×2 colored scene, blit it onto a 4×4 target, and read it back.
+    async fn blit_2x2_to_4x4() -> Option<Vec<u8>> {
+        let instance = wgpu::Instance::default();
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions::default())
+            .await
+            .ok()?;
+        let (device, queue) = request_device(&adapter).await;
+
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let layout = create_bind_group_layout(&device);
+        let pipeline = create_pipeline(&device, &layout, format);
+        let sampler = create_sampler(&device);
+
+        // Scene: TL red, TR green, BL blue, BR white (row-major RGBA).
+        #[rustfmt::skip]
+        let scene_rgba: [u8; 16] = [
+            255, 0, 0, 255,   0, 255, 0, 255,
+            0, 0, 255, 255,   255, 255, 255, 255,
+        ];
+        let scene_bind = Uploader {
+            device: &device,
+            queue: &queue,
+            layout: &layout,
+            sampler: &sampler,
+        }
+        .upload("scene", &scene_rgba, 2, 2);
+
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("blit target"),
+            size: wgpu::Extent3d {
+                width: 4,
+                height: 4,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let verts = blit_quad();
+        let vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("blit verts"),
+            contents: bytemuck::cast_slice(&verts),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let padded = (4u32 * 4).div_ceil(align) * align;
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size: (padded * 4) as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let mut encoder =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        {
+            let mut pass = begin_clear_pass(&mut encoder, &target_view);
+            pass.set_pipeline(&pipeline);
+            pass.set_vertex_buffer(0, vbuf.slice(..));
+            pass.set_bind_group(0, &scene_bind, &[]);
+            pass.draw(0..6, 0..1);
+        }
+        encoder.copy_texture_to_buffer(
+            target.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(4),
+                },
+            },
+            wgpu::Extent3d {
+                width: 4,
+                height: 4,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit(Some(encoder.finish()));
+
+        let slice = readback.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("poll");
+        rx.recv().expect("map channel").expect("map readback");
+
+        let data = slice.get_mapped_range();
+        let mut out = Vec::with_capacity(64);
+        for row in 0..4 {
+            let start = (row * padded) as usize;
+            out.extend_from_slice(&data[start..start + 16]);
+        }
+        drop(data);
+        readback.unmap();
+        Some(out)
+    }
+}
