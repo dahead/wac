@@ -143,16 +143,12 @@ pub fn frame_sprites(ui: &Ui) -> Vec<Sprite<'static>> {
         PANEL_BG,
     ));
     // Params show only for an enabled, selected plugin (the caller passes an
-    // empty slice otherwise), so the panel header clears with it.
-    let header = if ui.params.is_empty() {
-        "SELECT A PLUGIN".to_string()
-    } else {
-        let name = ui
-            .selected
-            .and_then(|i| ui.plugins.get(i))
-            .map(|p| p.0.as_str())
-            .unwrap_or("");
-        format!("PARAMS: {name}")
+    // empty slice otherwise). A disabled or unselected plugin clears the panel;
+    // an enabled one with no tunables still names itself.
+    let header = match ui.selected.and_then(|i| ui.plugins.get(i)) {
+        Some((name, true)) if !ui.params.is_empty() => format!("PARAMS: {name}"),
+        Some((name, true)) => format!("{name} - NO PARAMETERS"),
+        _ => "SELECT A PLUGIN".to_string(),
     };
     push_text(&mut out, &header, PAD, PARAM_HDR_Y, TEXT_TITLE);
 
