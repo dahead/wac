@@ -212,6 +212,11 @@ impl Renderer {
         self.canvas = (width, height);
     }
 
+    /// The logical canvas size that sprite coordinates currently map into.
+    pub fn canvas(&self) -> (f32, f32) {
+        self.canvas
+    }
+
     /// Reconfigure the surface after a window resize.
     pub fn resize(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 {

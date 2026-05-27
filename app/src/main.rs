@@ -171,6 +171,7 @@ fn main() {
         shuffle: config.shuffle,
         repeat: config.repeat,
         pl_size: (config.pl_width, config.pl_height),
+        double_size: config.double_size,
     });
     event_loop.run_app(&mut app).expect("run event loop");
 
@@ -645,6 +646,7 @@ fn save_settings_screenshot(skin: &Skin, path: &std::path::Path) {
         repeat: false,
         viz: "SPECTRUM",
         remaining: false,
+        double_size: false,
         skin: "base-2.91",
     };
     let sprites = settings_window::frame_sprites(&ui);
@@ -906,8 +908,11 @@ fn upload_skin_textures(renderer: &mut render::Renderer, skin: &Skin) {
 struct View {
     window: Arc<Window>,
     renderer: render::Renderer,
-    /// Scale factor, to map physical cursor coords to canvas space.
+    /// DPI scale factor, to map physical cursor coords to canvas space.
     scale: f64,
+    /// User-chosen window magnification (1.0 normal, 2.0 "double size"). Folds
+    /// into the physical→canvas mapping alongside `scale`.
+    ui_scale: f64,
     /// Last cursor position in canvas (skin) coordinates.
     cursor: (f32, f32),
 }
@@ -915,12 +920,14 @@ struct View {
 impl View {
     /// Create a frameless, transparent 275×116 window with its own renderer,
     /// preloaded with the skin's textures.
-    fn new(event_loop: &ActiveEventLoop, skin: &Skin, title: &str) -> Self {
-        Self::sized(event_loop, skin, title, CANVAS_W, CANVAS_H, None)
+    fn new(event_loop: &ActiveEventLoop, skin: &Skin, title: &str, ui_scale: f64) -> Self {
+        Self::sized(event_loop, skin, title, CANVAS_W, CANVAS_H, None, ui_scale)
     }
 
     /// Like [`View::new`] but with an explicit canvas size and an optional minimum
-    /// size (which, when set, makes the window resizable).
+    /// size (which, when set, makes the window resizable). `ui_scale` magnifies
+    /// the on-screen window; sprites stay at canvas (skin-pixel) coordinates and
+    /// the GPU stretches them to fill.
     fn sized(
         event_loop: &ActiveEventLoop,
         skin: &Skin,
@@ -928,15 +935,17 @@ impl View {
         cw: f32,
         ch: f32,
         min: Option<(f32, f32)>,
+        ui_scale: f64,
     ) -> Self {
         let mut attrs = Window::default_attributes()
             .with_title(title)
             .with_decorations(false)
             .with_transparent(true)
             .with_resizable(min.is_some())
-            .with_inner_size(LogicalSize::new(cw as f64, ch as f64));
+            .with_inner_size(LogicalSize::new(cw as f64 * ui_scale, ch as f64 * ui_scale));
         if let Some((mw, mh)) = min {
-            attrs = attrs.with_min_inner_size(LogicalSize::new(mw as f64, mh as f64));
+            attrs =
+                attrs.with_min_inner_size(LogicalSize::new(mw as f64 * ui_scale, mh as f64 * ui_scale));
         }
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
         let scale = window.scale_factor();
@@ -948,12 +957,27 @@ impl View {
             window,
             renderer,
             scale,
+            ui_scale,
             cursor: (0.0, 0.0),
         }
     }
 
     fn set_cursor(&mut self, pos: PhysicalPosition<f64>) {
-        self.cursor = ((pos.x / self.scale) as f32, (pos.y / self.scale) as f32);
+        let f = self.scale * self.ui_scale;
+        self.cursor = ((pos.x / f) as f32, (pos.y / f) as f32);
+    }
+
+    /// Re-magnify the window to `ui_scale`× its current canvas size. The `Resized`
+    /// event that follows reconfigures the surface; the canvas is unchanged so
+    /// sprites simply stretch.
+    fn apply_ui_scale(&mut self, ui_scale: f64) {
+        self.ui_scale = ui_scale;
+        let (cw, ch) = self.renderer.canvas();
+        let _ = self.window.request_inner_size(LogicalSize::new(
+            cw as f64 * ui_scale,
+            ch as f64 * ui_scale,
+        ));
+        self.window.request_redraw();
     }
 
     fn request_redraw(&self) {
@@ -973,6 +997,7 @@ struct Startup {
     shuffle: bool,
     repeat: bool,
     pl_size: (f32, f32),
+    double_size: bool,
 }
 
 struct App {
@@ -1036,6 +1061,8 @@ struct App {
     modifiers: ModifiersState,
     /// Playlist window size in skin pixels (≥ MIN_W × MIN_H).
     pl_size: (f32, f32),
+    /// "Double size" mode: render every window at 2× (Winamp's Ctrl+D).
+    double_size: bool,
 }
 
 impl App {
@@ -1095,6 +1122,30 @@ impl App {
                 s.pl_size.0.max(playlist_window::MIN_W),
                 s.pl_size.1.max(playlist_window::MIN_H),
             ),
+            double_size: s.double_size,
+        }
+    }
+
+    /// Current window magnification factor (2× in double-size mode, else 1×).
+    fn ui_scale(&self) -> f64 {
+        if self.double_size { 2.0 } else { 1.0 }
+    }
+
+    /// Toggle double-size mode and re-magnify every open window.
+    fn toggle_double_size(&mut self) {
+        self.double_size = !self.double_size;
+        let f = self.ui_scale();
+        for v in [
+            self.main.as_mut(),
+            self.eq.as_mut(),
+            self.pl.as_mut(),
+            self.prefs.as_mut(),
+            self.settings.as_mut(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            v.apply_ui_scale(f);
         }
     }
 
@@ -1107,10 +1158,11 @@ impl App {
             CANVAS_H
         };
         if let Some(v) = self.main.as_mut() {
-            let _ = v
-                .window
-                .request_inner_size(LogicalSize::new(CANVAS_W as f64, h as f64));
             v.renderer.set_canvas(CANVAS_W, h);
+            let _ = v.window.request_inner_size(LogicalSize::new(
+                CANVAS_W as f64 * v.ui_scale,
+                h as f64 * v.ui_scale,
+            ));
             v.window.request_redraw();
         }
     }
@@ -1141,6 +1193,7 @@ impl App {
             repeat: self.repeat,
             pl_width: self.pl_size.0,
             pl_height: self.pl_size.1,
+            double_size: self.double_size,
             skin: Some(self.skin_path.display().to_string()),
             tracks: self
                 .playlist
@@ -1343,6 +1396,7 @@ impl App {
                     settings_window::W,
                     settings_window::H,
                     None,
+                    self.ui_scale(),
                 )),
             };
             return;
@@ -1359,10 +1413,12 @@ impl App {
                     prefs_window::W,
                     prefs_window::H,
                     None,
+                    self.ui_scale(),
                 ));
             }
             return;
         }
+        let ui_scale = self.ui_scale();
         let (slot, title) = match kind {
             WinKind::Eq => (&mut self.eq, "wac — equalizer"),
             WinKind::Playlist | WinKind::Settings | WinKind::Prefs => unreachable!(),
@@ -1370,7 +1426,7 @@ impl App {
         if slot.is_some() {
             *slot = None;
         } else {
-            *slot = Some(View::new(event_loop, &self.skin, title));
+            *slot = Some(View::new(event_loop, &self.skin, title, ui_scale));
         }
     }
 
@@ -1383,6 +1439,7 @@ impl App {
             self.pl_size.0,
             self.pl_size.1,
             Some((playlist_window::MIN_W, playlist_window::MIN_H)),
+            self.ui_scale(),
         )
     }
 
@@ -1687,6 +1744,7 @@ impl App {
         };
         match key {
             Key::Character(c) => match c.as_str() {
+                "d" | "D" if self.modifiers.control_key() => self.toggle_double_size(),
                 "x" | "X" => self.activate(Action::Play, event_loop),
                 "c" | "C" => self.activate(Action::Pause, event_loop),
                 "v" | "V" => self.activate(Action::Stop, event_loop),
@@ -1765,6 +1823,7 @@ impl App {
         }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 self.handle_key(&event.logical_key, event_loop);
             }
@@ -2166,8 +2225,9 @@ impl App {
                 // sprites stay at skin-pixel scale; the chrome tiles to fit.
                 if let Some(v) = self.pl.as_mut() {
                     v.renderer.resize(size.width, size.height);
-                    let lw = (size.width as f64 / v.scale) as f32;
-                    let lh = (size.height as f64 / v.scale) as f32;
+                    let f = v.scale * v.ui_scale;
+                    let lw = (size.width as f64 / f) as f32;
+                    let lh = (size.height as f64 / f) as f32;
                     self.pl_size = (
                         lw.max(playlist_window::MIN_W),
                         lh.max(playlist_window::MIN_H),
@@ -2454,6 +2514,7 @@ impl App {
             repeat: self.repeat,
             viz,
             remaining: self.show_remaining,
+            double_size: self.double_size,
             skin: skin_name,
         };
         let sprites = settings_window::frame_sprites(&ui);
@@ -2499,6 +2560,7 @@ impl App {
                 self.show_remaining = !self.show_remaining;
                 self.redraw_main();
             }
+            A::ToggleDoubleSize => self.toggle_double_size(),
             A::CycleSkin => self.cycle_skin(),
             A::OpenDsp => {
                 if self.prefs.is_none() {
@@ -2572,8 +2634,9 @@ impl ApplicationHandler for App {
         if self.main.is_some() {
             return;
         }
-        self.main = Some(View::new(event_loop, &self.skin, "wac"));
-        self.eq = Some(View::new(event_loop, &self.skin, "wac — equalizer"));
+        let ui_scale = self.ui_scale();
+        self.main = Some(View::new(event_loop, &self.skin, "wac", ui_scale));
+        self.eq = Some(View::new(event_loop, &self.skin, "wac — equalizer", ui_scale));
         self.pl = Some(self.new_pl_view(event_loop));
         self.prefs = Some(View::sized(
             event_loop,
@@ -2582,6 +2645,7 @@ impl ApplicationHandler for App {
             prefs_window::W,
             prefs_window::H,
             None,
+            ui_scale,
         ));
         tracing::info!(textures = self.skin.bitmaps.len(), "windows ready");
     }
