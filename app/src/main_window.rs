@@ -169,11 +169,15 @@ const TOGGLES: &[ToggleDef] = &[
 
 // --- Sliders (volume + position), in classic Winamp main-window coordinates ---
 
-/// Volume slider track (the colored level background is 28 stacked 15px frames).
+/// Volume slider track: 28 level frames stacked on a 15px stride, but each
+/// frame's graphic is only 14px tall (row 15 of every stride is a separator).
 pub const VOLUME_X: f32 = 107.0;
 pub const VOLUME_Y: f32 = 57.0;
 pub const VOLUME_W: f32 = 68.0;
-const VOLUME_FRAME_H: f32 = 15.0;
+/// Vertical distance between successive level frames in the sheet.
+const VOLUME_FRAME_STRIDE: f32 = 15.0;
+/// Drawn height of one frame (excludes the 1px inter-frame separator row).
+const VOLUME_TRACK_H: f32 = 14.0;
 const VOLUME_FRAMES: f32 = 28.0;
 const VOLUME_THUMB_W: f32 = 14.0;
 
@@ -275,7 +279,7 @@ pub fn hit_test(x: f32, y: f32) -> Option<Hit> {
     }) {
         return Some(Hit::Button(t.action));
     }
-    if in_rect(x, y, VOLUME_X, VOLUME_Y, VOLUME_W, VOLUME_FRAME_H) {
+    if in_rect(x, y, VOLUME_X, VOLUME_Y, VOLUME_W, VOLUME_TRACK_H) {
         return Some(Hit::Volume);
     }
     if in_rect(x, y, POSBAR_X, POSBAR_Y, POSBAR_W, POSBAR_H) {
@@ -319,11 +323,11 @@ pub fn frame_sprites(ui: &Ui) -> Vec<render::Sprite<'static>> {
             file,
             [
                 base.x as f32,
-                base.y as f32 + frame * VOLUME_FRAME_H,
+                base.y as f32 + frame * VOLUME_FRAME_STRIDE,
                 VOLUME_W,
-                VOLUME_FRAME_H,
+                VOLUME_TRACK_H,
             ],
-            [VOLUME_X, VOLUME_Y, VOLUME_W, VOLUME_FRAME_H],
+            [VOLUME_X, VOLUME_Y, VOLUME_W, VOLUME_TRACK_H],
         ));
     }
     let vthumb = if ui.dragging_volume {
