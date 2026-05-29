@@ -7,6 +7,11 @@
 //! and handle button presses (visible depress + emitted [`Action`]s), title-bar
 //! drag, and the close button. Actions are logged for now; audio comes in Playback.
 
+// On Windows, don't attach a console to GUI (release) builds — otherwise a cmd
+// window pops up behind the player when launched from Explorer. Debug builds
+// keep the console so `tracing` logs are visible during development.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod config;
 mod eq_window;
 mod eqf;
@@ -81,6 +86,10 @@ fn main() {
         return;
     }
 
+    // A true first run = no config file written yet. Only then do we queue the
+    // bundled demo track; once the user has run the app (config saved on exit),
+    // we never auto-load it again, even if they later clear the playlist.
+    let first_run = !config::Config::path().exists();
     let config = config::Config::load();
 
     // Skin: CLI arg > saved config > default.
@@ -183,6 +192,18 @@ fn main() {
         let t = collect_tracks(&args.play);
         let cur = (!t.is_empty()).then_some(0);
         (t, cur, true, 0.0)
+    } else if first_run {
+        // First launch ever: queue the bundled demo (not auto-played) so there's
+        // something to play right away.
+        match find_demo() {
+            Some(demo) => {
+                tracing::info!(path = %demo.display(), "first run: queued bundled demo track");
+                let t = collect_tracks(&[demo]);
+                let cur = (!t.is_empty()).then_some(0);
+                (t, cur, false, 0.0)
+            }
+            None => (Vec::new(), None, false, 0.0),
+        }
     } else {
         let t = collect_tracks(&config.tracks.iter().map(PathBuf::from).collect::<Vec<_>>());
         let cur = config.current.filter(|&i| i < t.len());
@@ -941,6 +962,19 @@ fn track_from(path: PathBuf) -> Track {
     }
 }
 
+/// Locate the bundled `demo.mp3`: next to the executable (the packaged layout),
+/// else `assets/demo.mp3` relative to the working dir (for `cargo run`).
+fn find_demo() -> Option<PathBuf> {
+    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+        let exe_demo = dir.join("demo.mp3");
+        if exe_demo.is_file() {
+            return Some(exe_demo);
+        }
+    }
+    let dev_demo = PathBuf::from("assets/demo.mp3");
+    dev_demo.is_file().then_some(dev_demo)
+}
+
 /// Expand `--play` paths into tracks: files are added directly; directories
 /// contribute their audio files (sorted).
 fn collect_tracks(paths: &[PathBuf]) -> Vec<Track> {
@@ -1006,6 +1040,10 @@ struct View {
     unpin_pending: bool,
     /// Last cursor position in canvas (skin) coordinates.
     cursor: (f32, f32),
+    /// Cleared until the window's first frame is painted. The window is created
+    /// hidden and revealed on first paint so it never flashes blank/white before
+    /// the skin is composited.
+    shown: bool,
 }
 
 impl View {
@@ -1033,6 +1071,9 @@ impl View {
             .with_decorations(false)
             .with_transparent(true)
             .with_resizable(min.is_some())
+            // Start hidden; revealed on the first paint (see `View::render`) so the
+            // window appears already skinned instead of flashing blank/white.
+            .with_visible(false)
             .with_inner_size(LogicalSize::new(cw as f64 * ui_scale, ch as f64 * ui_scale));
         if let Some((mw, mh)) = min {
             attrs =
@@ -1052,6 +1093,20 @@ impl View {
             min_size: min,
             unpin_pending: false,
             cursor: (0.0, 0.0),
+            shown: false,
+        }
+    }
+
+    /// Paint a frame and, on the first paint, reveal the (initially hidden)
+    /// window so it never flashes blank before the skin is composited. A redraw
+    /// is requested after reveal so backends that drop presents to a hidden
+    /// surface still repaint once the window is mapped.
+    fn render(&mut self, sprites: &[render::Sprite]) {
+        self.renderer.render(sprites);
+        if !self.shown {
+            self.shown = true;
+            self.window.set_visible(true);
+            self.window.request_redraw();
         }
     }
 
@@ -1570,6 +1625,10 @@ impl App {
                 Some(_) => None,
                 None => Some(self.new_pl_view(event_loop)),
             };
+            // Paint the first frame so the (hidden) window reveals already skinned.
+            if self.pl.is_some() {
+                self.redraw_pl();
+            }
             return;
         }
         // The settings panel is a plain (non-skinned) fixed-size window.
@@ -1586,6 +1645,9 @@ impl App {
                     self.ui_scale(),
                 )),
             };
+            if self.settings.is_some() {
+                self.redraw_settings();
+            }
             return;
         }
         // The DSP prefs window is self-drawn and taller than the skin canvas.
@@ -1602,6 +1664,7 @@ impl App {
                     None,
                     self.ui_scale(),
                 ));
+                self.redraw_prefs();
             }
             return;
         }
@@ -1614,6 +1677,7 @@ impl App {
             *slot = None;
         } else {
             *slot = Some(View::new(event_loop, &self.skin, title, ui_scale));
+            self.redraw_eq();
         }
     }
 
@@ -1832,7 +1896,7 @@ impl App {
         if self.shaded {
             let sprites = main_window::shade_sprites(&display);
             if let Some(v) = self.main.as_mut() {
-                v.renderer.render(&sprites);
+                v.render(&sprites);
             }
             return;
         }
@@ -1860,7 +1924,7 @@ impl App {
             sprites.extend(m.sprites());
         }
         if let Some(v) = self.main.as_mut() {
-            v.renderer.render(&sprites);
+            v.render(&sprites);
         }
     }
 
@@ -2192,7 +2256,7 @@ impl App {
         if self.eq_shaded {
             let sprites = eq_window::shade_sprites();
             if let Some(v) = self.eq.as_mut() {
-                v.renderer.render(&sprites);
+                v.render(&sprites);
             }
             return;
         }
@@ -2203,7 +2267,7 @@ impl App {
             sprites.extend(m.sprites());
         }
         if let Some(v) = self.eq.as_mut() {
-            v.renderer.render(&sprites);
+            v.render(&sprites);
         }
     }
 
@@ -2444,10 +2508,20 @@ impl App {
     // --- playlist window ---
 
     fn redraw_pl(&mut self) {
+        let (w, h) = self.pl_size;
+        // Shaded: just the collapsed title bar — skip cloning the track list
+        // (titles/selection/durations), which is wasted work, especially on the
+        // flood of redraws during a live resize.
+        if self.pl_shaded {
+            let sprites = playlist_window::shade_sprites(w);
+            if let Some(v) = self.pl.as_mut() {
+                v.render(&sprites);
+            }
+            return;
+        }
         let titles = self.playlist.titles();
         let selected = self.playlist.selection_flags();
         let durations = self.playlist.durations();
-        let colors = playlist_window::Colors::from_pledit(&self.skin.pledit);
         let ui = playlist_window::Ui {
             titles: &titles,
             current: self.playlist.current,
@@ -2455,20 +2529,11 @@ impl App {
             durations: &durations,
             total_secs: self.playlist.total_secs(),
             scroll: self.playlist.scroll,
-            colors,
+            colors: playlist_window::Colors::from_pledit(&self.skin.pledit),
         };
-        let (w, _h) = self.pl_size;
-        if self.pl_shaded {
-            let sprites = playlist_window::shade_sprites(w);
-            if let Some(v) = self.pl.as_mut() {
-                v.renderer.render(&sprites);
-            }
-            return;
-        }
-        let (w, h) = self.pl_size;
         let sprites = playlist_window::frame_sprites(&ui, w, h, self.pl_menu, self.pl_menu_hover);
         if let Some(v) = self.pl.as_mut() {
-            v.renderer.render(&sprites);
+            v.render(&sprites);
         }
     }
 
@@ -2754,7 +2819,7 @@ impl App {
             params: &params,
         };
         if let Some(v) = self.prefs.as_mut() {
-            v.renderer.render(&prefs_window::frame_sprites(&ui));
+            v.render(&prefs_window::frame_sprites(&ui));
         }
     }
 
@@ -2900,7 +2965,7 @@ impl App {
         };
         let sprites = settings_window::frame_sprites(&ui);
         if let Some(v) = self.settings.as_mut() {
-            v.renderer.render(&sprites);
+            v.render(&sprites);
         }
     }
 
@@ -3030,6 +3095,13 @@ impl ApplicationHandler for App {
         ));
         // Shape the main window to the skin's region polygon, if any.
         self.apply_main_region_mask();
+        // Paint each window's first frame now (while still hidden) so it reveals
+        // already skinned rather than flashing blank — and so backends that won't
+        // deliver RedrawRequested to a hidden window still get an initial paint.
+        self.redraw_main();
+        self.redraw_eq();
+        self.redraw_pl();
+        self.redraw_prefs();
         tracing::info!(textures = self.skin.bitmaps.len(), "windows ready");
     }
 
