@@ -32,14 +32,20 @@ Copy-Item target\release\wac.exe $stage\
 $plugin = 'target\release\wac_plugin_tremolo.dll'
 if (Test-Path $plugin) { Copy-Item $plugin $stage\ }
 Copy-Item skins\*.wsz $stage\skins\
+# Bundled demo track: loaded automatically on a fresh launch (empty playlist).
+if (Test-Path assets\demo.mp3) { Copy-Item assets\demo.mp3 $stage\ }
 if (Test-Path ROADMAP.md) { Copy-Item ROADMAP.md $stage\ }
 if (Test-Path README.md)  { Copy-Item README.md  $stage\ }
 
 @"
 wac $version - Winamp clone (Windows build)
 
-Run in place:
+Run in place (double-click wac.exe, or):
   .\wac.exe skins\base-2.91.wsz
+
+On first launch (empty playlist) the bundled demo.mp3 is queued automatically —
+just press play to test audio + the visualizer. Play your own files with
+  .\wac.exe --play "C:\path\to\song.mp3"
 
 Config is stored in %APPDATA%\wac\config.toml. Drop extra .wsz skins in
 skins\ and DSP plugin .dll files in %APPDATA%\wac\plugins\.

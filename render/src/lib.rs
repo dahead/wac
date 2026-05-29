@@ -12,6 +12,7 @@
 //! Stays decoupled from the `skin` crate: textures are uploaded as raw RGBA.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use wgpu::util::DeviceExt;
 
@@ -81,19 +82,113 @@ struct SceneTarget {
     size: (u32, u32),
 }
 
-/// Owns the GPU resources for one window's surface and its uploaded skin textures.
-pub struct Renderer {
-    surface: wgpu::Surface<'static>,
+/// The format-dependent render pipelines (sprite blit + masked blit). Built once
+/// per surface format and shared across every window using that format.
+#[derive(Clone)]
+struct Pipelines {
+    sprite: Arc<wgpu::RenderPipeline>,
+    mask: Arc<wgpu::RenderPipeline>,
+}
+
+/// Process-wide GPU context shared by every window. Creating a wgpu adapter +
+/// device is expensive (≈1 s each on DX12), so all windows share one instead of
+/// paying that cost per window — the dominant startup cost on Windows. The
+/// instance, adapter, device, queue, sampler and bind-group layouts are
+/// format-independent; pipelines depend on the surface format and are cached
+/// lazily per format.
+pub struct Gpu {
+    instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
-    config: wgpu::SurfaceConfiguration,
-    pipeline: wgpu::RenderPipeline,
-    /// Masked scene→surface blit pipeline + its layout, used when a region mask
-    /// is set (so out-of-shape pixels become transparent).
-    mask_pipeline: wgpu::RenderPipeline,
-    mask_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     bind_group_layout: wgpu::BindGroupLayout,
+    mask_layout: wgpu::BindGroupLayout,
+    pipelines: Mutex<HashMap<wgpu::TextureFormat, Pipelines>>,
+}
+
+impl std::fmt::Debug for Gpu {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Gpu").finish_non_exhaustive()
+    }
+}
+
+static GPU: OnceLock<Arc<Gpu>> = OnceLock::new();
+
+impl Gpu {
+    /// Get the shared context, bootstrapping it on the first call.
+    ///
+    /// The first window's `target` is used both to pick a **surface-compatible**
+    /// adapter (so the chosen GPU can actually present to the window — important
+    /// on hybrid/multi-GPU machines) and as the surface returned for that first
+    /// window's renderer, so we don't create two surfaces for it. Subsequent
+    /// calls reuse the context and create a fresh surface from the shared
+    /// instance. Renderers are only ever created on the winit main thread, so
+    /// there is no creation race.
+    async fn shared(
+        target: wgpu::SurfaceTarget<'static>,
+    ) -> (Arc<Gpu>, wgpu::Surface<'static>) {
+        if let Some(gpu) = GPU.get() {
+            let surface = gpu
+                .instance
+                .create_surface(target)
+                .expect("create wgpu surface");
+            return (gpu.clone(), surface);
+        }
+        let instance = wgpu::Instance::default();
+        let surface = instance
+            .create_surface(target)
+            .expect("create wgpu surface");
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::LowPower,
+                force_fallback_adapter: false,
+                compatible_surface: Some(&surface),
+            })
+            .await
+            .expect("no compatible GPU adapter");
+        let (device, queue) = request_device(&adapter).await;
+        let sampler = create_sampler(&device);
+        let bind_group_layout = create_bind_group_layout(&device);
+        let mask_layout = create_mask_layout(&device);
+        let gpu = Arc::new(Gpu {
+            instance,
+            adapter,
+            device,
+            queue,
+            sampler,
+            bind_group_layout,
+            mask_layout,
+            pipelines: Mutex::new(HashMap::new()),
+        });
+        // First creation always wins (single-threaded); ignore if already set.
+        let _ = GPU.set(gpu.clone());
+        (gpu, surface)
+    }
+
+    /// Pipelines for `format`, building (and caching) them on first request.
+    fn pipelines(&self, format: wgpu::TextureFormat) -> Pipelines {
+        self.pipelines
+            .lock()
+            .unwrap()
+            .entry(format)
+            .or_insert_with(|| Pipelines {
+                sprite: Arc::new(create_pipeline(&self.device, &self.bind_group_layout, format)),
+                mask: Arc::new(create_mask_pipeline(&self.device, &self.mask_layout, format)),
+            })
+            .clone()
+    }
+}
+
+/// Owns the GPU resources for one window's surface and its uploaded skin
+/// textures. The device/queue/sampler/layouts/pipelines live in the shared
+/// [`Gpu`]; only the surface, its config, and per-window textures are unique.
+pub struct Renderer {
+    gpu: Arc<Gpu>,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    /// Pipelines matching `config.format` (cloned handles from the shared `Gpu`).
+    pipelines: Pipelines,
     textures: HashMap<String, TextureEntry>,
     /// Logical skin-space canvas size used to map sprite coords to clip space.
     canvas: (f32, f32),
@@ -140,22 +235,9 @@ impl Renderer {
         canvas_w: f32,
         canvas_h: f32,
     ) -> Self {
-        let instance = wgpu::Instance::default();
-        let surface = instance
-            .create_surface(target)
-            .expect("create wgpu surface");
+        let (gpu, surface) = Gpu::shared(target.into()).await;
 
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::LowPower,
-                force_fallback_adapter: false,
-                compatible_surface: Some(&surface),
-            })
-            .await
-            .expect("no compatible GPU adapter");
-        let (device, queue) = request_device(&adapter).await;
-
-        let caps = surface.get_capabilities(&adapter);
+        let caps = surface.get_capabilities(&gpu.adapter);
         let format = [
             wgpu::TextureFormat::Bgra8Unorm,
             wgpu::TextureFormat::Rgba8Unorm,
@@ -183,24 +265,14 @@ impl Renderer {
             alpha_mode,
             view_formats: vec![],
         };
-        surface.configure(&device, &config);
+        surface.configure(&gpu.device, &config);
 
-        let bind_group_layout = create_bind_group_layout(&device);
-        let pipeline = create_pipeline(&device, &bind_group_layout, format);
-        let mask_layout = create_mask_layout(&device);
-        let mask_pipeline = create_mask_pipeline(&device, &mask_layout, format);
-        let sampler = create_sampler(&device);
-
+        let pipelines = gpu.pipelines(format);
         let mut this = Self {
+            gpu,
             surface,
-            device,
-            queue,
             config,
-            pipeline,
-            mask_pipeline,
-            mask_layout,
-            sampler,
-            bind_group_layout,
+            pipelines,
             textures: HashMap::new(),
             canvas: (canvas_w, canvas_h),
             scene: None,
@@ -214,10 +286,10 @@ impl Renderer {
     /// Upload (or replace) a texture under `key` from tightly-packed RGBA8 bytes.
     pub fn upload_texture(&mut self, key: &str, rgba: &[u8], width: u32, height: u32) {
         let bind_group = Uploader {
-            device: &self.device,
-            queue: &self.queue,
-            layout: &self.bind_group_layout,
-            sampler: &self.sampler,
+            device: &self.gpu.device,
+            queue: &self.gpu.queue,
+            layout: &self.gpu.bind_group_layout,
+            sampler: &self.gpu.sampler,
         }
         .upload(key, rgba, width, height);
         self.textures.insert(
@@ -257,7 +329,7 @@ impl Renderer {
             for &c in &cov[..(w * h) as usize] {
                 rgba.extend_from_slice(&[255, 255, 255, c]);
             }
-            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            let texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("region mask"),
                 size: wgpu::Extent3d {
                     width: w,
@@ -271,7 +343,7 @@ impl Renderer {
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             });
-            self.queue.write_texture(
+            self.gpu.queue.write_texture(
                 texture.as_image_copy(),
                 &rgba,
                 wgpu::TexelCopyBufferLayout {
@@ -302,7 +374,7 @@ impl Renderer {
         }
         self.config.width = width;
         self.config.height = height;
-        self.surface.configure(&self.device, &self.config);
+        self.surface.configure(&self.gpu.device, &self.config);
     }
 
     /// (Re)create the offscreen scene target if its size no longer matches the
@@ -312,7 +384,7 @@ impl Renderer {
         if self.scene.as_ref().is_some_and(|s| s.size == (w, h)) {
             return;
         }
-        let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+        let tex = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("scene"),
             size: wgpu::Extent3d {
                 width: w,
@@ -328,9 +400,9 @@ impl Renderer {
         });
         let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
         // The bind group keeps the texture+view alive (wgpu refcounts).
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let bind_group = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("scene bind group"),
-            layout: &self.bind_group_layout,
+            layout: &self.gpu.bind_group_layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -338,7 +410,7 @@ impl Renderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    resource: wgpu::BindingResource::Sampler(&self.gpu.sampler),
                 },
             ],
         });
@@ -356,7 +428,7 @@ impl Renderer {
         let frame = match self.surface.get_current_texture() {
             Cst::Success(t) | Cst::Suboptimal(t) => t,
             Cst::Outdated | Cst::Lost => {
-                self.surface.configure(&self.device, &self.config);
+                self.surface.configure(&self.gpu.device, &self.config);
                 return;
             }
             other => {
@@ -377,6 +449,7 @@ impl Renderer {
             self.textures.get(k).map(|t| (t.width, t.height))
         });
         let vbuf = self
+            .gpu
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("sprite vertices"),
@@ -386,6 +459,7 @@ impl Renderer {
         // Fullscreen blit quad (clip-space, full-texture uv, untinted).
         let blit = blit_quad();
         let blit_vbuf = self
+            .gpu
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("blit vertices"),
@@ -395,6 +469,7 @@ impl Renderer {
 
         let scene = self.scene.as_ref().expect("scene created above");
         let mut encoder = self
+            .gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("frame encoder"),
@@ -402,7 +477,7 @@ impl Renderer {
         // Pass 1: sprites → scene (1:1, integer pixels — seam-free tiling).
         {
             let mut pass = begin_clear_pass(&mut encoder, &scene.view);
-            pass.set_pipeline(&self.pipeline);
+            pass.set_pipeline(&self.pipelines.sprite);
             pass.set_vertex_buffer(0, vbuf.slice(..));
             for (i, key) in keys.iter().enumerate() {
                 let Some(tex) = self.textures.get(*key) else {
@@ -420,9 +495,9 @@ impl Renderer {
             pass.set_vertex_buffer(0, blit_vbuf.slice(..));
             match &self.region_mask {
                 Some(mask_view) => {
-                    let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    let bind = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("mask blit bind group"),
-                        layout: &self.mask_layout,
+                        layout: &self.gpu.mask_layout,
                         entries: &[
                             wgpu::BindGroupEntry {
                                 binding: 0,
@@ -430,7 +505,7 @@ impl Renderer {
                             },
                             wgpu::BindGroupEntry {
                                 binding: 1,
-                                resource: wgpu::BindingResource::Sampler(&self.sampler),
+                                resource: wgpu::BindingResource::Sampler(&self.gpu.sampler),
                             },
                             wgpu::BindGroupEntry {
                                 binding: 2,
@@ -438,18 +513,18 @@ impl Renderer {
                             },
                         ],
                     });
-                    pass.set_pipeline(&self.mask_pipeline);
+                    pass.set_pipeline(&self.pipelines.mask);
                     pass.set_bind_group(0, &bind, &[]);
                     pass.draw(0..6, 0..1);
                 }
                 None => {
-                    pass.set_pipeline(&self.pipeline);
+                    pass.set_pipeline(&self.pipelines.sprite);
                     pass.set_bind_group(0, &scene.bind_group, &[]);
                     pass.draw(0..6, 0..1);
                 }
             }
         }
-        self.queue.submit(Some(encoder.finish()));
+        self.gpu.queue.submit(Some(encoder.finish()));
         frame.present();
     }
 }
