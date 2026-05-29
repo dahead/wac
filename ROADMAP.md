@@ -55,7 +55,7 @@ Test corpus lives in `skins/` (6 real `.wsz` files). They already expose the thr
 
 **Status:** `render` is now a textured sprite blitter (`Sprite{sheet, src_px, dst_px}` → canvas-space → clip-space); `app/main_window.rs` holds the main-window layout (background + active titlebar + transport/title buttons at classic Winamp coords) and rectangular per-button hit-testing. Mouse press shows the `_ACTIVE` sprite + emits an `Action` (logged; Close exits, Minimize minimizes); title-bar click drags via `drag_window()`. Verified by rendering `base-2.91`, `hitachi`, and `Sony_Esprit` headlessly (`wac --shot <png> [--press <btn>]`, powered by `render::capture_offscreen`) — all show a correct, recognizable main window, and the pressed state visibly differs.
 
-**Deferred from this phase:** window *shape* masking from `region.txt` (irregular skins like `hitachi` show their would-be-transparent areas as opaque); bitmap-font song title / time digits / sliders (volume, balance, position) / mono-stereo / shuffle-repeat — these are display-only and slot in alongside Playback/Burnish.
+**Deferred from this phase:** ~~window *shape* masking from `region.txt`~~ **(done — post-1.0)**: the skin's `normal` polygon is rasterized to a coverage mask, multiplied into the final blit so out-of-shape pixels are transparent, and used to reject clicks outside the shape; bitmap-font song title / time digits / sliders (volume, balance, position) / mono-stereo / shuffle-repeat — these are display-only and slot in alongside Playback/Burnish.
 
 ## Phase 4 — Playback ✅ done
 
@@ -67,7 +67,7 @@ Test corpus lives in `skins/` (6 real `.wsz` files). They already expose the thr
 
 **Build note:** the `audio` crate links ALSA via cpal's `alsa-sys`, which **requires `pkg-config`** at build time (the dev box has `alsa-lib` but was missing `pkgconf`). Install `pkgconf` (Arch) / `pkg-config` (Debian) or `cargo build` fails in `alsa-sys`.
 
-**Deferred:** higher-quality (sinc) resampling, balance slider, EQ (that's **Tone**), file-open dialog for Eject, and the time/bitrate number displays (bitmap fonts — **Burnish**).
+**Deferred:** ~~higher-quality (sinc) resampling~~ **(done — post-1.0: `rubato` windowed-sinc `SincFixedIn`, same-rate bypass)**, balance slider, EQ (that's **Tone**), file-open dialog for Eject, and the time/bitrate number displays (bitmap fonts — **Burnish**).
 
 ## Phase 5 — Tone ✅ done
 
@@ -77,7 +77,7 @@ Test corpus lives in `skins/` (6 real `.wsz` files). They already expose the thr
 
 **Status:** `audio/eq.rs` — 10 RBJ peaking biquads (per channel, DF2T) at Winamp's frequencies + preamp, recomputed on change; runs in the decoder thread as `decode → resample → EQ → buffer`. Engine exposes `set_eq_enabled`/`set_eq_band`/`set_eq_preamp` via atomics + a dirty flag. App now drives **two windows** (`View` abstraction, dispatched by `WindowId`): the EQ window (`app/eq_window.rs`, EQMAIN sprites) has the ON toggle, close, and 11 draggable vertical sliders (preamp + 10 bands, ±12 dB). Verified: EQ DSP unit tests (flat=unity, band boost raises that frequency, disabled=passthrough), EQ window render (`--shot-eq`), and the two-window+audio app runs without panics.
 
-**Deferred:** EQ presets/auto, the graph-curve drawing, balance, and reopening the EQ window after closing it (no main-window EQ toggle button wired yet).
+**Deferred:** ~~EQ presets~~ **(done: 18 built-in presets + `.EQF` load/save via the PRESETS menu)**, ~~the graph-curve drawing~~ **(done: gradient-colored response curve + preamp line in the graph area)**, auto-preset, balance, and reopening the EQ window after closing it (no main-window EQ toggle button wired yet).
 
 ## Phase 6 — Tracklist ✅ done
 
@@ -117,7 +117,7 @@ Test corpus lives in `skins/` (6 real `.wsz` files). They already expose the thr
 
 **Status:** Main display now renders the **song title** (TEXT font, tinted to pledit color, **marquee**-scrolls at ~20 fps), **elapsed time** (NUMBERS digits), the play/pause/stop indicator, and mono/stereo. **Config persistence** (`app/config.rs`, serde+toml at `~/.config/wac/config.toml`): volume, EQ, viz mode, skin, and playlist save on graceful exit and restore on launch (CLI overrides). **Skin hot-swap**: pressing `s` cycles `.wsz` files in the skin's directory, re-uploading textures to all windows. **Shade mode**: the shade button collapses the main window to a 275×14 title bar (`render::set_canvas` + window resize). Verified: `--shot` (title/time/indicators), `--shot-shade`, config load proven end-to-end (config-selected skin loads) + a toml roundtrip test, hot-swap re-uses the verified upload path.
 
-**Deferred:** kbps/kHz numeric readouts; the full shade-mode mini time/title; shade for the EQ/playlist windows; double-click-titlebar to shade; bitmap-font lowercase (the font is uppercase-only by design).
+**Deferred:** kbps/kHz numeric readouts; ~~the full shade-mode mini time/title~~ **(done: scrolling title + MM:SS in the main shade bar)**; ~~shade for the EQ/playlist windows~~ **(done)**; ~~double-click-titlebar to shade~~ **(done on all three windows)**; bitmap-font lowercase (the font is uppercase-only by design).
 
 ## Phase 10 — Conjure ✅ done
 

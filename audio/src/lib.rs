@@ -1,9 +1,9 @@
 //! Audio engine (phase: Playback, then Tone, Spectrum).
 //!
 //! Decodes MP3 via `symphonia` into a ring buffer feeding `cpal` output on a
-//! dedicated decoder thread. Chain order (today): decode → resample → buffer →
-//! output. The EQ, DSP plugins, and the visualizer PCM tap slot into this chain
-//! in later phases.
+//! dedicated decoder thread. Chain order: decode → resample (windowed-sinc) →
+//! EQ → DSP plugins → buffer → output. The visualizer PCM tap reads from the
+//! output callback.
 //!
 //! [`AudioEngine`] lives on the UI thread and sends [`Command`]s to the decoder
 //! thread; volume is a lock-free atomic read directly by the output callback.
@@ -355,7 +355,18 @@ impl AudioEngine {
     }
 }
 
-/// The user plugin directory: `~/.config/wac/plugins/` (honoring `XDG_CONFIG_HOME`).
+/// The user plugin directory: `%APPDATA%\wac\plugins` on Windows, else
+/// `~/.config/wac/plugins/` (honoring `XDG_CONFIG_HOME`).
+#[cfg(windows)]
+fn plugin_dir() -> PathBuf {
+    std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("wac")
+        .join("plugins")
+}
+
+#[cfg(not(windows))]
 fn plugin_dir() -> PathBuf {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)

@@ -395,10 +395,47 @@ pub const SHADE_H: f32 = 14.0;
 const SHADE_CLOSE: (f32, f32, f32, f32) = (264.0, 3.0, 9.0, 9.0);
 const SHADE_TOGGLE: (f32, f32, f32, f32) = (254.0, 3.0, 9.0, 9.0);
 
-/// Sprites for the shade (collapsed) main window: title bar + close/restore.
-pub fn shade_sprites() -> Vec<render::Sprite<'static>> {
+/// Shade-bar mini-display layout (within the 275×14 bar).
+const SHADE_TITLE_X: f32 = 9.0;
+const SHADE_TITLE_Y: f32 = 4.0;
+const SHADE_TITLE_W: f32 = 165.0;
+const SHADE_TIME_X: f32 = 186.0;
+const SHADE_TIME_Y: f32 = 4.0;
+const SHADE_TIME_W: f32 = 60.0;
+
+/// Sprites for the shade (collapsed) main window: title bar, a mini title
+/// marquee + MM:SS time readout, and the close/restore buttons.
+pub fn shade_sprites(d: &Display) -> Vec<render::Sprite<'static>> {
     let mut out = Vec::new();
     push_sprite(&mut out, "MAIN_SHADE_BACKGROUND_SELECTED", 0.0, 0.0);
+
+    // Mini song-title marquee (small text font, tinted like the main display).
+    push_marquee(
+        &mut out,
+        d.title,
+        d.marquee_px,
+        d.title_color,
+        SHADE_TITLE_X,
+        SHADE_TITLE_Y,
+        SHADE_TITLE_W,
+    );
+
+    // Mini time readout "M:SS" (small font), with an optional leading minus.
+    let secs = d.time_secs.min(99 * 60 + 59);
+    let time = if d.time_negative {
+        format!("-{}:{:02}", secs / 60, secs % 60)
+    } else {
+        format!("{}:{:02}", secs / 60, secs % 60)
+    };
+    push_text(
+        &mut out,
+        &time,
+        SHADE_TIME_X,
+        SHADE_TIME_Y,
+        SHADE_TIME_W,
+        d.title_color,
+    );
+
     push_sprite(
         &mut out,
         "MAIN_SHADE_BUTTON",
@@ -506,7 +543,7 @@ pub fn display_sprites(out: &mut Vec<render::Sprite<'static>>, d: &Display) {
     push_sprite(out, stereo, STEREO.0, STEREO.1);
 
     // Song title (marquee, tinted; clipped to the title area).
-    push_marquee(out, d.title, d.marquee_px, d.title_color);
+    push_marquee(out, d.title, d.marquee_px, d.title_color, TITLE_X, TITLE_Y, TITLE_W);
 }
 
 /// Draw a small (bitmap-font) integer left-aligned at `(x, y)`, tinted.
@@ -528,17 +565,20 @@ const DIGIT: [&str; 10] = [
     "DIGIT_8", "DIGIT_9",
 ];
 
-/// Draw the title text in the title area, scrolling if it overflows.
+/// Draw the title text in a `w`-wide area at `(x, y)`, scrolling if it overflows.
 fn push_marquee(
     out: &mut Vec<render::Sprite<'static>>,
     title: &str,
     offset_px: f32,
     tint: [f32; 4],
+    x0: f32,
+    y0: f32,
+    w: f32,
 ) {
     let adv = skin::font::CHAR_W as f32;
     let text_w = title.chars().count() as f32 * adv;
-    if text_w <= TITLE_W {
-        push_text(out, title, TITLE_X, TITLE_Y, TITLE_W, tint);
+    if text_w <= w {
+        push_text(out, title, x0, y0, w, tint);
         return;
     }
     // Scroll: two copies of "title<gap>" so it wraps seamlessly.
@@ -548,16 +588,16 @@ fn push_marquee(
     let off = offset_px.rem_euclid(period_px);
     let looped: String = format!("{title}{gap}{title}{gap}");
     for (i, ch) in looped.chars().enumerate() {
-        let x = TITLE_X + i as f32 * adv - off;
+        let x = x0 + i as f32 * adv - off;
         // Hard-clip at glyph boundaries to the title area.
-        if x < TITLE_X - adv || x >= TITLE_X + TITLE_W {
+        if x < x0 - adv || x >= x0 + w {
             continue;
         }
         let (gx, gy, gw, gh) = skin::font::glyph(ch);
         out.push(render::Sprite {
             sheet: skin::font::SHEET,
             src: [gx as f32, gy as f32, gw as f32, gh as f32],
-            dst: [x, TITLE_Y, gw as f32, gh as f32],
+            dst: [x, y0, gw as f32, gh as f32],
             tint,
         });
     }

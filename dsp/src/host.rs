@@ -1,11 +1,20 @@
 //! The plugin chain host: holds plugins (built-in or loaded), runs the enabled
-//! ones in order, and loads external `.so` plugins.
+//! ones in order, and loads external dynamic-library plugins (`.so` on Linux,
+//! `.dll` on Windows, `.dylib` on macOS).
 
 use std::path::Path;
 
 use libloading::{Library, Symbol};
 
 use crate::DspPlugin;
+
+/// Native dynamic-library extension for plugins on this platform.
+#[cfg(windows)]
+const PLUGIN_EXT: &str = "dll";
+#[cfg(target_os = "macos")]
+const PLUGIN_EXT: &str = "dylib";
+#[cfg(all(unix, not(target_os = "macos")))]
+const PLUGIN_EXT: &str = "so";
 
 /// Symbol that `export_plugin!` defines in a plugin cdylib.
 const CREATE_SYMBOL: &[u8] = b"wac_dsp_create";
@@ -45,14 +54,18 @@ impl DspHost {
         });
     }
 
-    /// Load every `.so` in `dir` as a plugin. Missing dir / bad plugins are skipped.
+    /// Load every native plugin library ([`PLUGIN_EXT`]) in `dir`. Missing dir /
+    /// bad plugins are skipped.
     pub fn load_dir(&mut self, dir: &Path) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.extension().is_some_and(|e| e == "so") {
+            if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case(PLUGIN_EXT))
+            {
                 // SAFETY: loading user-supplied native code from the plugin dir;
                 // see `load_plugin`'s safety docs (built against this dsp crate).
                 match unsafe { load_plugin(&path) } {

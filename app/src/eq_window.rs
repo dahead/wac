@@ -25,15 +25,26 @@ const ON: (f32, f32, f32, f32) = (14.0, 18.0, 26.0, 12.0);
 const PRESETS: (f32, f32, f32, f32) = (217.0, 18.0, 44.0, 12.0);
 const CLOSE: (f32, f32, f32, f32) = (264.0, 3.0, 9.0, 9.0);
 
+/// The response-curve graph area (classic Winamp: 113×19 at (86, 17)), between
+/// the title-bar buttons and the slider row.
+const GRAPH: (f32, f32, f32, f32) = (86.0, 17.0, 113.0, 19.0);
+
 /// What's under the cursor in the EQ window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hit {
     On,
     Presets,
     Close,
+    /// Toggle shade (collapsed) mode — the restore button in the shade bar.
+    Shade,
     /// Slider index (0 = preamp, 1..=10 = bands).
     Slider(usize),
 }
+
+/// Window height when the EQ is shaded (collapsed to its title bar).
+pub const SHADE_H: f32 = 14.0;
+const SHADE_RESTORE: (f32, f32, f32, f32) = (254.0, 3.0, 9.0, 9.0);
+const SHADE_CLOSE: (f32, f32, f32, f32) = (264.0, 3.0, 9.0, 9.0);
 
 /// The classic Winamp 10-band EQ presets (band gains in dB, low→high). Applied
 /// values are clamped to ±[`GAIN_RANGE`]. Bands: 60, 170, 310, 600, 1k, 3k, 6k,
@@ -155,6 +166,26 @@ pub fn hit_test(x: f32, y: f32) -> Option<Hit> {
     None
 }
 
+/// Sprites for the shaded (collapsed) EQ window: title bar + restore/close.
+pub fn shade_sprites() -> Vec<render::Sprite<'static>> {
+    let mut out = Vec::new();
+    push(&mut out, "EQ_TITLE_BAR_SELECTED", 0.0, 0.0);
+    push(&mut out, "EQ_MAXIMIZE_BUTTON_ACTIVE", SHADE_RESTORE.0, SHADE_RESTORE.1);
+    push(&mut out, "EQ_CLOSE_BUTTON", SHADE_CLOSE.0, SHADE_CLOSE.1);
+    out
+}
+
+/// Hit-test the shaded EQ title bar. `None` means a title-bar drag.
+pub fn shade_hit_test(x: f32, y: f32) -> Option<Hit> {
+    if in_rect(x, y, SHADE_CLOSE) {
+        Some(Hit::Close)
+    } else if in_rect(x, y, SHADE_RESTORE) {
+        Some(Hit::Shade)
+    } else {
+        None
+    }
+}
+
 /// Map a cursor y (over a slider) to a gain in dB, centering the thumb on the cursor.
 pub fn gain_from_y(y: f32) -> f32 {
     let thumb_top = y - THUMB_H / 2.0;
@@ -163,11 +194,16 @@ pub fn gain_from_y(y: f32) -> f32 {
 }
 
 /// The sprites composing the EQ window for the current state.
-pub fn frame_sprites(ui: &Ui) -> Vec<render::Sprite<'static>> {
-    let mut out = Vec::with_capacity(SLIDERS + 4);
+///
+/// `graph_colors` is the skin's top→bottom line gradient
+/// ([`skin::Skin::eq_graph_colors`]); an empty slice falls back to a flat green.
+pub fn frame_sprites(ui: &Ui, graph_colors: &[[f32; 4]]) -> Vec<render::Sprite<'static>> {
+    let mut out = Vec::with_capacity(SLIDERS + GRAPH.2 as usize + 8);
 
     push(&mut out, "EQ_WINDOW_BACKGROUND", 0.0, 0.0);
     push(&mut out, "EQ_TITLE_BAR_SELECTED", 0.0, 0.0);
+
+    push_graph(&mut out, ui, graph_colors);
 
     let on_sprite = if ui.enabled {
         "EQ_ON_BUTTON_SELECTED"
@@ -195,6 +231,68 @@ pub fn frame_sprites(ui: &Ui) -> Vec<render::Sprite<'static>> {
     }
     out
 }
+
+/// Draw the EQ response curve (and preamp line) into the graph area.
+///
+/// The 10 band gains are linearly interpolated across the graph's width and
+/// mapped to vertical rows (top = +[`GAIN_RANGE`], bottom = −[`GAIN_RANGE`]).
+/// Each column is colored by its row from `colors` (Winamp's gradient), and
+/// consecutive columns are joined vertically so the line stays continuous.
+fn push_graph(out: &mut Vec<render::Sprite<'static>>, ui: &Ui, colors: &[[f32; 4]]) {
+    let (gx, gy, gw, gh) = GRAPH;
+    let cols = gw as usize;
+    let rows = gh as i32;
+    let color_at = |row: i32| -> [f32; 4] {
+        if colors.is_empty() {
+            return [0.0, 0.8, 0.2, 1.0]; // flat green fallback
+        }
+        let idx = (row.clamp(0, rows - 1) as usize) * colors.len() / rows.max(1) as usize;
+        colors[idx.min(colors.len() - 1)]
+    };
+    // Map a column [0, cols) to an interpolated band gain (dB).
+    let gain_at = |col: usize| -> f32 {
+        let t = if cols > 1 {
+            col as f32 / (cols - 1) as f32
+        } else {
+            0.0
+        };
+        let pos = t * (BANDS_LAST as f32);
+        let i = pos.floor() as usize;
+        let frac = pos - i as f32;
+        let a = ui.gains_db[i.min(BANDS_LAST)];
+        let b = ui.gains_db[(i + 1).min(BANDS_LAST)];
+        a + (b - a) * frac
+    };
+    let row_for = |db: f32| -> i32 {
+        let f = ((GAIN_RANGE - db) / (2.0 * GAIN_RANGE)).clamp(0.0, 1.0);
+        (f * (rows - 1) as f32).round() as i32
+    };
+
+    // Preamp reference line across the graph (skin sprite if present).
+    let preamp_row = row_for(ui.preamp_db);
+    if skin::find_sprite("EQ_PREAMP_LINE").is_some() {
+        push(out, "EQ_PREAMP_LINE", gx, gy + preamp_row as f32);
+    }
+
+    let mut prev: Option<i32> = None;
+    for col in 0..cols {
+        let row = row_for(gain_at(col));
+        let (lo, hi) = match prev {
+            Some(p) => (p.min(row), p.max(row)),
+            None => (row, row),
+        };
+        for r in lo..=hi {
+            out.push(render::Sprite::fill(
+                [gx + col as f32, gy + r as f32, 1.0, 1.0],
+                color_at(r),
+            ));
+        }
+        prev = Some(row);
+    }
+}
+
+/// Index of the last EQ band (the gain arrays are `[f32; 10]`).
+const BANDS_LAST: usize = 9;
 
 fn push(out: &mut Vec<render::Sprite<'static>>, name: &str, x: f32, y: f32) {
     if let Some((file, s)) = skin::find_sprite(name) {

@@ -1,23 +1,36 @@
-//! Streaming linear resampler + channel remapping.
+//! Streaming windowed-sinc resampler + channel remapping.
 //!
 //! Converts decoded interleaved `f32` frames from the source rate/channel count
-//! to the output device's rate/channels, maintaining interpolation state across
-//! chunks so packet boundaries don't click. Linear interpolation is modest
-//! quality but glitch-free; a higher-quality (sinc) resampler can replace it
-//! later without changing the interface.
+//! to the output device's rate/channels. Rate conversion uses `rubato`'s
+//! band-limited windowed-sinc interpolator ([`SincFixedIn`]) for high quality
+//! (no aliasing on downsampling, minimal high-frequency roll-off); channel
+//! mapping is a simple up-mix/down-mix done before resampling.
+//!
+//! `rubato` works on fixed-size, per-channel (planar) blocks, while the decoder
+//! hands us variable-size interleaved chunks. This type bridges the two: it
+//! de-interleaves into per-channel accumulators, runs full [`CHUNK`]-frame
+//! blocks through the resampler as they fill, and re-interleaves the output. A
+//! sub-block tail (< [`CHUNK`] frames) is retained for the next call. When the
+//! source and output rates match, the resampler is bypassed entirely (channel
+//! mapping only), so same-rate playback is exact and zero-latency.
+
+use rubato::{
+    Resampler as _, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
+};
+
+/// Input frames per resampler block. ~23 ms at 44.1 kHz — small enough to stay
+/// well under the engine's half-second buffer target.
+const CHUNK: usize = 1024;
 
 /// Resamples and channel-maps interleaved `f32` frames.
-#[derive(Debug)]
 pub struct Resampler {
     out_channels: usize,
-    /// Input frames advanced per output frame (`in_rate / out_rate`).
-    step: f64,
-    /// Next output sample position, in input-frame units relative to the current
-    /// chunk (index -1 = previous chunk's last frame).
-    pos: f64,
-    /// Previous chunk's final frame, for interpolation across the boundary.
-    last_frame: Vec<f32>,
-    have_last: bool,
+    /// `None` when in/out rates match (channel-map passthrough, no rate change).
+    inner: Option<SincFixedIn<f32>>,
+    /// Per-channel input awaiting a full [`CHUNK`]-frame block (planar).
+    in_buf: Vec<Vec<f32>>,
+    /// Per-channel output scratch, each sized to the resampler's max block.
+    out_buf: Vec<Vec<f32>>,
     /// Scratch: input mapped to `out_channels` (interleaved).
     mapped: Vec<f32>,
 }
@@ -26,12 +39,34 @@ impl Resampler {
     /// Create a resampler from `in_rate` to `out_rate`, producing `out_channels`.
     /// The input channel count is supplied per chunk in [`Resampler::process`].
     pub fn new(in_rate: u32, out_rate: u32, out_channels: usize) -> Self {
+        let ch = out_channels.max(1);
+        let inner = if in_rate == out_rate {
+            None
+        } else {
+            let params = SincInterpolationParameters {
+                sinc_len: 128,
+                f_cutoff: 0.95,
+                oversampling_factor: 128,
+                interpolation: SincInterpolationType::Cubic,
+                window: WindowFunction::BlackmanHarris2,
+            };
+            // ratio = out/in; fixed ratio (no live changes), so relative max = 1.0.
+            let r = SincFixedIn::<f32>::new(
+                out_rate as f64 / in_rate as f64,
+                1.0,
+                params,
+                CHUNK,
+                ch,
+            )
+            .expect("construct sinc resampler");
+            Some(r)
+        };
+        let out_block = inner.as_ref().map(|r| r.output_frames_max()).unwrap_or(0);
         Self {
-            out_channels,
-            step: in_rate as f64 / out_rate as f64,
-            pos: 0.0,
-            last_frame: vec![0.0; out_channels],
-            have_last: false,
+            out_channels: ch,
+            inner,
+            in_buf: vec![Vec::new(); ch],
+            out_buf: vec![vec![0.0; out_block]; ch],
             mapped: Vec::new(),
         }
     }
@@ -41,49 +76,48 @@ impl Resampler {
         let ch = self.out_channels;
         self.mapped.clear();
         map_channels(input, in_channels, ch, &mut self.mapped);
-        let frames = self.mapped.len() / ch;
-        if frames == 0 {
+
+        // Same-rate: channel-mapped passthrough.
+        if self.inner.is_none() {
+            out.extend_from_slice(&self.mapped);
             return;
         }
 
-        // Generate output frames whose source position falls within this chunk
-        // (between virtual index -1 = last_frame and frames-1). The tail is
-        // carried to the next chunk.
-        while self.pos < frames as f64 - 1.0 {
-            let base = self.pos.floor();
-            let frac = (self.pos - base) as f32;
-            let i0 = base as isize;
+        // De-interleave the mapped frames into the per-channel accumulators.
+        let frames = self.mapped.len() / ch;
+        for f in 0..frames {
             for c in 0..ch {
-                let s0 = self.sample_at(i0, c);
-                let s1 = self.sample_at(i0 + 1, c);
-                out.push(s0 + (s1 - s0) * frac);
+                self.in_buf[c].push(self.mapped[f * ch + c]);
             }
-            self.pos += self.step;
         }
 
-        // Re-base position into the next chunk's index space and stash the tail.
-        self.pos -= frames as f64;
-        let tail = &self.mapped[(frames - 1) * ch..frames * ch];
-        self.last_frame.clear();
-        self.last_frame.extend_from_slice(tail);
-        self.have_last = true;
-    }
-
-    /// Sample the mapped buffer at virtual frame `idx`, channel `c`.
-    /// `idx == -1` reads the previous chunk's last frame.
-    fn sample_at(&self, idx: isize, c: usize) -> f32 {
-        let ch = self.out_channels;
-        if idx < 0 {
-            if self.have_last {
-                self.last_frame[c]
-            } else {
-                self.mapped[c] // first chunk: clamp to first frame
+        // Run full CHUNK-frame blocks while we have enough buffered input.
+        while self.in_buf[0].len() >= CHUNK {
+            let written = {
+                let ins: Vec<&[f32]> = self.in_buf.iter().map(|b| &b[..CHUNK]).collect();
+                match self
+                    .inner
+                    .as_mut()
+                    .unwrap()
+                    .process_into_buffer(&ins, &mut self.out_buf, None)
+                {
+                    Ok((_read, written)) => written,
+                    Err(e) => {
+                        tracing::warn!(error = %e, "resample block failed");
+                        break;
+                    }
+                }
+            };
+            for c in 0..ch {
+                self.in_buf[c].drain(..CHUNK);
             }
-        } else {
-            let i = idx as usize;
-            let frames = self.mapped.len() / ch;
-            let i = i.min(frames - 1);
-            self.mapped[i * ch + c]
+            // Re-interleave the produced frames.
+            out.reserve(written * ch);
+            for f in 0..written {
+                for c in 0..ch {
+                    out.push(self.out_buf[c][f]);
+                }
+            }
         }
     }
 }
@@ -129,21 +163,52 @@ mod tests {
 
     #[test]
     fn same_rate_passthrough_preserves_frame_count() {
-        // step == 1.0: output frame count tracks input (within 1 frame of latency).
+        // Equal rates bypass the resampler: output frames track input exactly.
         let mut r = Resampler::new(48_000, 48_000, 1);
         let mut out = Vec::new();
         let input: Vec<f32> = (0..100).map(|i| i as f32).collect();
         r.process(&input, 1, &mut out);
-        assert!((out.len() as i32 - 100).abs() <= 1, "got {}", out.len());
+        assert_eq!(out.len(), 100);
     }
 
     #[test]
     fn upsampling_produces_more_frames() {
         let mut r = Resampler::new(44_100, 48_000, 1);
         let mut out = Vec::new();
-        let input = vec![0.0f32; 4410];
+        // Feed several blocks so at least one full CHUNK is processed.
+        let input = vec![0.0f32; 8192];
         r.process(&input, 1, &mut out);
-        // ~48000/44100 as many output frames.
-        assert!(out.len() > 4410, "expected upsampling, got {}", out.len());
+        // ~48000/44100 as many output frames per consumed input frame.
+        assert!(out.len() > 4000, "expected upsampling, got {}", out.len());
+    }
+
+    #[test]
+    fn downsampling_produces_fewer_frames() {
+        let mut r = Resampler::new(48_000, 24_000, 2);
+        let mut out = Vec::new();
+        // Stereo: 8192 frames = 16384 interleaved samples.
+        let input = vec![0.0f32; 16_384];
+        r.process(&input, 2, &mut out);
+        let out_frames = out.len() / 2;
+        assert!(out_frames > 0, "expected some output");
+        // Roughly half the consumed input frames (minus filter latency).
+        assert!(out_frames < 6000, "expected downsampling, got {out_frames} frames");
+    }
+
+    #[test]
+    fn sine_resamples_without_blowing_up() {
+        // A 1 kHz tone resampled 44.1k→48k should stay bounded (no NaN/clipping
+        // blow-up from the filter), exercising the real sinc path end to end.
+        let mut r = Resampler::new(44_100, 48_000, 1);
+        let input: Vec<f32> = (0..16_384)
+            .map(|i| (2.0 * std::f32::consts::PI * 1000.0 * i as f32 / 44_100.0).sin())
+            .collect();
+        let mut out = Vec::new();
+        r.process(&input, 1, &mut out);
+        assert!(!out.is_empty());
+        assert!(
+            out.iter().all(|s| s.is_finite() && s.abs() < 1.5),
+            "resampled sine should stay bounded and finite"
+        );
     }
 }

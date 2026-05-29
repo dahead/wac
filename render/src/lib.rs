@@ -88,6 +88,10 @@ pub struct Renderer {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     pipeline: wgpu::RenderPipeline,
+    /// Masked scene→surface blit pipeline + its layout, used when a region mask
+    /// is set (so out-of-shape pixels become transparent).
+    mask_pipeline: wgpu::RenderPipeline,
+    mask_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     bind_group_layout: wgpu::BindGroupLayout,
     textures: HashMap<String, TextureEntry>,
@@ -95,6 +99,8 @@ pub struct Renderer {
     canvas: (f32, f32),
     /// Cached offscreen scene target, re-created when the canvas size changes.
     scene: Option<SceneTarget>,
+    /// Region coverage mask (texture view), or `None` for a rectangular window.
+    region_mask: Option<wgpu::TextureView>,
 }
 
 impl std::fmt::Debug for Renderer {
@@ -181,6 +187,8 @@ impl Renderer {
 
         let bind_group_layout = create_bind_group_layout(&device);
         let pipeline = create_pipeline(&device, &bind_group_layout, format);
+        let mask_layout = create_mask_layout(&device);
+        let mask_pipeline = create_mask_pipeline(&device, &mask_layout, format);
         let sampler = create_sampler(&device);
 
         let mut this = Self {
@@ -189,11 +197,14 @@ impl Renderer {
             queue,
             config,
             pipeline,
+            mask_pipeline,
+            mask_layout,
             sampler,
             bind_group_layout,
             textures: HashMap::new(),
             canvas: (canvas_w, canvas_h),
             scene: None,
+            region_mask: None,
         };
         // Built-in 1×1 white pixel for tinted solid fills.
         this.upload_texture(WHITE, &[255, 255, 255, 255], 1, 1);
@@ -228,6 +239,60 @@ impl Renderer {
     /// The logical canvas size that sprite coordinates currently map into.
     pub fn canvas(&self) -> (f32, f32) {
         self.canvas
+    }
+
+    /// Set (or clear) the window-shape coverage mask. `coverage` is one byte per
+    /// pixel of a `w × h` grid (`255` inside the shape, `0` outside); the scene
+    /// is multiplied by it on the final blit, so out-of-shape pixels render fully
+    /// transparent and the compositor shapes the window. `None` clears it (the
+    /// window is rectangular again).
+    pub fn set_region_mask(&mut self, coverage: Option<(&[u8], u32, u32)>) {
+        self.region_mask = coverage.and_then(|(cov, w, h)| {
+            if cov.len() < (w * h) as usize {
+                return None;
+            }
+            // Expand coverage to RGBA8 (white, alpha = coverage) so the existing
+            // uploader can handle it; the shader reads the alpha channel.
+            let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+            for &c in &cov[..(w * h) as usize] {
+                rgba.extend_from_slice(&[255, 255, 255, c]);
+            }
+            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("region mask"),
+                size: wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            self.queue.write_texture(
+                texture.as_image_copy(),
+                &rgba,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(4 * w),
+                    rows_per_image: Some(h),
+                },
+                wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+            );
+            // The view keeps the texture alive (wgpu refcounts resources).
+            Some(texture.create_view(&wgpu::TextureViewDescriptor::default()))
+        });
+    }
+
+    /// Whether a region mask is currently applied.
+    pub fn has_region_mask(&self) -> bool {
+        self.region_mask.is_some()
     }
 
     /// Reconfigure the surface after a window resize.
@@ -348,13 +413,41 @@ impl Renderer {
                 pass.draw(base..base + 6, 0..1);
             }
         }
-        // Pass 2: scene → surface (one continuous texture, scaled to fit).
+        // Pass 2: scene → surface (one continuous texture, scaled to fit). With a
+        // region mask, use the masking pipeline so out-of-shape pixels go clear.
         {
             let mut pass = begin_clear_pass(&mut encoder, &surf_view);
-            pass.set_pipeline(&self.pipeline);
             pass.set_vertex_buffer(0, blit_vbuf.slice(..));
-            pass.set_bind_group(0, &scene.bind_group, &[]);
-            pass.draw(0..6, 0..1);
+            match &self.region_mask {
+                Some(mask_view) => {
+                    let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("mask blit bind group"),
+                        layout: &self.mask_layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::TextureView(&scene.view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::Sampler(&self.sampler),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: wgpu::BindingResource::TextureView(mask_view),
+                            },
+                        ],
+                    });
+                    pass.set_pipeline(&self.mask_pipeline);
+                    pass.set_bind_group(0, &bind, &[]);
+                    pass.draw(0..6, 0..1);
+                }
+                None => {
+                    pass.set_pipeline(&self.pipeline);
+                    pass.set_bind_group(0, &scene.bind_group, &[]);
+                    pass.draw(0..6, 0..1);
+                }
+            }
         }
         self.queue.submit(Some(encoder.finish()));
         frame.present();
@@ -372,6 +465,27 @@ pub fn capture_offscreen(
     sprites: &[Sprite],
 ) -> Vec<u8> {
     pollster::block_on(capture_async(canvas_w, canvas_h, textures, sprites))
+}
+
+/// Like [`capture_offscreen`], but multiplies the result by a `canvas_w ×
+/// canvas_h` coverage mask (one byte per pixel, `255` inside the window shape).
+/// Out-of-shape pixels become transparent — a headless preview of the same
+/// shaping the live renderer does via [`Renderer::set_region_mask`].
+pub fn capture_offscreen_masked(
+    canvas_w: u32,
+    canvas_h: u32,
+    textures: &[(&str, &[u8], u32, u32)],
+    sprites: &[Sprite],
+    coverage: &[u8],
+) -> Vec<u8> {
+    let mut rgba = capture_offscreen(canvas_w, canvas_h, textures, sprites);
+    for (px, &c) in rgba.chunks_exact_mut(4).zip(coverage) {
+        let f = c as u32;
+        for ch in px {
+            *ch = (*ch as u32 * f / 255) as u8;
+        }
+    }
+    rgba
 }
 
 async fn capture_async(
@@ -544,6 +658,26 @@ fn create_pipeline(
     bind_group_layout: &wgpu::BindGroupLayout,
     format: wgpu::TextureFormat,
 ) -> wgpu::RenderPipeline {
+    build_pipeline(device, bind_group_layout, format, "fs_main", "sprite pipeline")
+}
+
+/// Pipeline for the masked scene→surface blit (`fs_mask`); takes a 3-binding
+/// layout (scene texture, sampler, mask texture).
+fn create_mask_pipeline(
+    device: &wgpu::Device,
+    mask_layout: &wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    build_pipeline(device, mask_layout, format, "fs_mask", "mask blit pipeline")
+}
+
+fn build_pipeline(
+    device: &wgpu::Device,
+    bind_group_layout: &wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat,
+    fs_entry: &str,
+    label: &str,
+) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("sprite shader"),
         source: wgpu::ShaderSource::Wgsl(SHADER.into()),
@@ -559,7 +693,7 @@ fn create_pipeline(
         attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4],
     };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("sprite pipeline"),
+        label: Some(label),
         layout: Some(&layout),
         vertex: wgpu::VertexState {
             module: &shader,
@@ -569,7 +703,7 @@ fn create_pipeline(
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader,
-            entry_point: Some("fs_main"),
+            entry_point: Some(fs_entry),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
                 blend: Some(wgpu::BlendState::ALPHA_BLENDING),
@@ -582,6 +716,33 @@ fn create_pipeline(
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
         cache: None,
+    })
+}
+
+/// Bind-group layout for the masked blit: scene texture, sampler, mask texture.
+fn create_mask_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    let tex = |binding| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    };
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("mask blit layout"),
+        entries: &[
+            tex(0),
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            tex(2),
+        ],
     })
 }
 
@@ -771,10 +932,20 @@ fn vs_main(
 
 @group(0) @binding(0) var tex: texture_2d<f32>;
 @group(0) @binding(1) var samp: sampler;
+@group(0) @binding(2) var mask_tex: texture_2d<f32>;
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     return textureSample(tex, samp, in.uv) * in.color;
+}
+
+// Scene→surface blit that also multiplies by a region coverage mask: pixels
+// outside the window polygon (mask alpha 0) become fully transparent.
+@fragment
+fn fs_mask(in: VsOut) -> @location(0) vec4<f32> {
+    let scene = textureSample(tex, samp, in.uv);
+    let cover = textureSample(mask_tex, samp, in.uv).a;
+    return scene * cover;
 }
 "#;
 
@@ -801,6 +972,181 @@ mod tests {
         assert_eq!(at(3, 0), [0, 255, 0, 255], "top-right should be green");
         assert_eq!(at(0, 3), [0, 0, 255, 255], "bottom-left should be blue");
         assert_eq!(at(3, 3), [255, 255, 255, 255], "bottom-right should be white");
+    }
+
+    /// A masked blit must zero out pixels where the mask alpha is 0 and keep
+    /// pixels where it's 255. Guards the `fs_mask` shader + mask pipeline used by
+    /// region shaping. Skips silently if no GPU adapter is available.
+    #[test]
+    fn mask_blit_clips_to_coverage() {
+        let Some(px) = pollster::block_on(masked_blit_2x2()) else {
+            eprintln!("no GPU adapter; skipping mask test");
+            return;
+        };
+        let at = |x: usize, y: usize| {
+            let i = (y * 2 + x) * 4;
+            [px[i], px[i + 1], px[i + 2], px[i + 3]]
+        };
+        // Scene is white everywhere; mask covers only the top-left texel.
+        assert_eq!(at(0, 0), [255, 255, 255, 255], "covered texel kept");
+        assert_eq!(at(1, 0), [0, 0, 0, 0], "uncovered texel cleared");
+        assert_eq!(at(1, 1), [0, 0, 0, 0], "uncovered texel cleared");
+    }
+
+    /// Blit a 2×2 white scene through a 2×2 mask (TL covered, rest clear).
+    async fn masked_blit_2x2() -> Option<Vec<u8>> {
+        let instance = wgpu::Instance::default();
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions::default())
+            .await
+            .ok()?;
+        let (device, queue) = request_device(&adapter).await;
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mask_layout = create_mask_layout(&device);
+        let pipeline = create_mask_pipeline(&device, &mask_layout, format);
+        let sampler = create_sampler(&device);
+
+        // Scene: all white opaque.
+        let scene_tex = make_view(&device, &queue, &[255; 16], 2, 2);
+        // Mask: TL alpha 255, others 0 (rgb irrelevant, shader reads .a).
+        #[rustfmt::skip]
+        let mask_rgba: [u8; 16] = [
+            255, 255, 255, 255,   0, 0, 0, 0,
+            0, 0, 0, 0,           0, 0, 0, 0,
+        ];
+        let mask_view = make_view(&device, &queue, &mask_rgba, 2, 2);
+
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &mask_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&scene_tex),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&mask_view),
+                },
+            ],
+        });
+
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("mask target"),
+            size: wgpu::Extent3d {
+                width: 2,
+                height: 2,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let verts = blit_quad();
+        let vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: bytemuck::cast_slice(&verts),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let padded = (2u32 * 4).div_ceil(align) * align;
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (padded * 2) as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        {
+            let mut pass = begin_clear_pass(&mut encoder, &target_view);
+            pass.set_pipeline(&pipeline);
+            pass.set_vertex_buffer(0, vbuf.slice(..));
+            pass.set_bind_group(0, &bind, &[]);
+            pass.draw(0..6, 0..1);
+        }
+        encoder.copy_texture_to_buffer(
+            target.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(2),
+                },
+            },
+            wgpu::Extent3d {
+                width: 2,
+                height: 2,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit(Some(encoder.finish()));
+        let slice = readback.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("poll");
+        rx.recv().expect("map channel").expect("map readback");
+        let data = slice.get_mapped_range();
+        let mut out = Vec::with_capacity(16);
+        for row in 0..2 {
+            let start = (row * padded) as usize;
+            out.extend_from_slice(&data[start..start + 8]);
+        }
+        drop(data);
+        readback.unmap();
+        Some(out)
+    }
+
+    /// Upload RGBA bytes as a sampled texture view (for the mask test).
+    fn make_view(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        rgba: &[u8],
+        w: u32,
+        h: u32,
+    ) -> wgpu::TextureView {
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            tex.as_image_copy(),
+            rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4 * w),
+                rows_per_image: Some(h),
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+        tex.create_view(&wgpu::TextureViewDescriptor::default())
     }
 
     /// Render a 2×2 colored scene, blit it onto a 4×4 target, and read it back.

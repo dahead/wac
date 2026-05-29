@@ -106,3 +106,28 @@ fn real_region_parses_into_polygons() {
     );
     assert_eq!(normal[0][0], (0, 0));
 }
+
+#[test]
+fn region_coverage_mask_shapes_real_skins() {
+    // Winamp5_Classified has rounded corners (stepped polygons), so its 275×116
+    // coverage mask must leave the very corners uncovered while the centre is in.
+    let skin = Skin::load(skins_dir().join("Winamp5_Classified_v5.5.wsz")).unwrap();
+    let mask = skin
+        .region
+        .coverage_mask("normal", 275, 116)
+        .expect("Classified defines a Normal region");
+    let at = |x: u32, y: u32| mask[(y * 275 + x) as usize];
+    assert_eq!(at(137, 58), 255, "window centre is inside the shape");
+    assert_eq!(at(0, 0), 0, "top-left corner is carved out (rounded)");
+    let carved = mask.iter().filter(|&&c| c == 0).count();
+    assert!(carved > 0, "rounded corners should carve some pixels");
+    assert!(
+        carved < mask.len() / 2,
+        "most of the window should still be inside"
+    );
+
+    // base-2.91's region.txt is entirely commented out ⇒ no polygons ⇒ no mask
+    // (rectangular fallback).
+    let plain = Skin::load(skins_dir().join("base-2.91.wsz")).unwrap();
+    assert!(plain.region.coverage_mask("normal", 275, 116).is_none());
+}
