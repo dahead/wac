@@ -1,4 +1,5 @@
-//! Persisted player state: `~/.config/wac/config.toml`.
+//! Persisted player state: `~/.config/wac/config.toml` (`%APPDATA%\wac\config.toml`
+//! on Windows).
 //!
 //! Saved on exit and restored on launch (CLI arguments take precedence for the
 //! skin and playlist).
@@ -84,6 +85,17 @@ impl Config {
     }
 }
 
+/// The per-user config directory: `%APPDATA%\wac` on Windows, else
+/// `$XDG_CONFIG_HOME/wac` (falling back to `$HOME/.config/wac`).
+#[cfg(windows)]
+fn config_dir() -> PathBuf {
+    std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("wac")
+}
+
+#[cfg(not(windows))]
 fn config_dir() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)

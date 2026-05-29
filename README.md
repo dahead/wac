@@ -85,6 +85,20 @@ make install
 cargo run -p app
 ```
 
+### Windows
+
+`wac` also builds natively on Windows (audio via WASAPI, rendering via DX12/Vulkan —
+no ALSA/`pkg-config` needed). With the Rust **MSVC** toolchain installed, from the repo
+root in PowerShell:
+
+```powershell
+pwsh scripts/build.ps1      # release build -> target\release\wac.exe
+pwsh scripts/package.ps1    # zip exe + skins + plugin -> dist\wac-<ver>-x86_64-windows.zip
+```
+
+Config lives in `%APPDATA%\wac\config.toml`; drop extra `.wsz` skins next to the exe
+and DSP plugin `.dll`s in `%APPDATA%\wac\plugins\`.
+
 ---
 
 ## Running

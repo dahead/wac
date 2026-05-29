@@ -244,6 +244,30 @@ pub fn fmt_time(secs: f64) -> String {
     }
 }
 
+/// Window height when the playlist is shaded (collapsed to its title bar).
+pub const SHADE_H: f32 = TITLEBAR_H;
+
+/// Sprites for the shaded (collapsed) playlist: just the title-bar row, tiled to
+/// width `w`. The close-button graphic is baked into the top-right corner.
+pub fn shade_sprites(w: f32) -> Vec<Sprite<'static>> {
+    let mut out = Vec::new();
+    tile_h(&mut out, "PLAYLIST_TOP_TILE_SELECTED", 0.0, w, 0.0);
+    push(&mut out, "PLAYLIST_TOP_LEFT_SELECTED", 0.0, 0.0);
+    push(&mut out, "PLAYLIST_TITLE_BAR_SELECTED", (w - 100.0) / 2.0, 0.0);
+    push(&mut out, "PLAYLIST_TOP_RIGHT_CORNER_SELECTED", w - 25.0, 0.0);
+    out
+}
+
+/// Hit-test the shaded playlist title bar: close button, else a title-bar drag.
+pub fn shade_hit_test(x: f32, y: f32, w: f32) -> Option<Hit> {
+    let r = close_rect(w);
+    if x >= r.0 && x < r.0 + r.2 && y >= r.1 && y < r.1 + r.3 {
+        Some(Hit::Close)
+    } else {
+        Some(Hit::TitleBar)
+    }
+}
+
 /// What (if anything) is under `(x, y)` in a window of size `(w, h)`.
 pub fn hit_test(x: f32, y: f32, w: f32, h: f32) -> Option<Hit> {
     let in_rect = |r: (f32, f32, f32, f32)| x >= r.0 && x < r.0 + r.2 && y >= r.1 && y < r.1 + r.3;

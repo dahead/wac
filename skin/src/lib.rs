@@ -118,6 +118,29 @@ impl Skin {
     pub fn bitmap(&self, file: &str) -> Option<&Bitmap> {
         self.bitmaps.get(file)
     }
+
+    /// The EQ graph's vertical line-color gradient (top→bottom), sampled from the
+    /// `EQ_GRAPH_LINE_COLORS` strip in EQMAIN. Used to color the response curve
+    /// like Winamp (red at the extremes, green through the middle). Empty if the
+    /// skin lacks the sheet, so the caller can fall back to a flat color.
+    pub fn eq_graph_colors(&self) -> Vec<[u8; 4]> {
+        let Some((file, s)) = find_sprite("EQ_GRAPH_LINE_COLORS") else {
+            return Vec::new();
+        };
+        let Some(bmp) = self.bitmap(file) else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(s.height as usize);
+        for row in 0..s.height {
+            let (x, y) = (s.x, s.y + row);
+            if x >= bmp.width || y >= bmp.height {
+                break;
+            }
+            let i = ((y * bmp.width + x) * 4) as usize;
+            out.push([bmp.rgba[i], bmp.rgba[i + 1], bmp.rgba[i + 2], bmp.rgba[i + 3]]);
+        }
+        out
+    }
 }
 
 /// Find a named sprite across all sheets, returning its source BMP filename and rect.

@@ -1,0 +1,55 @@
+<#
+.SYNOPSIS
+    Build a release and assemble a distributable Windows zip under dist\.
+.DESCRIPTION
+    Produces dist\wac-<version>-<arch>-windows.zip containing wac.exe, the
+    bundled skins, the example plugin DLL, and a README.
+.EXAMPLE
+    pwsh scripts/package.ps1
+#>
+$ErrorActionPreference = 'Stop'
+
+$root = Split-Path -Parent $PSScriptRoot
+Set-Location $root
+
+# Version from the workspace Cargo.toml (first `version = "x.y.z"`).
+$version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' |
+    Select-Object -First 1).Matches.Groups[1].Value
+if (-not $version) { $version = '0.0.0' }
+$arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'aarch64' } else { 'x86_64' }
+$name = "wac-$version-$arch-windows"
+$stage = "dist\$name"
+
+Write-Host '>> building release...'
+& "$PSScriptRoot\build.ps1"
+if ($LASTEXITCODE -ne 0) { Write-Error "build failed ($LASTEXITCODE)" }
+
+Write-Host ">> staging $stage..."
+if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+New-Item -ItemType Directory -Force -Path "$stage\skins" | Out-Null
+
+Copy-Item target\release\wac.exe $stage\
+$plugin = 'target\release\wac_plugin_tremolo.dll'
+if (Test-Path $plugin) { Copy-Item $plugin $stage\ }
+Copy-Item skins\*.wsz $stage\skins\
+if (Test-Path ROADMAP.md) { Copy-Item ROADMAP.md $stage\ }
+if (Test-Path README.md)  { Copy-Item README.md  $stage\ }
+
+@"
+wac $version - Winamp clone (Windows build)
+
+Run in place:
+  .\wac.exe skins\base-2.91.wsz
+
+Config is stored in %APPDATA%\wac\config.toml. Drop extra .wsz skins in
+skins\ and DSP plugin .dll files in %APPDATA%\wac\plugins\.
+"@ | Set-Content -Encoding UTF8 "$stage\INSTALL.txt"
+
+$zip = "dist\$name.zip"
+if (Test-Path $zip) { Remove-Item -Force $zip }
+Compress-Archive -Path $stage -DestinationPath $zip
+Remove-Item -Recurse -Force $stage
+
+Write-Host ''
+Write-Host "packaged: $zip"
+Get-Item $zip | Format-List Name, Length

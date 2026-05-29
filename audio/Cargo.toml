@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 cpal = "0.17.3"
 dsp.workspace = true
+rubato = "0.16"
 rustfft = "6.4.1"
 # `all` = every royalty-free + patented codec and container symphonia ships
 # (mp3, flac, vorbis/ogg, aac/alac/mp4, wav, aiff, mkv, …) plus the id3/ape

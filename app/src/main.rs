@@ -9,6 +9,7 @@
 
 mod config;
 mod eq_window;
+mod eqf;
 mod main_window;
 mod menu;
 mod playlist_window;
@@ -31,6 +32,25 @@ use winit::window::{ResizeDirection, Window, WindowId};
 
 /// Position-bar/visualizer refresh interval while playing (~20 fps).
 const TICK: Duration = Duration::from_millis(50);
+
+/// Max gap between two clicks to count as a double-click.
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+
+/// EQ presets-menu sentinel actions (above any built-in preset index).
+const EQ_PRESET_LOAD: usize = usize::MAX;
+const EQ_PRESET_SAVE: usize = usize::MAX - 1;
+
+/// Owned snapshot of the main display's dynamic content, so the normal and
+/// shade renders can both build a (borrowing) [`main_window::Display`] from it.
+struct MainDisplayState {
+    title: String,
+    title_color: [f32; 4],
+    time_secs: u32,
+    time_negative: bool,
+    state: main_window::PlayState,
+    bitrate_kbps: u32,
+    sample_rate_hz: u32,
+}
 
 /// Delay before a held parameter stepper starts auto-repeating, then the repeat
 /// interval (key-repeat feel).
@@ -109,11 +129,22 @@ fn main() {
             .iter()
             .map(|(k, b)| (*k, b.rgba.as_slice(), b.width, b.height))
             .collect();
+        let demo = main_window::Display {
+            title: "wac - shade mode",
+            title_color: [0.0, 1.0, 0.0, 1.0],
+            marquee_px: 0.0,
+            time_secs: 125,
+            time_negative: false,
+            state: main_window::PlayState::Playing,
+            stereo: true,
+            bitrate_kbps: 0,
+            sample_rate_hz: 0,
+        };
         let rgba = render::capture_offscreen(
             CANVAS_W as u32,
             main_window::SHADE_H as u32,
             &textures,
-            &main_window::shade_sprites(),
+            &main_window::shade_sprites(&demo),
         );
         image::save_buffer(
             &path,
@@ -476,12 +507,31 @@ fn save_screenshot(skin: &Skin, path: &std::path::Path, pressed: Option<Action>)
     );
     let w = CANVAS_W as u32;
     let h = CANVAS_H as u32;
-    let rgba = render::capture_offscreen(w, h, &textures, &sprites);
+    // Shape the window to the skin's "normal" region (transparent outside it).
+    let rgba = match skin.region.coverage_mask("normal", w, h) {
+        Some(mask) => render::capture_offscreen_masked(w, h, &textures, &sprites, &mask),
+        None => render::capture_offscreen(w, h, &textures, &sprites),
+    };
     image::save_buffer(path, &rgba, w, h, image::ColorType::Rgba8).expect("write png");
     tracing::info!(path = %path.display(), "wrote screenshot");
 }
 
 /// Render the EQ window once headlessly (with a sample gain curve) to a PNG.
+/// The EQ graph line gradient as render tints (empty ⇒ eq_window uses a flat color).
+fn eq_graph_colors_f32(skin: &Skin) -> Vec<[f32; 4]> {
+    skin.eq_graph_colors()
+        .into_iter()
+        .map(|c| {
+            [
+                c[0] as f32 / 255.0,
+                c[1] as f32 / 255.0,
+                c[2] as f32 / 255.0,
+                c[3] as f32 / 255.0,
+            ]
+        })
+        .collect()
+}
+
 fn save_eq_screenshot(skin: &Skin, path: &std::path::Path) {
     let textures: Vec<(&str, &[u8], u32, u32)> = skin
         .bitmaps
@@ -495,10 +545,14 @@ fn save_eq_screenshot(skin: &Skin, path: &std::path::Path) {
         dragging: None,
         presets_open: false,
     };
-    let mut sprites = eq_window::frame_sprites(&eq_window::Ui {
-        presets_open: env_flag("WAC_EQ_PRESETS"),
-        ..ui
-    });
+    let colors = eq_graph_colors_f32(skin);
+    let mut sprites = eq_window::frame_sprites(
+        &eq_window::Ui {
+            presets_open: env_flag("WAC_EQ_PRESETS"),
+            ..ui
+        },
+        &colors,
+    );
     // Optionally render the presets dropdown open, to verify it fits the window.
     if env_flag("WAC_EQ_PRESETS") {
         let items = eq_window::PRESET_TABLE
@@ -1126,6 +1180,11 @@ struct App {
     marquee_grab: Option<(f32, f32)>,
     /// Whether the main window is collapsed to shade mode.
     shaded: bool,
+    /// Whether the EQ / playlist windows are collapsed to shade mode.
+    eq_shaded: bool,
+    pl_shaded: bool,
+    /// Last titlebar click `(window, time)`, for double-click-to-shade detection.
+    last_title_click: Option<(WindowId, Instant)>,
     /// Shuffle / repeat playback toggles.
     shuffle: bool,
     repeat: bool,
@@ -1195,6 +1254,9 @@ impl App {
             marquee_px: 0.0,
             marquee_grab: None,
             shaded: false,
+            eq_shaded: false,
+            pl_shaded: false,
+            last_title_click: None,
             shuffle: s.shuffle,
             repeat: s.repeat,
             show_remaining: false,
@@ -1233,6 +1295,34 @@ impl App {
         }
     }
 
+    /// Whether a titlebar press on window `id` completes a double-click (and
+    /// records the press otherwise). Used for double-click-to-shade.
+    fn is_double_title_click(&mut self, id: WindowId) -> bool {
+        let now = Instant::now();
+        let dbl = matches!(self.last_title_click, Some((wid, t))
+            if wid == id && now.duration_since(t) < DOUBLE_CLICK);
+        self.last_title_click = if dbl { None } else { Some((id, now)) };
+        dbl
+    }
+
+    /// Apply (or clear) the main window's region-shape mask from the skin's
+    /// `normal` polygon. Skins without a region stay rectangular. No-op while
+    /// shaded (the shade bar is rectangular).
+    fn apply_main_region_mask(&mut self) {
+        let mask = self
+            .skin
+            .region
+            .coverage_mask("normal", CANVAS_W as u32, CANVAS_H as u32);
+        if let Some(v) = self.main.as_mut() {
+            match &mask {
+                Some(m) => v
+                    .renderer
+                    .set_region_mask(Some((m, CANVAS_W as u32, CANVAS_H as u32))),
+                None => v.renderer.set_region_mask(None),
+            }
+        }
+    }
+
     /// Toggle the main window between full and shade (collapsed) mode.
     fn toggle_shade(&mut self) {
         self.shaded = !self.shaded;
@@ -1245,6 +1335,13 @@ impl App {
             v.renderer.set_canvas(CANVAS_W, h);
             let req = LogicalSize::new(CANVAS_W as f64 * v.ui_scale, h as f64 * v.ui_scale);
             v.forced_resize(req);
+            if self.shaded {
+                // The shade bar is rectangular — drop the region shape.
+                v.renderer.set_region_mask(None);
+            }
+        }
+        if !self.shaded {
+            self.apply_main_region_mask();
         }
     }
 
@@ -1314,6 +1411,10 @@ impl App {
         tracing::info!(path = %path.display(), "skin hot-swapped");
         self.skin = skin;
         self.skin_path = path;
+        // Re-shape the main window for the new skin (unless collapsed to shade).
+        if !self.shaded {
+            self.apply_main_region_mask();
+        }
     }
 
     /// Cycle to the next discovered skin (hot-swap).
@@ -1668,39 +1769,16 @@ impl App {
         }
     }
 
-    fn redraw_main(&mut self) {
-        if self.shaded {
-            let sprites = main_window::shade_sprites();
-            if let Some(v) = self.main.as_mut() {
-                v.renderer.render(&sprites);
-            }
-            return;
-        }
-        let ui = self.main_ui();
-        let mut sprites = main_window::frame_sprites(&ui);
-        // Visualizer: tap recent PCM, compute spectrum + scope, append.
-        if let Some(e) = &self.engine {
-            let samples = e.peek_samples(512);
-            let bars = self
-                .analyzer
-                .compute(&samples, main_window::VIS_BARS)
-                .to_vec();
-            let scope_start = samples.len().saturating_sub(main_window::VIS_W as usize);
-            main_window::visualizer_sprites(
-                &mut sprites,
-                self.viz_mode,
-                &bars,
-                &samples[scope_start..],
-                &self.skin.viscolor,
-            );
-        }
-        // Main display: song title, time, indicators.
+    /// Compute the dynamic main-display state (title, time, indicators) from the
+    /// engine + playlist. Returned owned so both the normal and shade renders can
+    /// borrow it without re-deriving it.
+    fn main_display_state(&self) -> MainDisplayState {
         let title = self
             .playlist
             .current
             .and_then(|i| self.playlist.tracks.get(i))
-            .map(|t| t.title.as_str())
-            .unwrap_or("wac");
+            .map(|t| t.title.clone())
+            .unwrap_or_else(|| "wac".to_string());
         let (elapsed, dur, state) = match &self.engine {
             Some(e) if e.is_playing() => (
                 e.position_secs(),
@@ -1726,26 +1804,58 @@ impl App {
             .as_ref()
             .map_or((0, 0), |e| (e.track_bitrate(), e.track_sample_rate()));
         let c = self.skin.pledit.normal;
-        let title_color = [
-            c[0] as f32 / 255.0,
-            c[1] as f32 / 255.0,
-            c[2] as f32 / 255.0,
-            1.0,
-        ];
-        main_window::display_sprites(
-            &mut sprites,
-            &main_window::Display {
-                title,
-                title_color,
-                marquee_px: self.marquee_px,
-                time_secs,
-                time_negative,
-                state,
-                stereo: true,
-                bitrate_kbps,
-                sample_rate_hz,
-            },
-        );
+        MainDisplayState {
+            title,
+            title_color: [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, 1.0],
+            time_secs,
+            time_negative,
+            state,
+            bitrate_kbps,
+            sample_rate_hz,
+        }
+    }
+
+    fn redraw_main(&mut self) {
+        let ds = self.main_display_state();
+        let display = main_window::Display {
+            title: &ds.title,
+            title_color: ds.title_color,
+            marquee_px: self.marquee_px,
+            time_secs: ds.time_secs,
+            time_negative: ds.time_negative,
+            state: ds.state,
+            stereo: true,
+            bitrate_kbps: ds.bitrate_kbps,
+            sample_rate_hz: ds.sample_rate_hz,
+        };
+
+        if self.shaded {
+            let sprites = main_window::shade_sprites(&display);
+            if let Some(v) = self.main.as_mut() {
+                v.renderer.render(&sprites);
+            }
+            return;
+        }
+
+        let ui = self.main_ui();
+        let mut sprites = main_window::frame_sprites(&ui);
+        // Visualizer: tap recent PCM, compute spectrum + scope, append.
+        if let Some(e) = &self.engine {
+            let samples = e.peek_samples(512);
+            let bars = self
+                .analyzer
+                .compute(&samples, main_window::VIS_BARS)
+                .to_vec();
+            let scope_start = samples.len().saturating_sub(main_window::VIS_W as usize);
+            main_window::visualizer_sprites(
+                &mut sprites,
+                self.viz_mode,
+                &bars,
+                &samples[scope_start..],
+                &self.skin.viscolor,
+            );
+        }
+        main_window::display_sprites(&mut sprites, &display);
         if let Some(m) = &self.menu {
             sprites.extend(m.sprites());
         }
@@ -1956,6 +2066,11 @@ impl App {
                 ..
             } => {
                 let (x, y) = self.main.as_ref().map_or((0.0, 0.0), |v| v.cursor);
+                // Ignore clicks that fall outside the skin's window shape (on the
+                // transparent surround of an irregular skin).
+                if !self.shaded && !self.skin.region.contains("normal", x, y) {
+                    return;
+                }
                 let hit = if self.shaded {
                     main_window::shade_hit_test(x, y)
                 } else {
@@ -1998,10 +2113,17 @@ impl App {
                         self.marquee_grab = Some((x, self.marquee_px));
                     }
                     None => {
-                        if y < TITLEBAR_H
-                            && let Some(v) = &self.main
+                        // Titlebar (or the whole shade bar): double-click toggles
+                        // shade, a single click starts a window drag.
+                        if (self.shaded || y < TITLEBAR_H)
+                            && let Some(id) = self.main.as_ref().map(|v| v.window.id())
                         {
-                            let _ = v.window.drag_window();
+                            if self.is_double_title_click(id) {
+                                self.toggle_shade();
+                                self.redraw_main();
+                            } else if let Some(v) = &self.main {
+                                let _ = v.window.drag_window();
+                            }
                         }
                     }
                 }
@@ -2067,8 +2189,16 @@ impl App {
     }
 
     fn redraw_eq(&mut self) {
+        if self.eq_shaded {
+            let sprites = eq_window::shade_sprites();
+            if let Some(v) = self.eq.as_mut() {
+                v.renderer.render(&sprites);
+            }
+            return;
+        }
         let ui = self.eq_ui();
-        let mut sprites = eq_window::frame_sprites(&ui);
+        let colors = eq_graph_colors_f32(&self.skin);
+        let mut sprites = eq_window::frame_sprites(&ui, &colors);
         if let Some(m) = &self.eq_menu {
             sprites.extend(m.sprites());
         }
@@ -2077,9 +2207,25 @@ impl App {
         }
     }
 
-    /// Open the EQ presets dropdown below the PRESETS button.
+    /// Toggle the EQ window between full and shade (collapsed) mode.
+    fn toggle_eq_shade(&mut self) {
+        self.eq_shaded = !self.eq_shaded;
+        let h = if self.eq_shaded {
+            eq_window::SHADE_H
+        } else {
+            CANVAS_H
+        };
+        if let Some(v) = self.eq.as_mut() {
+            v.renderer.set_canvas(CANVAS_W, h);
+            let req = LogicalSize::new(CANVAS_W as f64 * v.ui_scale, h as f64 * v.ui_scale);
+            v.forced_resize(req);
+        }
+    }
+
+    /// Open the EQ presets dropdown below the PRESETS button. Lists the built-in
+    /// presets followed by Load/Save `.EQF` file actions.
     fn open_eq_presets(&mut self) {
-        let items = eq_window::PRESET_TABLE
+        let mut items: Vec<menu::Item<usize>> = eq_window::PRESET_TABLE
             .iter()
             .enumerate()
             .map(|(i, (label, _))| menu::Item {
@@ -2088,6 +2234,16 @@ impl App {
                 enabled: true,
             })
             .collect();
+        items.push(menu::Item {
+            label: "Load file…",
+            action: EQ_PRESET_LOAD,
+            enabled: true,
+        });
+        items.push(menu::Item {
+            label: "Save file…",
+            action: EQ_PRESET_SAVE,
+            enabled: true,
+        });
         self.eq_menu = Some(menu::Menu::compact(
             217.0,
             30.0,
@@ -2096,12 +2252,69 @@ impl App {
         ));
     }
 
+    /// Dispatch a chosen EQ presets-menu action: a built-in preset, or a `.EQF`
+    /// load/save sentinel.
+    fn eq_preset_action(&mut self, action: usize) {
+        match action {
+            EQ_PRESET_LOAD => self.load_eq_preset_file(),
+            EQ_PRESET_SAVE => self.save_eq_preset_file(),
+            i => self.apply_eq_preset(i),
+        }
+    }
+
     /// Apply EQ preset `i` to the engine (band gains, clamped to range).
     fn apply_eq_preset(&mut self, i: usize) {
         if let (Some(e), Some((_, gains))) = (&self.engine, eq_window::PRESET_TABLE.get(i)) {
             for (band, &g) in gains.iter().enumerate() {
                 e.set_eq_band(band, g.clamp(-eq_window::GAIN_RANGE, eq_window::GAIN_RANGE));
             }
+        }
+    }
+
+    /// Apply EQ band gains + preamp (dB), each clamped to the slider range.
+    fn apply_eq_gains(&self, preamp_db: f32, gains_db: &[f32; 10]) {
+        let Some(e) = &self.engine else { return };
+        let clamp = |g: f32| g.clamp(-eq_window::GAIN_RANGE, eq_window::GAIN_RANGE);
+        e.set_eq_preamp(clamp(preamp_db));
+        for (band, &g) in gains_db.iter().enumerate() {
+            e.set_eq_band(band, clamp(g));
+        }
+    }
+
+    /// Load a `.EQF` preset chosen via a file dialog into the engine.
+    fn load_eq_preset_file(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Winamp EQ preset", &["eqf", "q1"])
+            .pick_file()
+        else {
+            return;
+        };
+        match std::fs::read(&path).ok().and_then(|b| eqf::read(&b)) {
+            Some(p) => {
+                self.apply_eq_gains(p.preamp_db, &p.gains_db);
+                tracing::info!(path = %path.display(), name = %p.name, "loaded EQ preset");
+            }
+            None => tracing::warn!(path = %path.display(), "not a valid .EQF preset"),
+        }
+    }
+
+    /// Save the engine's current EQ settings to a `.EQF` file chosen via a dialog.
+    fn save_eq_preset_file(&mut self) {
+        let Some(e) = &self.engine else { return };
+        let preset = eqf::Preset {
+            name: "wac preset".into(),
+            preamp_db: e.eq_preamp(),
+            gains_db: std::array::from_fn(|i| e.eq_band(i)),
+        };
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Winamp EQ preset", &["eqf"])
+            .set_file_name("preset.eqf")
+            .save_file()
+        else {
+            return;
+        };
+        if let Err(e) = std::fs::write(&path, eqf::write(&preset)) {
+            tracing::warn!(path = %path.display(), error = %e, "failed to save EQ preset");
         }
     }
 
@@ -2140,7 +2353,7 @@ impl App {
                     let preset = self.eq_menu.as_ref().and_then(|m| m.action_at(x, y));
                     self.eq_menu = None;
                     if let Some(i) = preset {
-                        self.apply_eq_preset(i);
+                        self.eq_preset_action(i);
                     }
                     self.redraw_eq();
                     return;
@@ -2177,7 +2390,12 @@ impl App {
                 ..
             } => {
                 let (x, y) = self.eq.as_ref().map_or((0.0, 0.0), |v| v.cursor);
-                match eq_window::hit_test(x, y) {
+                let hit = if self.eq_shaded {
+                    eq_window::shade_hit_test(x, y)
+                } else {
+                    eq_window::hit_test(x, y)
+                };
+                match hit {
                     Some(eq_window::Hit::On) => {
                         if let Some(e) = &self.engine {
                             e.set_eq_enabled(!e.eq_enabled());
@@ -2185,6 +2403,7 @@ impl App {
                         self.redraw_eq();
                     }
                     Some(eq_window::Hit::Close) => self.eq = None,
+                    Some(eq_window::Hit::Shade) => self.toggle_eq_shade(),
                     Some(eq_window::Hit::Presets) => {
                         self.open_eq_presets();
                         self.redraw_eq();
@@ -2195,10 +2414,16 @@ impl App {
                         self.redraw_eq();
                     }
                     None => {
-                        if y < eq_window::TITLEBAR_H
-                            && let Some(v) = &self.eq
+                        // Titlebar (or the whole shade bar): double-click toggles
+                        // shade, a single click drags.
+                        if (self.eq_shaded || y < eq_window::TITLEBAR_H)
+                            && let Some(id) = self.eq.as_ref().map(|v| v.window.id())
                         {
-                            let _ = v.window.drag_window();
+                            if self.is_double_title_click(id) {
+                                self.toggle_eq_shade();
+                            } else if let Some(v) = &self.eq {
+                                let _ = v.window.drag_window();
+                            }
                         }
                     }
                 }
@@ -2232,10 +2457,49 @@ impl App {
             scroll: self.playlist.scroll,
             colors,
         };
+        let (w, _h) = self.pl_size;
+        if self.pl_shaded {
+            let sprites = playlist_window::shade_sprites(w);
+            if let Some(v) = self.pl.as_mut() {
+                v.renderer.render(&sprites);
+            }
+            return;
+        }
         let (w, h) = self.pl_size;
         let sprites = playlist_window::frame_sprites(&ui, w, h, self.pl_menu, self.pl_menu_hover);
         if let Some(v) = self.pl.as_mut() {
             v.renderer.render(&sprites);
+        }
+    }
+
+    /// Toggle the playlist window between full and shade (collapsed) mode. The
+    /// playlist is resizable, so (unlike the fixed windows) we lower its minimum
+    /// inner size to let it collapse, then restore the floor on the way back —
+    /// rather than `forced_resize`, which would pin the min size permanently.
+    fn toggle_pl_shade(&mut self) {
+        self.pl_shaded = !self.pl_shaded;
+        let (w, h) = if self.pl_shaded {
+            (self.pl_size.0, playlist_window::SHADE_H)
+        } else {
+            self.pl_size
+        };
+        if let Some(v) = self.pl.as_mut() {
+            v.renderer.set_canvas(w, h);
+            let f = v.ui_scale;
+            let min_h = if self.pl_shaded {
+                playlist_window::SHADE_H
+            } else {
+                playlist_window::MIN_H
+            };
+            v.window.set_min_inner_size(Some(LogicalSize::new(
+                playlist_window::MIN_W as f64 * f,
+                min_h as f64 * f,
+            )));
+            let req = LogicalSize::new(w as f64 * f, h as f64 * f);
+            if let Some(new) = v.window.request_inner_size(req) {
+                v.renderer.resize(new.width, new.height);
+            }
+            v.window.request_redraw();
         }
     }
 
@@ -2311,16 +2575,23 @@ impl App {
                 // sprites stay at skin-pixel scale; the chrome tiles to fit.
                 if let Some(v) = self.pl.as_mut() {
                     v.resized(size.width, size.height);
-                    let f = v.scale * v.ui_scale;
-                    // Round to whole skin pixels so the chrome tiles land on the
-                    // scene's integer grid (no fractional-scale seams).
-                    let lw = (size.width as f64 / f).round() as f32;
-                    let lh = (size.height as f64 / f).round() as f32;
-                    self.pl_size = (
-                        lw.max(playlist_window::MIN_W),
-                        lh.max(playlist_window::MIN_H),
-                    );
-                    v.renderer.set_canvas(self.pl_size.0, self.pl_size.1);
+                    if self.pl_shaded {
+                        // Shaded: keep the saved full size; only the canvas height
+                        // collapses to the title bar.
+                        v.renderer
+                            .set_canvas(self.pl_size.0, playlist_window::SHADE_H);
+                    } else {
+                        let f = v.scale * v.ui_scale;
+                        // Round to whole skin pixels so the chrome tiles land on the
+                        // scene's integer grid (no fractional-scale seams).
+                        let lw = (size.width as f64 / f).round() as f32;
+                        let lh = (size.height as f64 / f).round() as f32;
+                        self.pl_size = (
+                            lw.max(playlist_window::MIN_W),
+                            lh.max(playlist_window::MIN_H),
+                        );
+                        v.renderer.set_canvas(self.pl_size.0, self.pl_size.1);
+                    }
                 }
                 self.redraw_pl();
             }
@@ -2347,6 +2618,23 @@ impl App {
                 ..
             } => {
                 let (x, y) = self.pl.as_ref().map_or((0.0, 0.0), |v| v.cursor);
+                // Shaded: only the close button and the title-bar (drag /
+                // double-click-to-restore) are live.
+                if self.pl_shaded {
+                    match playlist_window::shade_hit_test(x, y, w) {
+                        Some(playlist_window::Hit::Close) => self.pl = None,
+                        _ => {
+                            if let Some(id) = self.pl.as_ref().map(|v| v.window.id()) {
+                                if self.is_double_title_click(id) {
+                                    self.toggle_pl_shade();
+                                } else if let Some(v) = &self.pl {
+                                    let _ = v.window.drag_window();
+                                }
+                            }
+                        }
+                    }
+                    return;
+                }
                 // Bottom menu buttons open their flyout.
                 if let Some(b) = playlist_window::menu_button_at(x, y, w, h) {
                     self.pl_menu = Some(b);
@@ -2376,8 +2664,13 @@ impl App {
                         self.redraw_pl();
                     }
                     Some(playlist_window::Hit::TitleBar) => {
-                        if let Some(v) = &self.pl {
-                            let _ = v.window.drag_window();
+                        // Double-click shades; a single click drags.
+                        if let Some(id) = self.pl.as_ref().map(|v| v.window.id()) {
+                            if self.is_double_title_click(id) {
+                                self.toggle_pl_shade();
+                            } else if let Some(v) = &self.pl {
+                                let _ = v.window.drag_window();
+                            }
                         }
                     }
                     Some(playlist_window::Hit::Row(row)) => {
@@ -2735,6 +3028,8 @@ impl ApplicationHandler for App {
             None,
             ui_scale,
         ));
+        // Shape the main window to the skin's region polygon, if any.
+        self.apply_main_region_mask();
         tracing::info!(textures = self.skin.bitmaps.len(), "windows ready");
     }
 

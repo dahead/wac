@@ -2,11 +2,12 @@
 //!
 //! Defines the [`DspPlugin`] trait, built-in reference plugins ([`Gain`],
 //! [`Reverb`]), and a [`DspHost`] that runs a chain of plugins and can load
-//! external `.so` plugins via `libloading`. Plugins sit in the audio chain
+//! external dynamic-library plugins (`.so`/`.dll`/`.dylib`) via `libloading`.
+//! Plugins sit in the audio chain
 //! **after the EQ** (`decode → resample → EQ → DSP → output`).
 //!
-//! External plugins are `.so` cdylibs that call [`export_plugin!`] to expose a
-//! C-ABI entry point. They must be built against this exact `dsp` crate and Rust
+//! External plugins are cdylibs that call [`export_plugin!`] to expose a C-ABI
+//! entry point. They must be built against this exact `dsp` crate and Rust
 //! toolchain — the boundary passes a `Box<dyn DspPlugin>`, whose vtable layout is
 //! not a stable ABI.
 

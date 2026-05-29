@@ -1,7 +1,10 @@
 //! Example external wac DSP plugin: a tremolo (amplitude LFO).
 //!
-//! Build with `cargo build -p wac-plugin-tremolo`, then copy
-//! `target/debug/libwac_plugin_tremolo.so` into `~/.config/wac/plugins/`.
+//! Build with `cargo build -p wac-plugin-tremolo`, then copy the built library
+//! into the user plugin dir:
+//! - Linux:   `target/debug/libwac_plugin_tremolo.so`   → `~/.config/wac/plugins/`
+//! - Windows: `target\debug\wac_plugin_tremolo.dll`     → `%APPDATA%\wac\plugins\`
+//! - macOS:   `target/debug/libwac_plugin_tremolo.dylib`→ `~/.config/wac/plugins/`
 
 use std::f32::consts::TAU;
 
