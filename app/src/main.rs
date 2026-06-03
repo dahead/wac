@@ -2877,6 +2877,15 @@ impl App {
         }
     }
 
+    /// Draw on the EQ response graph: set the band under cursor `x` to the gain
+    /// at cursor `y` (freehand curve drawing, like Winamp).
+    fn draw_eq_graph(&self, x: f32, y: f32) {
+        let band = eq_window::graph_band_from_x(x);
+        if let Some(e) = &self.engine {
+            e.set_eq_band(band, eq_window::graph_gain_from_y(y));
+        }
+    }
+
     fn eq_event(&mut self, event: WindowEvent) {
         // An open presets dropdown intercepts cursor/click input.
         if self.eq_menu.is_some() {
@@ -2943,6 +2952,11 @@ impl App {
                         self.set_balance(eq_window::shade_balance_from_x(x));
                         self.redraw_eq();
                     }
+                    Some(eq_window::Hit::Graph) => {
+                        let y = self.eq.as_ref().map_or(0.0, |v| v.cursor.1);
+                        self.draw_eq_graph(x, y);
+                        self.redraw_eq();
+                    }
                     _ => {}
                 }
             }
@@ -2998,6 +3012,11 @@ impl App {
                     Some(eq_window::Hit::ShadeBalance) => {
                         self.eq_grab = Some(eq_window::Hit::ShadeBalance);
                         self.set_balance(eq_window::shade_balance_from_x(x));
+                        self.redraw_eq();
+                    }
+                    Some(eq_window::Hit::Graph) => {
+                        self.eq_grab = Some(eq_window::Hit::Graph);
+                        self.draw_eq_graph(x, y);
                         self.redraw_eq();
                     }
                     None => {
