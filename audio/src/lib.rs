@@ -53,6 +53,8 @@ enum Command {
     Pause,
     Stop,
     Seek(f64),
+    /// Queue the next track for gapless playback (`None` clears the queue).
+    Enqueue(Option<PathBuf>),
     DspEnable(usize, bool),
     DspSwap(usize, usize),
     DspParam(usize, usize, f32),
@@ -71,6 +73,9 @@ struct Shared {
     balance_bits: AtomicU32,
     /// Frames emitted by the output callback (for the play position).
     played_frames: AtomicU64,
+    /// Incremented each time the decoder flows gaplessly into the queued track,
+    /// so the UI can sync the playlist's current index.
+    advance_count: AtomicU64,
     /// Current track duration in seconds, stored as `f64` bits.
     total_bits: AtomicU64,
     /// Decoded, resampled, interleaved samples awaiting output.
@@ -106,6 +111,7 @@ impl Shared {
             volume_bits: AtomicU32::new(1.0f32.to_bits()),
             balance_bits: AtomicU32::new(0.0f32.to_bits()),
             played_frames: AtomicU64::new(0),
+            advance_count: AtomicU64::new(0),
             total_bits: AtomicU64::new(0),
             buffer: std::sync::Mutex::new(VecDeque::new()),
             viz: std::sync::Mutex::new(viz::VizRing::new()),
@@ -236,6 +242,16 @@ impl AudioEngine {
         let frames = (secs.max(0.0) * self.shared.out_rate as f64) as u64;
         self.shared.played_frames.store(frames, RELAXED);
         let _ = self.tx.send(Command::Seek(secs));
+    }
+    /// Queue the next track for gapless playback (`None` clears the queue).
+    pub fn enqueue(&self, path: Option<&Path>) {
+        let _ = self
+            .tx
+            .send(Command::Enqueue(path.map(|p| p.to_path_buf())));
+    }
+    /// How many times the decoder has gaplessly advanced to the queued track.
+    pub fn advance_count(&self) -> u64 {
+        self.shared.advance_count.load(RELAXED)
     }
     /// Set output volume, clamped to `[0, 1]`.
     pub fn set_volume(&self, v: f32) {
@@ -476,6 +492,8 @@ fn decoder_thread(rx: mpsc::Receiver<Command>, shared: Arc<Shared>) {
 
     let mut dec: Option<decode::Decoder> = None;
     let mut res: Option<resample::Resampler> = None;
+    // Next track queued for gapless playback (set by Command::Enqueue).
+    let mut next: Option<PathBuf> = None;
     let mut eq = eq::Eq::new(out_rate, out_ch);
     let mut scratch: Vec<f32> = Vec::new();
 
@@ -510,6 +528,8 @@ fn decoder_thread(rx: mpsc::Receiver<Command>, shared: Arc<Shared>) {
         // Drain pending commands.
         loop {
             match rx.try_recv() {
+                // Enqueue owns the decoder-thread-local `next` slot.
+                Ok(Command::Enqueue(p)) => next = p,
                 Ok(cmd) => {
                     handle_command(cmd, &shared, out_rate, out_ch, &mut dec, &mut res, &mut dsp)
                 }
@@ -555,15 +575,62 @@ fn decoder_thread(rx: mpsc::Receiver<Command>, shared: Arc<Shared>) {
                 eq.process(&mut scratch);
                 dsp.process(&mut scratch, out_rate, out_ch);
                 shared.buffer.lock().unwrap().extend(scratch.drain(..));
+            } else if let Some(path) = next.take() {
+                // Gapless: flow straight into the queued track without clearing
+                // the buffered tail. Position resets to the new track; the UI
+                // syncs its current index via `advance_count`.
+                if open_track(&path, &shared, out_rate, out_ch, &mut dec, &mut res, false) {
+                    shared.advance_count.fetch_add(1, RELAXED);
+                } else {
+                    shared.decode_done.store(true, RELAXED);
+                    dec = None;
+                    res = None;
+                }
             } else {
-                // Decoder reached EOF. Keep `playing` set so the buffered tail
-                // plays out; the track is "finished" once that buffer drains.
+                // Decoder reached EOF with nothing queued. Keep `playing` set so
+                // the buffered tail plays out; the track is "finished" once that
+                // buffer drains.
                 shared.decode_done.store(true, RELAXED);
                 dec = None;
                 res = None;
             }
         } else {
             thread::sleep(Duration::from_millis(3));
+        }
+    }
+}
+
+/// Open `path` into `dec`/`res` and publish its metadata. With `clear`, wipes the
+/// output buffer (a hard load); gapless transitions pass `clear = false` to keep
+/// the buffered tail of the previous track playing. Returns whether it opened.
+fn open_track(
+    path: &Path,
+    shared: &Shared,
+    out_rate: u32,
+    out_ch: usize,
+    dec: &mut Option<decode::Decoder>,
+    res: &mut Option<resample::Resampler>,
+    clear: bool,
+) -> bool {
+    match decode::Decoder::open(path) {
+        Ok(d) => {
+            shared.set_total_secs(d.total_secs);
+            shared.track_rate.store(d.sample_rate, RELAXED);
+            shared.track_kbps.store(d.bitrate_kbps, RELAXED);
+            shared.played_frames.store(0, RELAXED);
+            shared.decode_done.store(false, RELAXED);
+            if clear {
+                shared.buffer.lock().unwrap().clear();
+            }
+            *res = Some(resample::Resampler::new(d.sample_rate, out_rate, out_ch));
+            tracing::info!(path = %path.display(), rate = d.sample_rate,
+                channels = d.channels, secs = d.total_secs, "loaded track");
+            *dec = Some(d);
+            true
+        }
+        Err(e) => {
+            tracing::error!(path = %path.display(), error = %e, "failed to open track");
+            false
         }
     }
 }
@@ -578,23 +645,13 @@ fn handle_command(
     dsp: &mut dsp::DspHost,
 ) {
     match cmd {
-        Command::Load(path) => match decode::Decoder::open(&path) {
-            Ok(d) => {
-                shared.set_total_secs(d.total_secs);
-                shared.track_rate.store(d.sample_rate, RELAXED);
-                shared.track_kbps.store(d.bitrate_kbps, RELAXED);
-                shared.played_frames.store(0, RELAXED);
-                shared.decode_done.store(false, RELAXED);
-                // Note: don't touch `playing` here — play()/pause() own it, so a
-                // load() immediately followed by play() keeps playing.
-                shared.buffer.lock().unwrap().clear();
-                *res = Some(resample::Resampler::new(d.sample_rate, out_rate, out_ch));
-                tracing::info!(path = %path.display(), rate = d.sample_rate,
-                    channels = d.channels, secs = d.total_secs, "loaded track");
-                *dec = Some(d);
-            }
-            Err(e) => tracing::error!(path = %path.display(), error = %e, "failed to open track"),
-        },
+        // A hard load: clear the buffer so the new track starts immediately.
+        // (Don't touch `playing` — play()/pause() own it.)
+        Command::Load(path) => {
+            open_track(&path, shared, out_rate, out_ch, dec, res, true);
+        }
+        // Enqueue is handled in the decoder loop (it owns the `next` slot).
+        Command::Enqueue(_) => {}
         Command::Play => {
             if dec.is_some() {
                 shared.playing.store(true, RELAXED);
