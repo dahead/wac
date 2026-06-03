@@ -123,9 +123,10 @@ immediately. Without `--play`, the playlist from the previous session is restore
 - **Click the transport buttons** to play / pause / stop / skip.
 - **Drag the volume slider and seek bar** to adjust level and position.
 - **Click the visualizer** to cycle Spectrum → Oscilloscope → Off.
-- **Right-click the main window** for the options menu (playback, window toggles, skin, shade,
-  quit).
-- **Right-click the playlist** to add files or folders, remove, or clear tracks.
+- **Click the Options button** on the main window for its menu (playback, window toggles, skin,
+  shade, quit).
+- **Click the playlist's ADD / REM / SEL / MISC / LIST buttons** to open their flyout menus — add
+  files or folders, remove or crop tracks, change the selection, sort, and save/load playlists.
 - In the playlist: **click** to select, **Ctrl/Shift-click** to multi-select, **double-click** to
   play, **drag** to reorder, and **scroll** to navigate. The window is **drag-resizable** from its
   bottom-right corner.
@@ -168,7 +169,7 @@ ships no region mask).
 
 ## Equalizer
 
-Open the EQ window from the right-click **Options → Equalizer** menu. It provides a preamp, 10 band
+Open the EQ window from the **Options → Equalizer** menu (the Options button on the main window). It provides a preamp, 10 band
 sliders (±12 dB), and an **ON** toggle to bypass it. Changes apply immediately.
 
 ## DSP plugins
