@@ -521,16 +521,35 @@ pub const SHADE_H: f32 = 14.0;
 const SHADE_CLOSE: (f32, f32, f32, f32) = (264.0, 3.0, 9.0, 9.0);
 const SHADE_TOGGLE: (f32, f32, f32, f32) = (254.0, 3.0, 9.0, 9.0);
 
-/// Shade-bar mini-display layout (within the 275×14 bar).
+/// Shade-bar mini-display layout (within the 275×14 bar). Coordinates match
+/// classic Winamp 2.x / Webamp's `#main-window.shade`: the title scrolls at the
+/// left, then the mini-time, the embedded transport buttons (drawn into the
+/// shade background bitmap — we only register their click regions), and a 17px
+/// mini seek bar, before the restore/close buttons.
 const SHADE_TITLE_X: f32 = 9.0;
 const SHADE_TITLE_Y: f32 = 4.0;
-const SHADE_TITLE_W: f32 = 165.0;
-const SHADE_TIME_X: f32 = 186.0;
+const SHADE_TITLE_W: f32 = 108.0;
+const SHADE_TIME_X: f32 = 127.0;
 const SHADE_TIME_Y: f32 = 4.0;
-const SHADE_TIME_W: f32 = 60.0;
+const SHADE_TIME_W: f32 = 40.0;
 
-/// Sprites for the shade (collapsed) main window: title bar, a mini title
-/// marquee + MM:SS time readout, and the close/restore buttons.
+/// Embedded mini transport buttons `(left, top, width, height)`.
+const SHADE_PREV: (f32, f32, f32, f32) = (169.0, 2.0, 7.0, 10.0);
+const SHADE_PLAY: (f32, f32, f32, f32) = (176.0, 2.0, 10.0, 10.0);
+const SHADE_PAUSE: (f32, f32, f32, f32) = (186.0, 2.0, 9.0, 10.0);
+const SHADE_STOP: (f32, f32, f32, f32) = (195.0, 2.0, 9.0, 10.0);
+const SHADE_NEXT: (f32, f32, f32, f32) = (204.0, 2.0, 10.0, 10.0);
+const SHADE_EJECT: (f32, f32, f32, f32) = (215.0, 2.0, 10.0, 10.0);
+
+/// Mini seek bar: 17px-wide groove at (226, 4) with a 3px thumb (travel 14px).
+const SHADE_POS_X: f32 = 226.0;
+const SHADE_POS_Y: f32 = 4.0;
+const SHADE_POS_W: f32 = 17.0;
+const SHADE_POS_THUMB_W: f32 = 3.0;
+
+/// Sprites for the shade (collapsed) main window: title bar (with the transport
+/// buttons baked in), a mini title marquee + M:SS time readout, the mini seek
+/// bar, and the restore/close buttons.
 pub fn shade_sprites(d: &Display) -> Vec<render::Sprite<'static>> {
     let mut out = Vec::new();
     push_sprite(&mut out, "MAIN_SHADE_BACKGROUND_SELECTED", 0.0, 0.0);
@@ -562,6 +581,14 @@ pub fn shade_sprites(d: &Display) -> Vec<render::Sprite<'static>> {
         d.title_color,
     );
 
+    // Mini seek bar: groove, then the thumb at the playback fraction.
+    push_sprite(&mut out, "MAIN_SHADE_POSITION_BACKGROUND", SHADE_POS_X, SHADE_POS_Y);
+    if d.has_track {
+        let travel = SHADE_POS_W - SHADE_POS_THUMB_W;
+        let tx = SHADE_POS_X + d.position.clamp(0.0, 1.0) * travel;
+        push_sprite(&mut out, "MAIN_SHADE_POSITION_THUMB", tx, SHADE_POS_Y);
+    }
+
     push_sprite(
         &mut out,
         "MAIN_SHADE_BUTTON",
@@ -579,9 +606,33 @@ pub fn shade_hit_test(x: f32, y: f32) -> Option<Hit> {
         Some(Hit::Button(Action::Close))
     } else if r(SHADE_TOGGLE) {
         Some(Hit::Button(Action::Shade))
+    } else if r(SHADE_PREV) {
+        Some(Hit::Button(Action::Previous))
+    } else if r(SHADE_PLAY) {
+        Some(Hit::Button(Action::Play))
+    } else if r(SHADE_PAUSE) {
+        Some(Hit::Button(Action::Pause))
+    } else if r(SHADE_STOP) {
+        Some(Hit::Button(Action::Stop))
+    } else if r(SHADE_NEXT) {
+        Some(Hit::Button(Action::Next))
+    } else if r(SHADE_EJECT) {
+        Some(Hit::Button(Action::Eject))
+    } else if in_rect(x, y, SHADE_POS_X, SHADE_POS_Y, SHADE_POS_W, SHADE_POS_H) {
+        Some(Hit::Position)
     } else {
         None
     }
+}
+
+/// Vertical hit slack for the 7px-tall mini seek bar (a little taller than the
+/// groove so it's easy to grab).
+const SHADE_POS_H: f32 = 9.0;
+
+/// Map a cursor x to a playback fraction on the shade-mode mini seek bar.
+pub fn shade_position_from_x(x: f32) -> f32 {
+    let travel = SHADE_POS_W - SHADE_POS_THUMB_W;
+    ((x - SHADE_POS_X) / travel).clamp(0.0, 1.0)
 }
 
 // --- Main display (song title, time, indicators) ---
@@ -634,6 +685,10 @@ pub struct Display<'a> {
     /// Bitrate (kbps) and source sample rate (Hz); 0 hides the readout.
     pub bitrate_kbps: u32,
     pub sample_rate_hz: u32,
+    /// Playback position in [0, 1], for the shade-mode mini seek bar.
+    pub position: f32,
+    /// Whether a track with a known duration is loaded (shows the seek thumb).
+    pub has_track: bool,
 }
 
 /// Append the main-display elements (play indicator, time, mono/stereo, title).
