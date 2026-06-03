@@ -2579,7 +2579,15 @@ impl App {
         // (titles/selection/durations), which is wasted work, especially on the
         // flood of redraws during a live resize.
         if self.pl_shaded {
-            let sprites = playlist_window::shade_sprites(w);
+            let title = self
+                .playlist
+                .current
+                .and_then(|i| self.playlist.tracks.get(i))
+                .map(|t| t.title.clone())
+                .unwrap_or_default();
+            let time = self.engine.as_ref().map_or(0.0, AudioEngine::position_secs);
+            let colors = playlist_window::Colors::from_pledit(&self.skin.pledit);
+            let sprites = playlist_window::shade_sprites(w, &title, time, &colors);
             if let Some(v) = self.pl.as_mut() {
                 v.render(&sprites);
             }
@@ -3236,6 +3244,10 @@ impl ApplicationHandler for App {
             let tick = now + TICK;
             wake = Some(wake.map_or(tick, |w| w.min(tick)));
             if let Some(v) = &self.main {
+                v.request_redraw();
+            }
+            // Keep the shaded playlist's mini time readout advancing too.
+            if self.pl_shaded && let Some(v) = &self.pl {
                 v.request_redraw();
             }
         }
