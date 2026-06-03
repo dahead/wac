@@ -16,6 +16,8 @@ pub struct Config {
     /// Stereo balance in [-1, 1] (0 = centered).
     pub balance: f32,
     pub eq_enabled: bool,
+    /// Auto-load a per-track EQ preset (clutter `AUTO`).
+    pub eq_auto: bool,
     pub eq_preamp: f32,
     pub eq_gains: Vec<f32>,
     /// Visualizer mode: 0 = spectrum, 1 = scope, 2 = off.
@@ -43,6 +45,7 @@ impl Default for Config {
             volume: 1.0,
             balance: 0.0,
             eq_enabled: false,
+            eq_auto: false,
             eq_preamp: 0.0,
             eq_gains: vec![0.0; 10],
             viz_mode: 0,
@@ -120,6 +123,7 @@ mod tests {
             volume: 0.42,
             balance: -0.5,
             eq_enabled: true,
+            eq_auto: false,
             eq_preamp: -3.0,
             eq_gains: vec![1.0, -2.0, 0.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             viz_mode: 1,

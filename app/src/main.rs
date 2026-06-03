@@ -224,6 +224,7 @@ fn main() {
         shuffle: config.shuffle,
         repeat: config.repeat,
         balance: config.balance,
+        eq_auto: config.eq_auto,
         pl_size: (config.pl_width, config.pl_height),
         double_size: config.double_size,
         always_on_top: config.always_on_top,
@@ -563,6 +564,7 @@ fn save_eq_screenshot(skin: &Skin, path: &std::path::Path) {
         .collect();
     let ui = eq_window::Ui {
         enabled: true,
+        auto: false,
         preamp_db: 6.0,
         gains_db: [12.0, 9.0, 4.0, 0.0, -4.0, -8.0, -4.0, 2.0, 7.0, 11.0],
         dragging: None,
@@ -1200,6 +1202,7 @@ struct Startup {
     shuffle: bool,
     repeat: bool,
     balance: f32,
+    eq_auto: bool,
     pl_size: (f32, f32),
     double_size: bool,
     always_on_top: bool,
@@ -1264,6 +1267,8 @@ struct App {
     repeat: bool,
     /// Stereo balance in [-1, 1] (0 = centered). Applied to the engine as pan.
     balance: f32,
+    /// Auto-load a per-track EQ preset (clutter `AUTO`).
+    eq_auto: bool,
     /// Time display shows remaining (countdown) instead of elapsed.
     show_remaining: bool,
     /// Main-window options menu (text menu), if open.
@@ -1338,6 +1343,7 @@ impl App {
             shuffle: s.shuffle,
             repeat: s.repeat,
             balance: s.balance,
+            eq_auto: s.eq_auto,
             show_remaining: false,
             menu: None,
             pl_menu: None,
@@ -1445,6 +1451,7 @@ impl App {
             volume,
             balance: self.balance,
             eq_enabled,
+            eq_auto: self.eq_auto,
             eq_preamp,
             eq_gains,
             viz_mode,
@@ -1734,12 +1741,26 @@ impl App {
             e.load(&self.playlist.tracks[i].path);
             e.play();
         }
+        if self.eq_auto {
+            self.auto_apply_eq_preset(&self.playlist.tracks[i].path.clone());
+        }
         if let Some(v) = &self.main {
             v.request_redraw();
         }
         if let Some(v) = &self.pl {
             v.request_redraw();
         }
+    }
+
+    /// Auto-load the EQ preset matching `path` when EQ `AUTO` is on.
+    ///
+    /// Placeholder: per-track auto-presets (matching a named/`.EQF` preset to the
+    /// track or its folder, like Winamp's "Auto") are deferred. The hook is wired
+    /// — `AUTO` toggles state and this runs on every track change — but the
+    /// lookup/apply is intentionally left empty for now.
+    fn auto_apply_eq_preset(&mut self, _path: &std::path::Path) {
+        // TODO: resolve and apply a per-track EQ preset (deferred).
+        tracing::debug!("eq auto-preset: deferred (no-op)");
     }
 
     /// Save the playlist to an `.m3u` file chosen via a save dialog (EXTM3U).
@@ -2358,6 +2379,7 @@ impl App {
         };
         eq_window::Ui {
             enabled,
+            auto: self.eq_auto,
             preamp_db,
             gains_db,
             dragging: match self.eq_grab {
@@ -2579,6 +2601,19 @@ impl App {
                     Some(eq_window::Hit::On) => {
                         if let Some(e) = &self.engine {
                             e.set_eq_enabled(!e.eq_enabled());
+                        }
+                        self.redraw_eq();
+                    }
+                    Some(eq_window::Hit::Auto) => {
+                        self.eq_auto = !self.eq_auto;
+                        // Auto-load a per-track preset immediately if turning on.
+                        let path = self
+                            .playlist
+                            .current
+                            .and_then(|i| self.playlist.tracks.get(i))
+                            .map(|t| t.path.clone());
+                        if self.eq_auto && let Some(path) = path {
+                            self.auto_apply_eq_preset(&path);
                         }
                         self.redraw_eq();
                     }
