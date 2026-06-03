@@ -976,25 +976,39 @@ fn find_demo() -> Option<PathBuf> {
 }
 
 /// Expand `--play` paths into tracks: files are added directly; directories
-/// contribute their audio files (sorted).
+/// contribute their audio files (recursively, sorted).
 fn collect_tracks(paths: &[PathBuf]) -> Vec<Track> {
     let mut out = Vec::new();
     for p in paths {
         if p.is_dir() {
-            if let Ok(rd) = std::fs::read_dir(p) {
-                let mut files: Vec<PathBuf> = rd
-                    .flatten()
-                    .map(|e| e.path())
-                    .filter(|f| is_audio_path(f))
-                    .collect();
-                files.sort();
-                out.extend(files.into_iter().map(track_from));
-            }
+            let mut files = Vec::new();
+            collect_audio_recursive(p, &mut files);
+            files.sort();
+            out.extend(files.into_iter().map(track_from));
         } else {
             out.push(track_from(p.clone()));
         }
     }
     out
+}
+
+/// Walk `dir` depth-first, appending audio files. Skips symlinks to avoid cycles.
+fn collect_audio_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_dir() {
+            collect_audio_recursive(&path, out);
+        } else if is_audio_path(&path) {
+            out.push(path);
+        }
+    }
 }
 
 /// All `.wsz` skins in the same directory as `current` (sorted), for hot-swap.
