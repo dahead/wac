@@ -18,7 +18,8 @@ The `wac` binary has headless modes used to verify changes without a window/ears
 - `--shot-pl <png>` — render one playlist-window frame to a PNG (with sample tracks).
 - `--shot-prefs <png>` — render one DSP-plugins prefs-window frame to a PNG.
 - `--shot-settings <png>` — render the non-skinned settings panel to a PNG.
-- `--shot-shade <png>` — render the collapsed shade-mode title bar to a PNG.
+- `--shot-shade <png>` — render the collapsed main shade-mode title bar (mini transport + seek bar) to a PNG.
+- `--shot-eq-shade <png>` — render the collapsed EQ shade-mode bar (mini volume/balance sliders) to a PNG.
 - `--shot-pl` honors `WAC_PL_W`/`WAC_PL_H` (resized chrome tiling); `--shot` honors `WAC_TIME_NEG` (remaining-time minus).
 - `--probe <file>` — decode a file and log rate/channels/frames/duration/peak (no audio device).
 - `--selftest <file>` — exercise play/pause/seek/volume on the real engine and log positions.

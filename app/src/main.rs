@@ -169,6 +169,30 @@ fn main() {
         tracing::info!(path = %path.display(), "wrote shade screenshot");
         return;
     }
+    if let Some(path) = args.shot_eq_shade {
+        let textures: Vec<(&str, &[u8], u32, u32)> = skin
+            .bitmaps
+            .iter()
+            .map(|(k, b)| (*k, b.rgba.as_slice(), b.width, b.height))
+            .collect();
+        // Sample volume (0.7) + slightly left balance (-0.3) to show both thumbs.
+        let rgba = render::capture_offscreen(
+            CANVAS_W as u32,
+            eq_window::SHADE_H as u32,
+            &textures,
+            &eq_window::shade_sprites(0.7, -0.3),
+        );
+        image::save_buffer(
+            &path,
+            &rgba,
+            CANVAS_W as u32,
+            eq_window::SHADE_H as u32,
+            image::ColorType::Rgba8,
+        )
+        .expect("write png");
+        tracing::info!(path = %path.display(), "wrote EQ shade screenshot");
+        return;
+    }
 
     // Open the audio output; continue without sound if it fails.
     let engine = match AudioEngine::new() {
@@ -410,6 +434,8 @@ struct Args {
     shot_settings: Option<PathBuf>,
     /// `--shot-shade <png>`: render the shade-mode title bar to a PNG and exit.
     shot_shade: Option<PathBuf>,
+    /// `--shot-eq-shade <png>`: render the EQ shade-mode bar to a PNG and exit.
+    shot_eq_shade: Option<PathBuf>,
     /// `--press <button>`: which button to draw depressed in the shot.
     press: Option<Action>,
     /// `--probe <mp3>`: decode-only stats, then exit.
@@ -429,6 +455,7 @@ impl Args {
         let mut shot_prefs = None;
         let mut shot_settings = None;
         let mut shot_shade = None;
+        let mut shot_eq_shade = None;
         let mut press = None;
         let mut probe = None;
         let mut selftest = None;
@@ -451,6 +478,7 @@ impl Args {
                 "--shot-prefs" => shot_prefs = take(&mut i),
                 "--shot-settings" => shot_settings = take(&mut i),
                 "--shot-shade" => shot_shade = take(&mut i),
+                "--shot-eq-shade" => shot_eq_shade = take(&mut i),
                 "--probe" => probe = take(&mut i),
                 "--selftest" => selftest = take(&mut i),
                 "--press" => {
@@ -472,6 +500,7 @@ impl Args {
             shot_prefs,
             shot_settings,
             shot_shade,
+            shot_eq_shade,
             press,
             probe,
             selftest,
@@ -2653,7 +2682,8 @@ impl App {
 
     fn redraw_eq(&mut self) {
         if self.eq_shaded {
-            let sprites = eq_window::shade_sprites();
+            let volume = self.engine.as_ref().map_or(1.0, AudioEngine::volume);
+            let sprites = eq_window::shade_sprites(volume, self.balance);
             if let Some(v) = self.eq.as_mut() {
                 v.render(&sprites);
             }
@@ -2841,10 +2871,24 @@ impl App {
                 if let Some(v) = self.eq.as_mut() {
                     v.set_cursor(position);
                 }
-                if let Some(eq_window::Hit::Slider(i)) = self.eq_grab {
-                    let y = self.eq.as_ref().map_or(0.0, |v| v.cursor.1);
-                    self.set_eq_slider(i, eq_window::gain_from_y(y));
-                    self.redraw_eq();
+                let x = self.eq.as_ref().map_or(0.0, |v| v.cursor.0);
+                match self.eq_grab {
+                    Some(eq_window::Hit::Slider(i)) => {
+                        let y = self.eq.as_ref().map_or(0.0, |v| v.cursor.1);
+                        self.set_eq_slider(i, eq_window::gain_from_y(y));
+                        self.redraw_eq();
+                    }
+                    Some(eq_window::Hit::ShadeVolume) => {
+                        if let Some(e) = &self.engine {
+                            e.set_volume(eq_window::shade_volume_from_x(x));
+                        }
+                        self.redraw_eq();
+                    }
+                    Some(eq_window::Hit::ShadeBalance) => {
+                        self.set_balance(eq_window::shade_balance_from_x(x));
+                        self.redraw_eq();
+                    }
+                    _ => {}
                 }
             }
             WindowEvent::MouseInput {
@@ -2887,6 +2931,18 @@ impl App {
                     Some(eq_window::Hit::Slider(i)) => {
                         self.eq_grab = Some(eq_window::Hit::Slider(i));
                         self.set_eq_slider(i, eq_window::gain_from_y(y));
+                        self.redraw_eq();
+                    }
+                    Some(eq_window::Hit::ShadeVolume) => {
+                        self.eq_grab = Some(eq_window::Hit::ShadeVolume);
+                        if let Some(e) = &self.engine {
+                            e.set_volume(eq_window::shade_volume_from_x(x));
+                        }
+                        self.redraw_eq();
+                    }
+                    Some(eq_window::Hit::ShadeBalance) => {
+                        self.eq_grab = Some(eq_window::Hit::ShadeBalance);
+                        self.set_balance(eq_window::shade_balance_from_x(x));
                         self.redraw_eq();
                     }
                     None => {
