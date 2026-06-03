@@ -45,6 +45,8 @@ pub enum Hit {
     ShadeVolume,
     /// Shade-bar mini balance slider.
     ShadeBalance,
+    /// The response-curve graph: click/drag draws the band gains freehand.
+    Graph,
 }
 
 /// Window height when the EQ is shaded (collapsed to its title bar).
@@ -194,6 +196,9 @@ pub fn hit_test(x: f32, y: f32) -> Option<Hit> {
             return Some(Hit::Slider(i));
         }
     }
+    if in_rect(x, y, GRAPH) {
+        return Some(Hit::Graph);
+    }
     None
 }
 
@@ -252,6 +257,20 @@ pub fn shade_hit_test(x: f32, y: f32) -> Option<Hit> {
 pub fn gain_from_y(y: f32) -> f32 {
     let thumb_top = y - THUMB_H / 2.0;
     let f = ((thumb_top - TRACK_Y) / TRACK_TRAVEL).clamp(0.0, 1.0);
+    GAIN_RANGE - f * 2.0 * GAIN_RANGE
+}
+
+/// Map a cursor x over the response graph to a band index (0..=9). The 113px
+/// graph is split into 10 equal columns, one per band.
+pub fn graph_band_from_x(x: f32) -> usize {
+    let f = ((x - GRAPH.0) / GRAPH.2).clamp(0.0, 0.999);
+    (f * 10.0) as usize
+}
+
+/// Map a cursor y over the response graph to a gain in dB (top = +RANGE,
+/// bottom = -RANGE).
+pub fn graph_gain_from_y(y: f32) -> f32 {
+    let f = ((y - GRAPH.1) / GRAPH.3).clamp(0.0, 1.0);
     GAIN_RANGE - f * 2.0 * GAIN_RANGE
 }
 
@@ -396,5 +415,28 @@ fn push(out: &mut Vec<render::Sprite<'static>>, name: &str, x: f32, y: f32) {
             [s.x as f32, s.y as f32, s.width as f32, s.height as f32],
             [x, y, s.width as f32, s.height as f32],
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn graph_x_maps_across_the_ten_bands() {
+        assert_eq!(graph_band_from_x(GRAPH.0), 0);
+        assert_eq!(graph_band_from_x(GRAPH.0 + GRAPH.2 - 0.1), 9);
+        assert_eq!(graph_band_from_x(GRAPH.0 - 50.0), 0); // clamps left
+        assert_eq!(graph_band_from_x(GRAPH.0 + GRAPH.2 + 50.0), 9); // clamps right
+        // Middle of the graph lands on a middle band.
+        let mid = graph_band_from_x(GRAPH.0 + GRAPH.2 / 2.0);
+        assert!((4..=5).contains(&mid));
+    }
+
+    #[test]
+    fn graph_y_maps_top_to_max_bottom_to_min() {
+        assert!((graph_gain_from_y(GRAPH.1) - GAIN_RANGE).abs() < 1e-3);
+        assert!((graph_gain_from_y(GRAPH.1 + GRAPH.3) + GAIN_RANGE).abs() < 1e-3);
+        assert!(graph_gain_from_y(GRAPH.1 + GRAPH.3 / 2.0).abs() < 1e-3);
     }
 }
