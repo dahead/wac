@@ -27,6 +27,8 @@ pub struct Config {
     pub pl_height: f32,
     /// "Double size" mode: render every window at 2×.
     pub double_size: bool,
+    /// Keep the windows above others (clutter-bar `A`).
+    pub always_on_top: bool,
     pub skin: Option<String>,
     /// Playlist track paths.
     pub tracks: Vec<String>,
@@ -49,6 +51,7 @@ impl Default for Config {
             pl_width: 275.0,
             pl_height: 116.0,
             double_size: false,
+            always_on_top: false,
             skin: None,
             tracks: Vec::new(),
             current: None,
@@ -125,6 +128,7 @@ mod tests {
             pl_width: 275.0,
             pl_height: 174.0,
             double_size: true,
+            always_on_top: true,
             skin: Some("skins/base-2.91.wsz".into()),
             tracks: vec!["a.mp3".into(), "b.mp3".into()],
             current: Some(1),
@@ -141,6 +145,7 @@ mod tests {
         assert!(!back.repeat);
         assert_eq!(back.pl_height, 174.0);
         assert!(back.double_size);
+        assert!(back.always_on_top);
         assert_eq!(back.tracks, vec!["a.mp3", "b.mp3"]);
         assert_eq!(back.current, Some(1));
         assert_eq!(back.position_secs, 42.5);

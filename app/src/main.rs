@@ -226,6 +226,7 @@ fn main() {
         balance: config.balance,
         pl_size: (config.pl_width, config.pl_height),
         double_size: config.double_size,
+        always_on_top: config.always_on_top,
         position_secs,
     });
     event_loop.run_app(&mut app).expect("run event loop");
@@ -1201,6 +1202,7 @@ struct Startup {
     balance: f32,
     pl_size: (f32, f32),
     double_size: bool,
+    always_on_top: bool,
     /// Position (seconds) to resume the restored track at.
     position_secs: f64,
 }
@@ -1275,6 +1277,8 @@ struct App {
     pl_size: (f32, f32),
     /// "Double size" mode: render every window at 2× (Winamp's Ctrl+D).
     double_size: bool,
+    /// Keep windows above others (clutter-bar `A`).
+    always_on_top: bool,
 }
 
 impl App {
@@ -1344,6 +1348,7 @@ impl App {
                 s.pl_size.1.max(playlist_window::MIN_H),
             ),
             double_size: s.double_size,
+            always_on_top: s.always_on_top,
         }
     }
 
@@ -1448,6 +1453,7 @@ impl App {
             pl_width: self.pl_size.0,
             pl_height: self.pl_size.1,
             double_size: self.double_size,
+            always_on_top: self.always_on_top,
             skin: Some(self.skin_path.display().to_string()),
             tracks: self
                 .playlist
@@ -1826,6 +1832,22 @@ impl App {
         self.balance = b.clamp(-1.0, 1.0);
     }
 
+    /// Apply the current always-on-top state to every open window. (Honored on
+    /// Windows/macOS/X11; Wayland may ignore window levels.)
+    fn apply_always_on_top(&self) {
+        let level = if self.always_on_top {
+            winit::window::WindowLevel::AlwaysOnTop
+        } else {
+            winit::window::WindowLevel::Normal
+        };
+        for v in [&self.main, &self.eq, &self.pl, &self.prefs, &self.settings]
+            .into_iter()
+            .flatten()
+        {
+            v.window.set_window_level(level);
+        }
+    }
+
     /// Build the main window's render state from engine + grab.
     fn main_ui(&self) -> Ui {
         let (volume, mut position, has_track) = match &self.engine {
@@ -1860,6 +1882,12 @@ impl App {
             repeat: self.repeat,
             eq_on: self.eq.is_some(),
             pl_on: self.pl.is_some(),
+            clutter_pressed: match self.main_grab {
+                Some(Hit::Clutter(b)) => Some(b),
+                _ => None,
+            },
+            always_on_top: self.always_on_top,
+            double_size: self.double_size,
         }
     }
 
@@ -2234,6 +2262,23 @@ impl App {
                         self.toggle_window(event_loop, WinKind::Settings);
                         self.redraw_main();
                     }
+                    Some(Hit::Clutter(b)) => {
+                        use main_window::ClutterButton as Cb;
+                        match b {
+                            Cb::O => self.open_menu(10.0, 33.0),
+                            Cb::A => {
+                                self.always_on_top = !self.always_on_top;
+                                self.apply_always_on_top();
+                            }
+                            Cb::I => self.invoke(MenuAction::FileInfo, event_loop),
+                            Cb::D => self.toggle_double_size(),
+                            Cb::V => self.viz_mode = self.viz_mode.next(),
+                        }
+                        if !matches!(b, Cb::O) {
+                            self.main_grab = Some(Hit::Clutter(b));
+                        }
+                        self.redraw_main();
+                    }
                     Some(Hit::Title) => {
                         // Grab the marquee: pauses auto-scroll and enables drag.
                         self.main_grab = Some(Hit::Title);
@@ -2283,7 +2328,12 @@ impl App {
                     Some(Hit::Title) => self.marquee_grab = None,
                     // Set live / toggled on press; nothing to do on release.
                     Some(
-                        Hit::Volume | Hit::Balance | Hit::Visualizer | Hit::TimeDisplay | Hit::Logo,
+                        Hit::Volume
+                        | Hit::Balance
+                        | Hit::Visualizer
+                        | Hit::TimeDisplay
+                        | Hit::Logo
+                        | Hit::Clutter(_),
                     )
                     | None => {}
                 }
@@ -3191,6 +3241,9 @@ impl ApplicationHandler for App {
         self.redraw_eq();
         self.redraw_pl();
         self.redraw_prefs();
+        if self.always_on_top {
+            self.apply_always_on_top();
+        }
         tracing::info!(textures = self.skin.bitmaps.len(), "windows ready");
     }
 
