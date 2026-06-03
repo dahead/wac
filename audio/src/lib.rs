@@ -67,6 +67,8 @@ struct Shared {
     decode_done: AtomicBool,
     /// Output gain in `[0, 1]`, stored as `f32` bits.
     volume_bits: AtomicU32,
+    /// Stereo balance in `[-1, 1]` (0 = centered), stored as `f32` bits.
+    balance_bits: AtomicU32,
     /// Frames emitted by the output callback (for the play position).
     played_frames: AtomicU64,
     /// Current track duration in seconds, stored as `f64` bits.
@@ -102,6 +104,7 @@ impl Shared {
             playing: AtomicBool::new(false),
             decode_done: AtomicBool::new(false),
             volume_bits: AtomicU32::new(1.0f32.to_bits()),
+            balance_bits: AtomicU32::new(0.0f32.to_bits()),
             played_frames: AtomicU64::new(0),
             total_bits: AtomicU64::new(0),
             buffer: std::sync::Mutex::new(VecDeque::new()),
@@ -117,6 +120,14 @@ impl Shared {
             track_rate: AtomicU32::new(0),
             track_kbps: AtomicU32::new(0),
         }
+    }
+
+    /// Per-channel gains `(left, right)` from the balance setting. Balance
+    /// attenuates the opposite channel (Winamp-style): −1 = only left, +1 = only
+    /// right, 0 = both at full.
+    fn channel_gains(&self) -> (f32, f32) {
+        let b = f32::from_bits(self.balance_bits.load(RELAXED));
+        (1.0 - b.max(0.0), 1.0 + b.min(0.0))
     }
 
     fn volume(&self) -> f32 {
@@ -231,6 +242,12 @@ impl AudioEngine {
         self.shared
             .volume_bits
             .store(v.clamp(0.0, 1.0).to_bits(), RELAXED);
+    }
+    /// Set stereo balance, clamped to `[-1, 1]` (0 = centered).
+    pub fn set_balance(&self, b: f32) {
+        self.shared
+            .balance_bits
+            .store(b.clamp(-1.0, 1.0).to_bits(), RELAXED);
     }
     /// Current output volume.
     pub fn volume(&self) -> f32 {
@@ -408,6 +425,7 @@ where
 
     if shared.playing.load(RELAXED) {
         let vol = shared.volume();
+        let (lg, rg) = shared.channel_gains();
         let mut buf = shared.buffer.lock().unwrap();
         let mut viz = shared.viz.lock().unwrap();
         let mut frame_sum = 0.0f32;
@@ -415,7 +433,14 @@ where
         for slot in data.iter_mut() {
             match buf.pop_front() {
                 Some(s) => {
-                    let v = s * vol;
+                    // Balance: attenuate the L/R channels (channels 0/1) of each
+                    // frame; leave any further channels unchanged.
+                    let bal = match ch_i {
+                        0 => lg,
+                        1 => rg,
+                        _ => 1.0,
+                    };
+                    let v = s * vol * bal;
                     *slot = T::from_sample(v);
                     frame_sum += v;
                     ch_i += 1;
@@ -612,5 +637,21 @@ fn handle_command(
                 *slot = dsp.params(plugin);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn balance_pans_to_the_correct_channel() {
+        let s = Shared::new(44_100, 2);
+        s.balance_bits.store((-1.0f32).to_bits(), RELAXED);
+        assert_eq!(s.channel_gains(), (1.0, 0.0)); // full left
+        s.balance_bits.store(1.0f32.to_bits(), RELAXED);
+        assert_eq!(s.channel_gains(), (0.0, 1.0)); // full right
+        s.balance_bits.store(0.0f32.to_bits(), RELAXED);
+        assert_eq!(s.channel_gains(), (1.0, 1.0)); // centered
     }
 }

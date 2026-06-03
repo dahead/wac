@@ -180,6 +180,7 @@ fn main() {
     // Apply persisted volume/EQ to the engine.
     if let Some(e) = &engine {
         e.set_volume(config.volume);
+        e.set_balance(config.balance);
         e.set_eq_enabled(config.eq_enabled);
         e.set_eq_preamp(config.eq_preamp);
         for (i, &g) in config.eq_gains.iter().enumerate() {
@@ -1848,11 +1849,13 @@ impl App {
 
     // --- main window ---
 
-    /// Set the stereo balance (`[-1, 1]`, 0 = centered). The audio pan that
-    /// consumes this is wired in the balance/pan feature step; for now it updates
-    /// the on-screen slider and is persisted to config.
+    /// Set the stereo balance (`[-1, 1]`, 0 = centered), apply it to the engine
+    /// (panning the output), and keep it for persistence.
     fn set_balance(&mut self, b: f32) {
         self.balance = b.clamp(-1.0, 1.0);
+        if let Some(e) = &self.engine {
+            e.set_balance(self.balance);
+        }
     }
 
     /// Apply the current always-on-top state to every open window. (Honored on
