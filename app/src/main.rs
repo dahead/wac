@@ -149,6 +149,8 @@ fn main() {
             working: false,
             bitrate_kbps: 0,
             sample_rate_hz: 0,
+            position: 0.4,
+            has_track: true,
         };
         let rgba = render::capture_offscreen(
             CANVAS_W as u32,
@@ -540,6 +542,8 @@ fn save_screenshot(skin: &Skin, path: &std::path::Path, pressed: Option<Action>)
             working: env_flag("WAC_WORKING"),
             bitrate_kbps: 128,
             sample_rate_hz: 44_100,
+            position: 0.0,
+            has_track: true,
         },
     );
     let w = CANVAS_W as u32;
@@ -2139,6 +2143,22 @@ impl App {
 
     fn redraw_main(&mut self) {
         let ds = self.main_display_state();
+        // Playback fraction for the shade-mode mini seek bar (the live scrub
+        // value while dragging it, else the engine position).
+        let (position, has_track) = match &self.engine {
+            Some(e) => {
+                let dur = e.duration_secs();
+                let frac = if matches!(self.main_grab, Some(Hit::Position)) {
+                    self.main_scrub
+                } else if dur > 0.0 {
+                    (e.position_secs() / dur) as f32
+                } else {
+                    0.0
+                };
+                (frac, dur > 0.0)
+            }
+            None => (0.0, false),
+        };
         let display = main_window::Display {
             title: &ds.title,
             title_color: ds.title_color,
@@ -2150,6 +2170,8 @@ impl App {
             working: matches!(self.main_grab, Some(Hit::Position)),
             bitrate_kbps: ds.bitrate_kbps,
             sample_rate_hz: ds.sample_rate_hz,
+            position,
+            has_track,
         };
 
         if self.shaded {
@@ -2443,7 +2465,11 @@ impl App {
                         self.redraw_main();
                     }
                     Some(Hit::Position) => {
-                        self.main_scrub = main_window::position_from_x(x);
+                        self.main_scrub = if self.shaded {
+                            main_window::shade_position_from_x(x)
+                        } else {
+                            main_window::position_from_x(x)
+                        };
                         self.redraw_main();
                     }
                     Some(Hit::Title) => {
@@ -2497,7 +2523,11 @@ impl App {
                             .is_some_and(|e| e.duration_secs() > 0.0)
                         {
                             self.main_grab = Some(Hit::Position);
-                            self.main_scrub = main_window::position_from_x(x);
+                            self.main_scrub = if self.shaded {
+                                main_window::shade_position_from_x(x)
+                            } else {
+                                main_window::position_from_x(x)
+                            };
                             self.redraw_main();
                         }
                     }
