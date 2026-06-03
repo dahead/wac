@@ -589,7 +589,11 @@ pub fn shade_hit_test(x: f32, y: f32) -> Option<Hit> {
 /// Time-display digit X positions (MM:SS); colon gap is baked into the skin.
 const TIME_X: [f32; 4] = [48.0, 60.0, 78.0, 90.0];
 const TIME_Y: f32 = 26.0;
-const PLAY_INDICATOR: (f32, f32) = (24.0, 28.0);
+const PLAY_INDICATOR: (f32, f32) = (26.0, 28.0);
+/// Work/busy indicator: a 3px-wide strip just left of the play indicator
+/// (Webamp `#work-indicator` @ 24,28, width 3). The working vs. not-working
+/// sprites are the same artwork shifted 3px, so we show a 3px slice.
+const WORK_INDICATOR: (f32, f32) = (24.0, 28.0);
 /// Song-title marquee area.
 const TITLE_X: f32 = 111.0;
 const TITLE_Y: f32 = 24.0;
@@ -625,6 +629,8 @@ pub struct Display<'a> {
     pub time_negative: bool,
     pub state: PlayState,
     pub stereo: bool,
+    /// Whether the player is "working" (e.g. seeking) — lights the work indicator.
+    pub working: bool,
     /// Bitrate (kbps) and source sample rate (Hz); 0 hides the readout.
     pub bitrate_kbps: u32,
     pub sample_rate_hz: u32,
@@ -632,6 +638,20 @@ pub struct Display<'a> {
 
 /// Append the main-display elements (play indicator, time, mono/stereo, title).
 pub fn display_sprites(out: &mut Vec<render::Sprite<'static>>, d: &Display) {
+    // Work/busy indicator: a 3px slice of the (not-)working sprite at the far left.
+    let work = if d.working {
+        "MAIN_WORKING_INDICATOR"
+    } else {
+        "MAIN_NOT_WORKING_INDICATOR"
+    };
+    if let Some((file, s)) = skin::find_sprite(work) {
+        out.push(render::Sprite::new(
+            file,
+            [s.x as f32, s.y as f32, 3.0, s.height as f32],
+            [WORK_INDICATOR.0, WORK_INDICATOR.1, 3.0, s.height as f32],
+        ));
+    }
+
     // Play/pause/stop indicator.
     let ind = match d.state {
         PlayState::Playing => "MAIN_PLAYING_INDICATOR",
