@@ -181,6 +181,16 @@ const VOLUME_TRACK_H: f32 = 14.0;
 const VOLUME_FRAMES: f32 = 28.0;
 const VOLUME_THUMB_W: f32 = 14.0;
 
+/// Balance slider track (Webamp `#balance`): 38px wide with 28 stacked frames
+/// (15px stride) like the volume slider; the center frame is "balanced".
+pub const BALANCE_X: f32 = 177.0;
+pub const BALANCE_Y: f32 = 57.0;
+pub const BALANCE_W: f32 = 38.0;
+const BALANCE_TRACK_H: f32 = 14.0;
+const BALANCE_FRAME_STRIDE: f32 = 15.0;
+const BALANCE_FRAMES: f32 = 28.0;
+const BALANCE_THUMB_W: f32 = 14.0;
+
 /// Position bar track.
 pub const POSBAR_X: f32 = 16.0;
 pub const POSBAR_Y: f32 = 72.0;
@@ -211,6 +221,7 @@ pub const LOGO_H: f32 = 15.0;
 pub enum Hit {
     Button(Action),
     Volume,
+    Balance,
     Position,
     Visualizer,
     TimeDisplay,
@@ -246,11 +257,14 @@ pub struct Ui {
     pub pressed: Option<Action>,
     /// Output volume in `[0, 1]`.
     pub volume: f32,
+    /// Stereo balance in `[-1, 1]` (0 = centered).
+    pub balance: f32,
     /// Play position fraction in `[0, 1]`.
     pub position: f32,
     /// Whether a track is loaded (gates the position thumb).
     pub has_track: bool,
     pub dragging_volume: bool,
+    pub dragging_balance: bool,
     pub dragging_position: bool,
     // Latched toggle states.
     pub shuffle: bool,
@@ -293,6 +307,9 @@ pub fn hit_test(x: f32, y: f32) -> Option<Hit> {
     if in_rect(x, y, VOLUME_X, VOLUME_Y, VOLUME_W, VOLUME_TRACK_H) {
         return Some(Hit::Volume);
     }
+    if in_rect(x, y, BALANCE_X, BALANCE_Y, BALANCE_W, BALANCE_TRACK_H) {
+        return Some(Hit::Balance);
+    }
     if in_rect(x, y, POSBAR_X, POSBAR_Y, POSBAR_W, POSBAR_H) {
         return Some(Hit::Position);
     }
@@ -317,6 +334,13 @@ pub fn hit_test(x: f32, y: f32) -> Option<Hit> {
 /// Map a cursor x to a volume value in `[0, 1]`.
 pub fn volume_from_x(x: f32) -> f32 {
     ((x - VOLUME_X) / VOLUME_W).clamp(0.0, 1.0)
+}
+
+/// Map a cursor x to a balance value in `[-1, 1]` (0 = centered). A small detent
+/// near the middle makes it easy to re-center, like Winamp.
+pub fn balance_from_x(x: f32) -> f32 {
+    let b = (((x - BALANCE_X) / BALANCE_W).clamp(0.0, 1.0) * 2.0 - 1.0).clamp(-1.0, 1.0);
+    if b.abs() < 0.12 { 0.0 } else { b }
 }
 
 /// Map a cursor x to a position fraction in `[0, 1]`.
@@ -352,6 +376,29 @@ pub fn frame_sprites(ui: &Ui) -> Vec<render::Sprite<'static>> {
     };
     let vx = VOLUME_X + ui.volume.clamp(0.0, 1.0) * (VOLUME_W - VOLUME_THUMB_W);
     push_sprite(&mut out, vthumb, vx, VOLUME_Y + 1.0);
+
+    // Balance: the |value| picks the fill frame (center = balanced); the thumb x
+    // shows the side.
+    let bframe = (ui.balance.abs().clamp(0.0, 1.0) * (BALANCE_FRAMES - 1.0)).round();
+    if let Some((file, base)) = skin::find_sprite("MAIN_BALANCE_BACKGROUND") {
+        out.push(render::Sprite::new(
+            file,
+            [
+                base.x as f32,
+                base.y as f32 + bframe * BALANCE_FRAME_STRIDE,
+                BALANCE_W,
+                BALANCE_TRACK_H,
+            ],
+            [BALANCE_X, BALANCE_Y, BALANCE_W, BALANCE_TRACK_H],
+        ));
+    }
+    let bthumb = if ui.dragging_balance {
+        "MAIN_BALANCE_THUMB_ACTIVE"
+    } else {
+        "MAIN_BALANCE_THUMB"
+    };
+    let bx = BALANCE_X + (ui.balance.clamp(-1.0, 1.0) + 1.0) / 2.0 * (BALANCE_W - BALANCE_THUMB_W);
+    push_sprite(&mut out, bthumb, bx, BALANCE_Y + 1.0);
 
     // Position bar background + thumb.
     push_sprite(
