@@ -41,12 +41,36 @@ pub enum Hit {
     Shade,
     /// Slider index (0 = preamp, 1..=10 = bands).
     Slider(usize),
+    /// Shade-bar mini volume slider.
+    ShadeVolume,
+    /// Shade-bar mini balance slider.
+    ShadeBalance,
 }
 
 /// Window height when the EQ is shaded (collapsed to its title bar).
 pub const SHADE_H: f32 = 14.0;
 const SHADE_RESTORE: (f32, f32, f32, f32) = (254.0, 3.0, 9.0, 9.0);
 const SHADE_CLOSE: (f32, f32, f32, f32) = (264.0, 3.0, 9.0, 9.0);
+
+/// EQ shade-bar mini volume + balance sliders (classic Winamp / Webamp
+/// `#equalizer-volume` and `#equalizer-balance`). The grooves are drawn into
+/// the shade background bitmap; we draw a 3px thumb and register a slightly
+/// taller click region for easy grabbing.
+const SHADE_VOL: (f32, f32, f32, f32) = (61.0, 3.0, 97.0, 9.0);
+const SHADE_BAL: (f32, f32, f32, f32) = (164.0, 3.0, 43.0, 9.0);
+const SHADE_THUMB_W: f32 = 3.0;
+const SHADE_THUMB_Y: f32 = 4.0;
+
+/// Map a cursor x to a volume in [0, 1] on the shade volume slider.
+pub fn shade_volume_from_x(x: f32) -> f32 {
+    ((x - SHADE_VOL.0) / (SHADE_VOL.2 - SHADE_THUMB_W)).clamp(0.0, 1.0)
+}
+
+/// Map a cursor x to a balance in [-1, 1] on the shade balance slider.
+pub fn shade_balance_from_x(x: f32) -> f32 {
+    let f = ((x - SHADE_BAL.0) / (SHADE_BAL.2 - SHADE_THUMB_W)).clamp(0.0, 1.0);
+    f * 2.0 - 1.0
+}
 
 /// The classic Winamp 10-band EQ presets (band gains in dB, low→high). Applied
 /// values are clamped to ±[`GAIN_RANGE`]. Bands: 60, 170, 310, 600, 1k, 3k, 6k,
@@ -173,10 +197,37 @@ pub fn hit_test(x: f32, y: f32) -> Option<Hit> {
     None
 }
 
-/// Sprites for the shaded (collapsed) EQ window: title bar + restore/close.
-pub fn shade_sprites() -> Vec<render::Sprite<'static>> {
+/// Sprites for the shaded (collapsed) EQ window: the shade background (which
+/// includes the volume/balance grooves), the two mini-slider thumbs at the
+/// current `volume` (0..1) and `balance` (-1..1), and the restore/close buttons.
+pub fn shade_sprites(volume: f32, balance: f32) -> Vec<render::Sprite<'static>> {
     let mut out = Vec::new();
-    push(&mut out, "EQ_TITLE_BAR_SELECTED", 0.0, 0.0);
+    push(&mut out, "EQ_SHADE_BACKGROUND_SELECTED", 0.0, 0.0);
+
+    // Volume thumb: LEFT/CENTER/RIGHT variant at the extremes, else centered.
+    let v = volume.clamp(0.0, 1.0);
+    let vx = SHADE_VOL.0 + v * (SHADE_VOL.2 - SHADE_THUMB_W);
+    let vthumb = if v <= 0.0 {
+        "EQ_SHADE_VOLUME_SLIDER_LEFT"
+    } else if v >= 1.0 {
+        "EQ_SHADE_VOLUME_SLIDER_RIGHT"
+    } else {
+        "EQ_SHADE_VOLUME_SLIDER_CENTER"
+    };
+    push(&mut out, vthumb, vx, SHADE_THUMB_Y);
+
+    // Balance thumb (centered groove; thumb at the balance fraction).
+    let bf = ((balance.clamp(-1.0, 1.0)) + 1.0) / 2.0;
+    let bx = SHADE_BAL.0 + bf * (SHADE_BAL.2 - SHADE_THUMB_W);
+    let bthumb = if bf <= 0.0 {
+        "EQ_SHADE_BALANCE_SLIDER_LEFT"
+    } else if bf >= 1.0 {
+        "EQ_SHADE_BALANCE_SLIDER_RIGHT"
+    } else {
+        "EQ_SHADE_BALANCE_SLIDER_CENTER"
+    };
+    push(&mut out, bthumb, bx, SHADE_THUMB_Y);
+
     push(&mut out, "EQ_MAXIMIZE_BUTTON_ACTIVE", SHADE_RESTORE.0, SHADE_RESTORE.1);
     push(&mut out, "EQ_CLOSE_BUTTON", SHADE_CLOSE.0, SHADE_CLOSE.1);
     out
@@ -188,6 +239,10 @@ pub fn shade_hit_test(x: f32, y: f32) -> Option<Hit> {
         Some(Hit::Close)
     } else if in_rect(x, y, SHADE_RESTORE) {
         Some(Hit::Shade)
+    } else if in_rect(x, y, SHADE_VOL) {
+        Some(Hit::ShadeVolume)
+    } else if in_rect(x, y, SHADE_BAL) {
+        Some(Hit::ShadeBalance)
     } else {
         None
     }
