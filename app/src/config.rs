@@ -33,6 +33,13 @@ pub struct Config {
     pub double_size: bool,
     /// Keep the windows above others (clutter-bar `A`).
     pub always_on_top: bool,
+    /// Which secondary windows were open at exit, restored on launch. Defaults
+    /// reproduce Winamp's first-run layout: main + EQ + playlist shown, the DSP
+    /// plugins panel and settings panel hidden.
+    pub show_eq: bool,
+    pub show_pl: bool,
+    pub show_prefs: bool,
+    pub show_settings: bool,
     pub skin: Option<String>,
     /// Playlist track paths.
     pub tracks: Vec<String>,
@@ -58,6 +65,10 @@ impl Default for Config {
             pl_height: 116.0,
             double_size: false,
             always_on_top: false,
+            show_eq: true,
+            show_pl: true,
+            show_prefs: false,
+            show_settings: false,
             skin: None,
             tracks: Vec::new(),
             current: None,
@@ -137,6 +148,10 @@ mod tests {
             pl_height: 174.0,
             double_size: true,
             always_on_top: true,
+            show_eq: true,
+            show_pl: false,
+            show_prefs: true,
+            show_settings: false,
             skin: Some("skins/base-2.91.wsz".into()),
             tracks: vec!["a.mp3".into(), "b.mp3".into()],
             current: Some(1),
@@ -155,6 +170,10 @@ mod tests {
         assert_eq!(back.pl_height, 174.0);
         assert!(back.double_size);
         assert!(back.always_on_top);
+        assert!(back.show_eq);
+        assert!(!back.show_pl);
+        assert!(back.show_prefs);
+        assert!(!back.show_settings);
         assert_eq!(back.tracks, vec!["a.mp3", "b.mp3"]);
         assert_eq!(back.current, Some(1));
         assert_eq!(back.position_secs, 42.5);
