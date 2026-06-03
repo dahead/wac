@@ -1250,6 +1250,10 @@ struct App {
     last_click: Option<(usize, Instant)>,
     /// Latches `engine.is_finished()` so a track only auto-advances once.
     was_finished: bool,
+    /// Track index queued in the engine for gapless playback (the next track).
+    enqueued: Option<usize>,
+    /// Last-seen engine gapless advance counter (to sync `current` on transition).
+    last_advance: u64,
     /// Visualizer display mode.
     viz_mode: main_window::VizMode,
     /// FFT spectrum analyzer.
@@ -1335,6 +1339,8 @@ impl App {
             prefs_param_held: None,
             last_click: None,
             was_finished: false,
+            enqueued: None,
+            last_advance: 0,
             viz_mode: s.viz_mode,
             analyzer: audio::Analyzer::new(),
             marquee_px: 0.0,
@@ -1744,6 +1750,8 @@ impl App {
             e.load(&self.playlist.tracks[i].path);
             e.play();
         }
+        // Pre-queue the following track for gapless playback.
+        self.enqueue_next();
         if self.eq_auto {
             self.auto_apply_eq_preset(&self.playlist.tracks[i].path.clone());
         }
@@ -1819,11 +1827,23 @@ impl App {
     /// Advance to the next track when the current one ends, honoring shuffle and
     /// repeat, or stop at the end of the playlist.
     fn advance(&mut self) {
+        match self.next_index() {
+            Some(n) => self.play_index(n),
+            None => {
+                if let Some(e) = &self.engine {
+                    e.pause(); // end of playlist
+                }
+            }
+        }
+    }
+
+    /// The track that follows the current one, honoring shuffle and repeat, or
+    /// `None` at the end of the playlist. Pure (no side effects) so it can drive
+    /// both manual advance and gapless pre-queuing.
+    fn next_index(&self) -> Option<usize> {
         let len = self.playlist.tracks.len();
-        let Some(c) = self.playlist.current else {
-            return;
-        };
-        let next = if self.shuffle && len > 1 {
+        let c = self.playlist.current?;
+        if self.shuffle && len > 1 {
             // Random track other than the current one.
             let mut r = pseudo_random() % len;
             if r == c {
@@ -1836,14 +1856,19 @@ impl App {
             Some(0) // wrap to the start
         } else {
             None
-        };
-        match next {
-            Some(n) => self.play_index(n),
-            None => {
-                if let Some(e) = &self.engine {
-                    e.pause(); // end of playlist
-                }
-            }
+        }
+    }
+
+    /// Pre-queue the next track in the engine for gapless playback (or clear the
+    /// queue at the end of the playlist).
+    fn enqueue_next(&mut self) {
+        let next = self.next_index();
+        self.enqueued = next;
+        if let Some(e) = &self.engine {
+            let path = next
+                .and_then(|i| self.playlist.tracks.get(i))
+                .map(|t| t.path.clone());
+            e.enqueue(path.as_deref());
         }
     }
 
@@ -3285,6 +3310,8 @@ impl ApplicationHandler for App {
         if self.always_on_top {
             self.apply_always_on_top();
         }
+        // Pre-queue the track after the restored/initial one for gapless playback.
+        self.enqueue_next();
         tracing::info!(textures = self.skin.bitmaps.len(), "windows ready");
     }
 
@@ -3303,8 +3330,33 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        // Auto-advance: when the current track ends, play the next one. The
-        // `was_finished` latch ensures we only advance once per track end.
+        // Gapless: the decoder may have flowed into the pre-queued track. Sync the
+        // playlist's current index and queue the following track.
+        let ac = self.engine.as_ref().map_or(0, AudioEngine::advance_count);
+        let mut advanced = false;
+        while ac > self.last_advance {
+            self.last_advance += 1;
+            if let Some(n) = self.enqueued.filter(|&n| n < self.playlist.tracks.len()) {
+                self.playlist.current = Some(n);
+                self.playlist.select_only(n);
+                self.playlist
+                    .ensure_visible(n, playlist_window::visible_rows(self.pl_size.1));
+            }
+            self.enqueue_next();
+            advanced = true;
+        }
+        if advanced {
+            self.was_finished = false;
+            if let Some(v) = &self.main {
+                v.request_redraw();
+            }
+            if let Some(v) = &self.pl {
+                v.request_redraw();
+            }
+        }
+
+        // Auto-advance fallback: when a track ends with nothing queued (end of
+        // playlist), the `was_finished` latch advances once (which pauses).
         let finished = self.engine.as_ref().is_some_and(AudioEngine::is_finished);
         if finished && !self.was_finished {
             self.advance();
