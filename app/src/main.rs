@@ -1280,6 +1280,8 @@ struct App {
     eq_auto: bool,
     /// Time display shows remaining (countdown) instead of elapsed.
     show_remaining: bool,
+    /// Active "jump to file" incremental search query (`Some` = jump mode).
+    jump_query: Option<String>,
     /// Main-window options menu (text menu), if open.
     menu: Option<menu::Menu<MenuAction>>,
     /// Playlist flyout menu: which button is open and the hovered sub-item.
@@ -1356,6 +1358,7 @@ impl App {
             balance: s.balance,
             eq_auto: s.eq_auto,
             show_remaining: false,
+            jump_query: None,
             menu: None,
             pl_menu: None,
             pl_menu_hover: None,
@@ -1952,12 +1955,16 @@ impl App {
     /// engine + playlist. Returned owned so both the normal and shade renders can
     /// borrow it without re-deriving it.
     fn main_display_state(&self) -> MainDisplayState {
-        let title = self
-            .playlist
-            .current
-            .and_then(|i| self.playlist.tracks.get(i))
-            .map(|t| t.title.clone())
-            .unwrap_or_else(|| "wac".to_string());
+        let title = if let Some(q) = &self.jump_query {
+            // Show the live search query while "jump to file" is open.
+            format!("JUMP TO: {q}")
+        } else {
+            self.playlist
+                .current
+                .and_then(|i| self.playlist.tracks.get(i))
+                .map(|t| t.title.clone())
+                .unwrap_or_else(|| "wac".to_string())
+        };
         let (elapsed, dur, state) = match &self.engine {
             Some(e) if e.is_playing() => (
                 e.position_secs(),
@@ -2118,6 +2125,11 @@ impl App {
 
     /// Keyboard shortcuts (Winamp-style), handled on the main window.
     fn handle_key(&mut self, key: &Key, event_loop: &ActiveEventLoop) {
+        // While the "jump to file" search is open, all keys feed it.
+        if self.jump_query.is_some() {
+            self.jump_key(key);
+            return;
+        }
         let nudge_volume = |e: &AudioEngine, d: f32| e.set_volume((e.volume() + d).clamp(0.0, 1.0));
         let seek_by = |e: &AudioEngine, d: f64| {
             let dur = e.duration_secs();
@@ -2135,6 +2147,8 @@ impl App {
                 "z" | "Z" => self.activate(Action::Previous, event_loop),
                 "r" | "R" => self.repeat = !self.repeat,
                 "s" | "S" => self.cycle_skin(),
+                // Jump to file: open an incremental playlist search.
+                "j" | "J" => self.jump_query = Some(String::new()),
                 // Step 1 second back/forward, like a video player. `=` is the
                 // unshifted plus key, so "+" works without holding Shift.
                 "," | "-" => {
@@ -2181,6 +2195,57 @@ impl App {
         }
         if let Some(v) = &self.main {
             v.request_redraw();
+        }
+    }
+
+    /// Handle a key while the "jump to file" search is open: type to filter,
+    /// Enter plays the match, Backspace edits, Escape cancels.
+    fn jump_key(&mut self, key: &Key) {
+        match key {
+            Key::Named(NamedKey::Escape) => self.jump_query = None,
+            Key::Named(NamedKey::Enter) => {
+                let m = self.jump_match();
+                self.jump_query = None;
+                if let Some(i) = m {
+                    self.play_index(i);
+                }
+            }
+            Key::Named(NamedKey::Backspace) => {
+                if let Some(q) = self.jump_query.as_mut() {
+                    q.pop();
+                }
+                self.update_jump_match();
+            }
+            Key::Character(c) => {
+                if let Some(q) = self.jump_query.as_mut() {
+                    q.extend(c.chars().filter(|ch| !ch.is_control()));
+                }
+                self.update_jump_match();
+            }
+            _ => {}
+        }
+        self.redraw_main();
+        self.redraw_pl();
+    }
+
+    /// First playlist track whose title contains the current jump query.
+    fn jump_match(&self) -> Option<usize> {
+        let q = self.jump_query.as_deref()?.to_lowercase();
+        if q.is_empty() {
+            return None;
+        }
+        self.playlist
+            .tracks
+            .iter()
+            .position(|t| t.title.to_lowercase().contains(&q))
+    }
+
+    /// Select and scroll to the current jump match, if any.
+    fn update_jump_match(&mut self) {
+        if let Some(i) = self.jump_match() {
+            self.playlist.select_only(i);
+            self.playlist
+                .ensure_visible(i, playlist_window::visible_rows(self.pl_size.1));
         }
     }
 
