@@ -9,8 +9,9 @@ functions in `app/src/{main_window,eq_window,playlist_window,prefs_window,settin
 Legend: ✅ implemented · ❌ missing · ⚠️ partial. Coordinates are skin-space pixels (`left, top,
 width, height`) from the standard 2.x layout; they are identical on every 2.x skin.
 
-_Generated 2026-06-03; updated 2026-06-04 after the region/feature catch-up commits. Live rendering
-verified on Hyprland (Wayland)._
+_Generated 2026-06-03; updated 2026-06-04 after the shade-interactivity + EQ-graph-draw commits.
+Live rendering verified on Hyprland (Wayland); shade bars verified headlessly via `--shot-shade` /
+`--shot-eq-shade`._
 
 ## Main window (275×116)
 
@@ -36,7 +37,9 @@ verified on Hyprland (Wayland)._
 | Work indicator (`#work-indicator`) | 24,28,3,9 | ✅ | ✅ | 3px strip; lights while seeking |
 | Mono / Stereo indicators | 212,41 / 239,41 | display-only | display-only | not a hotspot in either |
 
-**Main shade mode:** title + mini-time, shade/close buttons, double-click-to-unshade — ✅ in WAC.
+**Main shade mode:** title + mini-time (x=127), the embedded transport buttons (prev/play/pause/
+stop/next/eject at x=169–225, baked into the shade bitmap) and a 17px mini seek bar (226,4) — all
+clickable — plus shade/close buttons and double-click-to-unshade. ✅ in WAC (`--shot-shade`).
 
 ## Equalizer window (275×116)
 
@@ -49,10 +52,13 @@ verified on Hyprland (Wayland)._
 | Shade (`#equalizer-shade`) | 254,3 | ✅ | ✅ | |
 | Preamp slider (`#preamp`) | 21,38 | ✅ | ✅ | ±12 dB |
 | 10 band sliders (`#band-60` … `#band-16000`) | 78+,38 | ✅ | ✅ | ±12 dB each |
-| Response-curve graph | 86,17,113,19 | ✅ | ⚠️ | WAC **renders** the curve but it is **not click-to-draw**; Winamp lets you drag on the graph to set the bands |
+| Response-curve graph | 86,17,113,19 | ✅ | ✅ | renders the curve **and** is click/drag-to-draw (x→band, y→gain) |
 | Auto (`#auto`) | 40,18,32,12 | ✅ | ⚠️ | button present + lit state + persisted; the per-track auto-preset *behavior* is a deferred placeholder |
+| Shade volume (`#equalizer-volume`) | 61,4,97,6 | ✅ | ✅ | EQ shade-bar mini volume slider |
+| Shade balance (`#equalizer-balance`) | 164,4,43,6 | ✅ | ✅ | EQ shade-bar mini balance slider |
 
-**EQ shade mode:** shade/close + drag — ✅ in WAC.
+**EQ shade mode:** shade/close + drag, plus the mini volume + balance sliders — ✅ in WAC
+(`--shot-eq-shade`).
 
 ## Playlist window (resizable, ≥275×116)
 
@@ -79,13 +85,13 @@ verified on Hyprland (Wayland)._
 
 ## Summary of remaining region gaps
 
-Most region gaps from the first pass are now implemented (balance slider, clutter bar, work
-indicator, EQ AUTO button, playlist scrollbar, playlist shade mini-display). What's left:
+Most region gaps are now implemented (balance slider, clutter bar, work indicator, playlist
+scrollbar, playlist shade mini-display, main-shade transport + seek bar, EQ-shade volume/balance,
+and EQ graph click-to-draw). What's left:
 
-1. **EQ graph click-to-draw** — the response curve is drawn but inert; Winamp lets you drag on it.
-2. **EQ AUTO behavior** — the button exists, but the per-track auto-preset lookup is a deferred
+1. **EQ AUTO behavior** — the button exists, but the per-track auto-preset lookup is a deferred
    placeholder (no-op).
-3. **Playlist mini-visualizer** — not rendered in the playlist window.
+2. **Playlist mini-visualizer** — not rendered in the playlist window.
 
 Notes:
 - **Playlist shade on tiling WMs:** the shade bar renders correctly, but a tiling Wayland compositor
