@@ -1089,17 +1089,19 @@ fn upload_skin_textures(renderer: &mut render::Renderer, skin: &Skin) {
     }
 }
 
+/// Whether we're running on a Wayland session. Only meaningful on Linux/BSD —
+/// macOS and Windows never use Wayland. winit selects the Wayland backend when
+/// `WAYLAND_DISPLAY` is set, and that backend forbids both client-set window
+/// positions and always-on-top (they're compositor-owned).
+fn is_wayland() -> bool {
+    cfg!(all(unix, not(target_os = "macos"))) && std::env::var_os("WAYLAND_DISPLAY").is_some()
+}
+
 /// Whether the platform allows an app to set absolute window positions. Windows,
-/// macOS and Linux/X11 do; **Wayland forbids it** (positions are compositor-owned),
-/// so there we don't try to save or restore them.
+/// macOS and Linux/X11 do; **Wayland forbids it**, so there we don't try to save
+/// or restore them.
 fn positioning_supported() -> bool {
-    if cfg!(target_os = "windows") || cfg!(target_os = "macos") {
-        true
-    } else {
-        // X11 allows positioning; Wayland does not. winit picks Wayland when
-        // WAYLAND_DISPLAY is set, so treat its presence as "no positioning".
-        std::env::var_os("WAYLAND_DISPLAY").is_none()
-    }
+    !is_wayland()
 }
 
 /// First-run window layout (logical pixels): Winamp stacks the main window, then
@@ -1805,7 +1807,8 @@ impl App {
                 None => Some(self.new_pl_view(event_loop)),
             };
             // Paint the first frame so the (hidden) window reveals already skinned.
-            if self.pl.is_some() {
+            if let Some(v) = &self.pl {
+                v.window.set_window_level(self.window_level());
                 self.redraw_pl();
             }
             return;
@@ -1824,7 +1827,8 @@ impl App {
                     self.ui_scale(),
                 )),
             };
-            if self.settings.is_some() {
+            if let Some(v) = &self.settings {
+                v.window.set_window_level(self.window_level());
                 self.redraw_settings();
             }
             return;
@@ -1843,11 +1847,15 @@ impl App {
                     None,
                     self.ui_scale(),
                 ));
+                if let Some(v) = &self.prefs {
+                    v.window.set_window_level(self.window_level());
+                }
                 self.redraw_prefs();
             }
             return;
         }
         let ui_scale = self.ui_scale();
+        let level = self.window_level();
         let (slot, title) = match kind {
             WinKind::Eq => (&mut self.eq, "wac — equalizer"),
             WinKind::Playlist | WinKind::Settings | WinKind::Prefs => unreachable!(),
@@ -1855,7 +1863,9 @@ impl App {
         if slot.is_some() {
             *slot = None;
         } else {
-            *slot = Some(View::new(event_loop, &self.skin, title, ui_scale));
+            let v = View::new(event_loop, &self.skin, title, ui_scale);
+            v.window.set_window_level(level);
+            *slot = Some(v);
             self.redraw_eq();
         }
     }
@@ -2019,19 +2029,35 @@ impl App {
         }
     }
 
-    /// Apply the current always-on-top state to every open window. (Honored on
-    /// Windows/macOS/X11; Wayland may ignore window levels.)
-    fn apply_always_on_top(&self) {
-        let level = if self.always_on_top {
+    /// The winit window level for the current always-on-top state.
+    fn window_level(&self) -> winit::window::WindowLevel {
+        if self.always_on_top {
             winit::window::WindowLevel::AlwaysOnTop
         } else {
             winit::window::WindowLevel::Normal
-        };
+        }
+    }
+
+    /// Apply the current always-on-top state to every open window.
+    ///
+    /// Platform support is winit's: **Windows** (`HWND_TOPMOST`), **macOS**
+    /// (`NSWindow` level) and **Linux/X11** (`_NET_WM_STATE_ABOVE`) honor it;
+    /// **Wayland** has no client-settable window level, so the call is a no-op
+    /// there and the compositor has to pin the window instead — we log how.
+    fn apply_always_on_top(&self) {
+        let level = self.window_level();
         for v in [&self.main, &self.eq, &self.pl, &self.prefs, &self.settings]
             .into_iter()
             .flatten()
         {
             v.window.set_window_level(level);
+        }
+        if self.always_on_top && is_wayland() {
+            tracing::warn!(
+                "always-on-top isn't settable by apps on Wayland; pin wac via your \
+                 compositor (Hyprland: focus the window + SUPER+P, or add \
+                 `windowrulev2 = pin, title:^(wac.*)$`)"
+            );
         }
     }
 
