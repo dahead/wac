@@ -148,6 +148,7 @@ immediately. Without `--play`, the playlist from the previous session is restore
 | `.` / `,`      | Seek forward / back 1 second    |
 | `+` / `-`      | Seek forward / back 1 second    |
 | `R`            | Toggle repeat                   |
+| `J`            | Jump to file (type to search the playlist; Enter plays) |
 | `S`            | Cycle to the next skin          |
 | `Ctrl`+`D`     | Toggle double size              |
 
