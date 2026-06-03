@@ -146,6 +146,7 @@ fn main() {
             time_negative: false,
             state: main_window::PlayState::Playing,
             stereo: true,
+            working: false,
             bitrate_kbps: 0,
             sample_rate_hz: 0,
         };
@@ -525,6 +526,7 @@ fn save_screenshot(skin: &Skin, path: &std::path::Path, pressed: Option<Action>)
             time_negative: env_flag("WAC_TIME_NEG"),
             state: main_window::PlayState::Playing,
             stereo: true,
+            working: env_flag("WAC_WORKING"),
             bitrate_kbps: 128,
             sample_rate_hz: 44_100,
         },
@@ -1975,6 +1977,7 @@ impl App {
             time_negative: ds.time_negative,
             state: ds.state,
             stereo: true,
+            working: matches!(self.main_grab, Some(Hit::Position)),
             bitrate_kbps: ds.bitrate_kbps,
             sample_rate_hz: ds.sample_rate_hz,
         };
