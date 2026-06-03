@@ -13,6 +13,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod config;
+mod dock;
 mod eq_window;
 mod eqf;
 mod main_window;
@@ -1114,6 +1115,18 @@ fn positioning_supported() -> bool {
     !is_wayland()
 }
 
+/// How close (physical px) a companion must sit to the main window's edge to be
+/// considered docked to it (and so move along when the main window is dragged).
+const DOCK_TOLERANCE: i32 = 2;
+
+/// A [`View`]'s on-screen rectangle in physical pixels, or `None` if the
+/// platform doesn't report the position (Wayland).
+fn view_rect(v: &View) -> Option<dock::Rect> {
+    let p = v.window.outer_position().ok()?;
+    let s = v.window.outer_size();
+    Some(dock::Rect::new(p.x, p.y, s.width as i32, s.height as i32))
+}
+
 /// First-run window layout (logical pixels): Winamp stacks the main window, then
 /// the EQ directly below it, then the playlist below the EQ. Used only when there
 /// is no saved position yet and the platform allows positioning.
@@ -1414,6 +1427,10 @@ struct App {
     init_pl_pos: Option<[i32; 2]>,
     init_prefs_pos: Option<[i32; 2]>,
     init_settings_pos: Option<[i32; 2]>,
+    /// Last seen main-window position (physical px), to move docked companions
+    /// with it. `None` until the first `Moved`. Docking only runs where the
+    /// platform allows positioning (not Wayland).
+    last_main_pos: Option<[i32; 2]>,
 }
 
 impl App {
@@ -1497,6 +1514,7 @@ impl App {
             init_pl_pos: s.pl_pos,
             init_prefs_pos: s.prefs_pos,
             init_settings_pos: s.settings_pos,
+            last_main_pos: None,
         }
     }
 
@@ -3650,6 +3668,80 @@ fn reindex(c: usize, from: usize, to: usize) -> usize {
     }
 }
 
+impl App {
+    /// Handle a window `Moved` event for docking. Dragging the **main** window
+    /// carries any flush-docked companions with it; dragging a **secondary**
+    /// window magnetically snaps it to the others' edges. No-op where the
+    /// platform forbids positioning (Wayland), where `Moved` is also meaningless.
+    fn handle_dock_move(&mut self, id: WindowId, pos: PhysicalPosition<i32>) {
+        if !positioning_supported() {
+            return;
+        }
+        if self.main.as_ref().is_some_and(|v| v.window.id() == id) {
+            self.move_docked_group(pos);
+        } else {
+            self.snap_secondary(id, pos);
+        }
+    }
+
+    /// Move companions that are flush-docked to the main window by the same
+    /// delta the main window just moved.
+    fn move_docked_group(&mut self, new: PhysicalPosition<i32>) {
+        let old = self.last_main_pos.replace([new.x, new.y]);
+        // First Moved only records the baseline (and main must still exist).
+        let (Some(main), Some(old)) = (&self.main, old) else {
+            return;
+        };
+        let (dx, dy) = (new.x - old[0], new.y - old[1]);
+        if dx == 0 && dy == 0 {
+            return;
+        }
+        let ms = main.window.outer_size();
+        let old_main = dock::Rect::new(old[0], old[1], ms.width as i32, ms.height as i32);
+        for v in [&self.eq, &self.pl, &self.prefs, &self.settings]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(c) = view_rect(v)
+                && dock::is_docked(c, old_main, DOCK_TOLERANCE)
+            {
+                v.window
+                    .set_outer_position(PhysicalPosition::new(c.x + dx, c.y + dy));
+            }
+        }
+    }
+
+    /// Snap the just-moved secondary window `id` to the edges of the other open
+    /// windows. Idempotent (an already-aligned window stays put), so applying
+    /// the snapped position can't loop.
+    fn snap_secondary(&self, id: WindowId, pos: PhysicalPosition<i32>) {
+        let all = || {
+            [&self.main, &self.eq, &self.pl, &self.prefs, &self.settings]
+                .into_iter()
+                .flatten()
+        };
+        let Some(moved) = all().find(|v| v.window.id() == id) else {
+            return;
+        };
+        let Some(mut m) = view_rect(moved) else {
+            return;
+        };
+        // Trust the event's position over a possibly-stale queried one.
+        m.x = pos.x;
+        m.y = pos.y;
+        let anchors: Vec<dock::Rect> = all()
+            .filter(|v| v.window.id() != id)
+            .filter_map(view_rect)
+            .collect();
+        let (sx, sy) = dock::snapped(m, &anchors);
+        if (sx, sy) != (pos.x, pos.y) {
+            moved
+                .window
+                .set_outer_position(PhysicalPosition::new(sx, sy));
+        }
+    }
+}
+
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.main.is_some() {
@@ -3711,6 +3803,12 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        // Window moved (drag): run magnetic docking. The per-window handlers
+        // don't use Moved, so this consumes it.
+        if let WindowEvent::Moved(pos) = &event {
+            self.handle_dock_move(id, *pos);
+            return;
+        }
         if self.main.as_ref().is_some_and(|v| v.window.id() == id) {
             self.main_event(event_loop, event);
         } else if self.eq.as_ref().is_some_and(|v| v.window.id() == id) {
