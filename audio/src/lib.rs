@@ -219,6 +219,11 @@ impl AudioEngine {
     }
     /// Seek to `secs` from the start.
     pub fn seek(&self, secs: f64) {
+        // Reflect the target position immediately so the UI doesn't snap back
+        // to the old position while the decoder thread processes the (async)
+        // seek. The decoder re-stores the same value when it drains the command.
+        let frames = (secs.max(0.0) * self.shared.out_rate as f64) as u64;
+        self.shared.played_frames.store(frames, RELAXED);
         let _ = self.tx.send(Command::Seek(secs));
     }
     /// Set output volume, clamped to `[0, 1]`.

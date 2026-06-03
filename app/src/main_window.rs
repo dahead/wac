@@ -196,6 +196,15 @@ pub const VIS_H: f32 = 16.0;
 /// Number of spectrum-analyzer bars.
 pub const VIS_BARS: usize = 19;
 
+/// Winamp "about" logo hotspot (bottom-right of the main window). Standard
+/// Winamp 2.x layout rect (Webamp `main-window.css` `#about`); the same on every
+/// skin, since they all share the 275×116 main layout. Clicking it opens the
+/// settings panel.
+pub const LOGO_X: f32 = 253.0;
+pub const LOGO_Y: f32 = 91.0;
+pub const LOGO_W: f32 = 13.0;
+pub const LOGO_H: f32 = 15.0;
+
 /// What's under the cursor: a button, a slider track, the visualizer, the time,
 /// or the scrolling song title.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,6 +215,8 @@ pub enum Hit {
     Visualizer,
     TimeDisplay,
     Title,
+    /// The Winamp logo in the bottom-right corner (opens the settings panel).
+    Logo,
 }
 
 /// Visualizer display mode (clicking the vis area cycles through these).
@@ -295,6 +306,10 @@ pub fn hit_test(x: f32, y: f32) -> Option<Hit> {
     // Song-title area (click/drag to scrub the marquee).
     if in_rect(x, y, TITLE_X, TITLE_Y - 1.0, TITLE_W, 9.0) {
         return Some(Hit::Title);
+    }
+    // Winamp logo (bottom-right): opens the settings panel.
+    if in_rect(x, y, LOGO_X, LOGO_Y, LOGO_W, LOGO_H) {
+        return Some(Hit::Logo);
     }
     None
 }
