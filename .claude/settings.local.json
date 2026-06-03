@@ -1,8 +1,16 @@
 {
   "permissions": {
     "allow": [
-      "Bash(hyprctl clients *)",
-      "Bash(python3 -c ' *)"
+      "WebFetch(domain:github.com)",
+      "Bash([ -f \"$F\" ])",
+      "Bash(file *)",
+      "Bash(cargo --version)",
+      "Bash(rustc --version)",
+      "Bash(cargo --list)",
+      "Bash(rustup component *)",
+      "Bash(rustup toolchain *)",
+      "Bash(rustup show *)",
+      "Bash(rustup default *)"
     ]
   }
 }
