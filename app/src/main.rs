@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use audio::AudioEngine;
+use audio::{AudioEngine, DspInit};
 use main_window::{Action, CANVAS_H, CANVAS_W, Hit, TITLEBAR_H, Ui};
 use skin::Skin;
 use winit::application::ApplicationHandler;
@@ -194,8 +194,18 @@ fn main() {
         return;
     }
 
-    // Open the audio output; continue without sound if it fails.
-    let engine = match AudioEngine::new() {
+    // Open the audio output; continue without sound if it fails. The saved DSP
+    // chain (order, enabled flags, parameters) is restored as the host is built.
+    let dsp_init = config
+        .dsp
+        .iter()
+        .map(|d| DspInit {
+            name: d.name.clone(),
+            enabled: d.enabled,
+            params: d.params.clone(),
+        })
+        .collect();
+    let engine = match AudioEngine::new(dsp_init) {
         Ok(e) => Some(e),
         Err(e) => {
             tracing::error!(error = %e, "audio init failed; continuing without sound");
@@ -357,7 +367,7 @@ fn do_probe(path: &Path) {
 /// `--selftest`: exercise play/pause/seek/volume on the full engine and report
 /// the play position at each step (so audio flow can be verified without ears).
 fn do_selftest(path: &Path) {
-    let engine = match AudioEngine::new() {
+    let engine = match AudioEngine::new(Vec::new()) {
         Ok(e) => e,
         Err(e) => {
             tracing::error!(error = %e, "selftest: audio init failed");
@@ -1608,6 +1618,7 @@ impl App {
             pl_pos: self.pl.as_ref().and_then(View::position),
             prefs_pos: self.prefs.as_ref().and_then(View::position),
             settings_pos: self.settings.as_ref().and_then(View::position),
+            dsp: self.dsp_state(),
             skin: Some(self.skin_path.display().to_string()),
             tracks: self
                 .playlist
@@ -1620,6 +1631,24 @@ impl App {
             position_secs: self.engine.as_ref().map_or(0.0, AudioEngine::position_secs),
         }
         .save();
+    }
+
+    /// Snapshot the DSP chain (name, enabled, parameter values) in chain order,
+    /// for persistence.
+    fn dsp_state(&self) -> Vec<config::DspPluginState> {
+        let Some(engine) = &self.engine else {
+            return Vec::new();
+        };
+        engine
+            .dsp_plugins()
+            .into_iter()
+            .enumerate()
+            .map(|(i, (name, enabled))| config::DspPluginState {
+                name,
+                enabled,
+                params: engine.dsp_params(i).iter().map(|p| p.value).collect(),
+            })
+            .collect()
     }
 
     /// Hot-swap to a different skin: reload it and re-upload textures everywhere.

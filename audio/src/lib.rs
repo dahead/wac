@@ -165,6 +165,16 @@ impl Shared {
 }
 
 /// The audio engine: owns the output stream and decoder thread.
+/// Saved state for one DSP plugin, used to restore the chain on launch. Matched
+/// to a built-in/external plugin by `name`; unknown names are ignored.
+#[derive(Debug, Clone)]
+pub struct DspInit {
+    pub name: String,
+    pub enabled: bool,
+    /// Parameter values in the plugin's `params()` order.
+    pub params: Vec<f32>,
+}
+
 pub struct AudioEngine {
     tx: Sender<Command>,
     shared: Arc<Shared>,
@@ -184,7 +194,9 @@ impl std::fmt::Debug for AudioEngine {
 
 impl AudioEngine {
     /// Open the default output device and start the (idle) decoder thread.
-    pub fn new() -> Result<Self, AudioError> {
+    /// `dsp_init` restores the DSP chain (order, enabled flags, parameters);
+    /// pass an empty vec to start with all plugins disabled at defaults.
+    pub fn new(dsp_init: Vec<DspInit>) -> Result<Self, AudioError> {
         let host = cpal::default_host();
         let device = host
             .default_output_device()
@@ -213,7 +225,7 @@ impl AudioEngine {
             let shared = shared.clone();
             thread::Builder::new()
                 .name("wac-decoder".into())
-                .spawn(move || decoder_thread(rx, shared))
+                .spawn(move || decoder_thread(rx, shared, dsp_init))
                 .expect("spawn decoder thread")
         };
 
@@ -509,7 +521,7 @@ where
 }
 
 /// Decoder thread: services commands and keeps the buffer topped up.
-fn decoder_thread(rx: mpsc::Receiver<Command>, shared: Arc<Shared>) {
+fn decoder_thread(rx: mpsc::Receiver<Command>, shared: Arc<Shared>, dsp_init: Vec<DspInit>) {
     let out_rate = shared.out_rate;
     let out_ch = shared.out_channels;
     // Keep roughly half a second buffered.
@@ -542,6 +554,29 @@ fn decoder_thread(rx: mpsc::Receiver<Command>, shared: Arc<Shared>) {
     dsp.add(Box::new(dsp::VocalRemover::new()));
     dsp.add(Box::new(dsp::Mono::new()));
     dsp.load_dir(&plugin_dir());
+    // Restore the saved chain: reorder plugins into the saved order (by name),
+    // then apply each one's enabled flag and parameter values. Names not present
+    // (e.g. an external plugin that's gone) are skipped; new plugins not in the
+    // saved state drift to the end, disabled.
+    for (target, init) in dsp_init.iter().enumerate() {
+        let names = dsp.list();
+        if let Some(cur) = (target..names.len()).find(|&j| names[j].0 == init.name)
+            && cur != target
+        {
+            dsp.swap(target, cur);
+        }
+    }
+    {
+        let names = dsp.list();
+        for init in &dsp_init {
+            if let Some(idx) = names.iter().position(|(n, _)| *n == init.name) {
+                dsp.set_enabled(idx, init.enabled);
+                for (pi, &val) in init.params.iter().enumerate() {
+                    dsp.set_param(idx, pi, val);
+                }
+            }
+        }
+    }
     *shared.dsp_list.lock().unwrap() = dsp.list();
     *shared.dsp_params.lock().unwrap() = dsp.all_params();
 

@@ -8,6 +8,16 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+/// Saved state for one DSP plugin (matched back to a plugin by `name`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DspPluginState {
+    pub name: String,
+    pub enabled: bool,
+    /// Parameter values, in the plugin's `params()` order.
+    pub params: Vec<f32>,
+}
+
 /// On-disk player configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -49,6 +59,8 @@ pub struct Config {
     pub pl_pos: Option<[i32; 2]>,
     pub prefs_pos: Option<[i32; 2]>,
     pub settings_pos: Option<[i32; 2]>,
+    /// DSP plugin chain state (order, enabled, parameters), restored on launch.
+    pub dsp: Vec<DspPluginState>,
     pub skin: Option<String>,
     /// Playlist track paths.
     pub tracks: Vec<String>,
@@ -83,6 +95,7 @@ impl Default for Config {
             pl_pos: None,
             prefs_pos: None,
             settings_pos: None,
+            dsp: Vec::new(),
             skin: None,
             tracks: Vec::new(),
             current: None,
@@ -143,7 +156,7 @@ fn config_dir() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::Config;
+    use super::{Config, DspPluginState};
 
     #[test]
     fn toml_roundtrip_preserves_state() {
@@ -171,6 +184,11 @@ mod tests {
             pl_pos: Some([30, 40]),
             prefs_pos: None,
             settings_pos: None,
+            dsp: vec![DspPluginState {
+                name: "Echo".into(),
+                enabled: true,
+                params: vec![0.25, 0.4],
+            }],
             skin: Some("skins/base-2.91.wsz".into()),
             tracks: vec!["a.mp3".into(), "b.mp3".into()],
             current: Some(1),
@@ -196,6 +214,10 @@ mod tests {
         assert_eq!(back.main_pos, Some([10, 20]));
         assert_eq!(back.eq_pos, None);
         assert_eq!(back.pl_pos, Some([30, 40]));
+        assert_eq!(back.dsp.len(), 1);
+        assert_eq!(back.dsp[0].name, "Echo");
+        assert!(back.dsp[0].enabled);
+        assert_eq!(back.dsp[0].params, vec![0.25, 0.4]);
         assert_eq!(back.tracks, vec!["a.mp3", "b.mp3"]);
         assert_eq!(back.current, Some(1));
         assert_eq!(back.position_secs, 42.5);
