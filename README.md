@@ -121,8 +121,10 @@ immediately. Without `--play`, the playlist from the previous session is restore
 
 - **Drag the title bar** to move the window.
 - **Click the transport buttons** to play / pause / stop / skip.
-- **Drag the volume slider and seek bar** to adjust level and position.
+- **Drag the volume slider and seek bar** to adjust level and position. While dragging the seek bar,
+  the time display previews where the track will resume; it seeks there when you release.
 - **Click the visualizer** to cycle Spectrum → Oscilloscope → Off.
+- **Click the Winamp logo** (bottom-right corner) to open the settings panel.
 - **Click the Options button** on the main window for its menu (playback, window toggles, skin,
   shade, quit).
 - **Click the playlist's ADD / REM / SEL / MISC / LIST buttons** to open their flyout menus — add
@@ -143,6 +145,8 @@ immediately. Without `--play`, the playlist from the previous session is restore
 | `Space`        | Toggle play / pause             |
 | `↑` / `↓`      | Volume up / down                |
 | `→` / `←`      | Seek forward / back 5 seconds   |
+| `.` / `,`      | Seek forward / back 1 second    |
+| `+` / `-`      | Seek forward / back 1 second    |
 | `R`            | Toggle repeat                   |
 | `S`            | Cycle to the next skin          |
 | `Ctrl`+`D`     | Toggle double size              |

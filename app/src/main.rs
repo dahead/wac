@@ -1871,6 +1871,13 @@ impl App {
             ),
             None => (0.0, 0.0, main_window::PlayState::Stopped),
         };
+        // While scrubbing the position bar, preview the time the track would
+        // resume at (where the thumb is), not the live playback position.
+        let elapsed = if matches!(self.main_grab, Some(Hit::Position)) && dur > 0.0 {
+            self.main_scrub as f64 * dur
+        } else {
+            elapsed
+        };
         // Elapsed or remaining (countdown) depending on the toggle.
         let (time_secs, time_negative) = if self.show_remaining && dur > 0.0 {
             ((dur - elapsed).max(0.0) as u32, true)
@@ -2026,6 +2033,18 @@ impl App {
                 "z" | "Z" => self.activate(Action::Previous, event_loop),
                 "r" | "R" => self.repeat = !self.repeat,
                 "s" | "S" => self.cycle_skin(),
+                // Step 1 second back/forward, like a video player. `=` is the
+                // unshifted plus key, so "+" works without holding Shift.
+                "," | "-" => {
+                    if let Some(e) = &self.engine {
+                        seek_by(e, -1.0);
+                    }
+                }
+                "." | "+" | "=" => {
+                    if let Some(e) = &self.engine {
+                        seek_by(e, 1.0);
+                    }
+                }
                 _ => return,
             },
             Key::Named(NamedKey::Space) => {
@@ -2185,6 +2204,11 @@ impl App {
                         self.show_remaining = !self.show_remaining;
                         self.redraw_main();
                     }
+                    Some(Hit::Logo) => {
+                        // The bottom-right Winamp logo toggles the settings panel.
+                        self.toggle_window(event_loop, WinKind::Settings);
+                        self.redraw_main();
+                    }
                     Some(Hit::Title) => {
                         // Grab the marquee: pauses auto-scroll and enables drag.
                         self.main_grab = Some(Hit::Title);
@@ -2233,7 +2257,7 @@ impl App {
                     }
                     Some(Hit::Title) => self.marquee_grab = None,
                     // Set live / toggled on press; nothing to do on release.
-                    Some(Hit::Volume | Hit::Visualizer | Hit::TimeDisplay) | None => {}
+                    Some(Hit::Volume | Hit::Visualizer | Hit::TimeDisplay | Hit::Logo) | None => {}
                 }
                 self.redraw_main();
             }
