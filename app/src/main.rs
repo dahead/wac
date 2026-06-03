@@ -223,6 +223,7 @@ fn main() {
         viz_mode: viz_mode_from_u8(config.viz_mode),
         shuffle: config.shuffle,
         repeat: config.repeat,
+        balance: config.balance,
         pl_size: (config.pl_width, config.pl_height),
         double_size: config.double_size,
         position_secs,
@@ -1196,6 +1197,7 @@ struct Startup {
     viz_mode: main_window::VizMode,
     shuffle: bool,
     repeat: bool,
+    balance: f32,
     pl_size: (f32, f32),
     double_size: bool,
     /// Position (seconds) to resume the restored track at.
@@ -1257,6 +1259,8 @@ struct App {
     /// Shuffle / repeat playback toggles.
     shuffle: bool,
     repeat: bool,
+    /// Stereo balance in [-1, 1] (0 = centered). Applied to the engine as pan.
+    balance: f32,
     /// Time display shows remaining (countdown) instead of elapsed.
     show_remaining: bool,
     /// Main-window options menu (text menu), if open.
@@ -1328,6 +1332,7 @@ impl App {
             last_title_click: None,
             shuffle: s.shuffle,
             repeat: s.repeat,
+            balance: s.balance,
             show_remaining: false,
             menu: None,
             pl_menu: None,
@@ -1432,6 +1437,7 @@ impl App {
         };
         config::Config {
             volume,
+            balance: self.balance,
             eq_enabled,
             eq_preamp,
             eq_gains,
@@ -1812,6 +1818,13 @@ impl App {
 
     // --- main window ---
 
+    /// Set the stereo balance (`[-1, 1]`, 0 = centered). The audio pan that
+    /// consumes this is wired in the balance/pan feature step; for now it updates
+    /// the on-screen slider and is persisted to config.
+    fn set_balance(&mut self, b: f32) {
+        self.balance = b.clamp(-1.0, 1.0);
+    }
+
     /// Build the main window's render state from engine + grab.
     fn main_ui(&self) -> Ui {
         let (volume, mut position, has_track) = match &self.engine {
@@ -1836,9 +1849,11 @@ impl App {
                 _ => None,
             },
             volume,
+            balance: self.balance,
             position,
             has_track,
             dragging_volume: matches!(self.main_grab, Some(Hit::Volume)),
+            dragging_balance: matches!(self.main_grab, Some(Hit::Balance)),
             dragging_position,
             shuffle: self.shuffle,
             repeat: self.repeat,
@@ -2142,6 +2157,10 @@ impl App {
                         }
                         self.redraw_main();
                     }
+                    Some(Hit::Balance) => {
+                        self.set_balance(main_window::balance_from_x(x));
+                        self.redraw_main();
+                    }
                     Some(Hit::Position) => {
                         self.main_scrub = main_window::position_from_x(x);
                         self.redraw_main();
@@ -2183,6 +2202,11 @@ impl App {
                         if let Some(e) = &self.engine {
                             e.set_volume(main_window::volume_from_x(x));
                         }
+                        self.redraw_main();
+                    }
+                    Some(Hit::Balance) => {
+                        self.main_grab = Some(Hit::Balance);
+                        self.set_balance(main_window::balance_from_x(x));
                         self.redraw_main();
                     }
                     Some(Hit::Position) => {
@@ -2257,7 +2281,10 @@ impl App {
                     }
                     Some(Hit::Title) => self.marquee_grab = None,
                     // Set live / toggled on press; nothing to do on release.
-                    Some(Hit::Volume | Hit::Visualizer | Hit::TimeDisplay | Hit::Logo) | None => {}
+                    Some(
+                        Hit::Volume | Hit::Balance | Hit::Visualizer | Hit::TimeDisplay | Hit::Logo,
+                    )
+                    | None => {}
                 }
                 self.redraw_main();
             }

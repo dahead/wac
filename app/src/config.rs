@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 #[serde(default)]
 pub struct Config {
     pub volume: f32,
+    /// Stereo balance in [-1, 1] (0 = centered).
+    pub balance: f32,
     pub eq_enabled: bool,
     pub eq_preamp: f32,
     pub eq_gains: Vec<f32>,
@@ -37,6 +39,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             volume: 1.0,
+            balance: 0.0,
             eq_enabled: false,
             eq_preamp: 0.0,
             eq_gains: vec![0.0; 10],
@@ -112,6 +115,7 @@ mod tests {
     fn toml_roundtrip_preserves_state() {
         let cfg = Config {
             volume: 0.42,
+            balance: -0.5,
             eq_enabled: true,
             eq_preamp: -3.0,
             eq_gains: vec![1.0, -2.0, 0.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
@@ -129,6 +133,7 @@ mod tests {
         let text = toml::to_string_pretty(&cfg).unwrap();
         let back: Config = toml::from_str(&text).unwrap();
         assert_eq!(back.volume, 0.42);
+        assert_eq!(back.balance, -0.5);
         assert!(back.eq_enabled);
         assert_eq!(back.eq_gains.len(), 10);
         assert_eq!(back.viz_mode, 1);
