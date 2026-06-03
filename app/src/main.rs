@@ -629,6 +629,7 @@ fn save_pl_screenshot(skin: &Skin, path: &std::path::Path) {
         durations: &durations,
         total_secs: total,
         scroll: 0,
+        scrolling: false,
         colors: playlist_window::Colors::from_pledit(&skin.pledit),
     };
     // Show the Add flyout open (hovering "Add File") to exercise the menu render.
@@ -2594,6 +2595,7 @@ impl App {
             durations: &durations,
             total_secs: self.playlist.total_secs(),
             scroll: self.playlist.scroll,
+            scrolling: matches!(self.pl_grab, Some(playlist_window::Hit::ScrollThumb)),
             colors: playlist_window::Colors::from_pledit(&self.skin.pledit),
         };
         let sprites = playlist_window::frame_sprites(&ui, w, h, self.pl_menu, self.pl_menu_hover);
@@ -2729,6 +2731,13 @@ impl App {
                 if let Some(v) = self.pl.as_mut() {
                     v.set_cursor(position);
                 }
+                // Live scrollbar drag.
+                if matches!(self.pl_grab, Some(playlist_window::Hit::ScrollThumb)) {
+                    let cy = self.pl.as_ref().map_or(0.0, |v| v.cursor.1);
+                    self.playlist.scroll =
+                        playlist_window::scroll_from_y(cy, h, self.playlist.tracks.len());
+                    self.redraw_pl();
+                }
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let lines = match delta {
@@ -2778,6 +2787,13 @@ impl App {
                         if let Some(v) = &self.pl {
                             let _ = v.window.drag_resize_window(ResizeDirection::SouthEast);
                         }
+                    }
+                    Some(playlist_window::Hit::ScrollThumb) => {
+                        // Grab the scrollbar; jump to the clicked position.
+                        self.pl_grab = Some(playlist_window::Hit::ScrollThumb);
+                        self.playlist.scroll =
+                            playlist_window::scroll_from_y(y, h, self.playlist.tracks.len());
+                        self.redraw_pl();
                     }
                     Some(playlist_window::Hit::Mini(m)) => {
                         use playlist_window::Mini;
