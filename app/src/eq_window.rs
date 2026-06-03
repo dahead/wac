@@ -222,6 +222,7 @@ pub fn frame_sprites(ui: &Ui, graph_colors: &[[f32; 4]]) -> Vec<render::Sprite<'
     for i in 0..SLIDERS {
         let db = slider_gain(ui, i).clamp(-GAIN_RANGE, GAIN_RANGE);
         let f = (GAIN_RANGE - db) / (2.0 * GAIN_RANGE);
+        push_slider_well(&mut out, i, f);
         let thumb = if ui.dragging == Some(i) {
             "EQ_SLIDER_THUMB_SELECTED"
         } else {
@@ -230,6 +231,32 @@ pub fn frame_sprites(ui: &Ui, graph_colors: &[[f32; 4]]) -> Vec<render::Sprite<'
         push(&mut out, thumb, slider_x(i), TRACK_Y + f * TRACK_TRAVEL);
     }
     out
+}
+
+/// Draw slider `i`'s track well behind its thumb.
+///
+/// The skin's `EQ_SLIDER_BACKGROUND` sheet holds 28 well frames (14 columns × 2
+/// rows, each 15×63 with a 65-px vertical stride) that show the colored spline
+/// line at successive heights. The frame is picked from the slider position `f`
+/// (0 = top/+12 dB, 1 = bottom/−12 dB) so the line meets the thumb — matching
+/// Winamp, where every band (and the preamp) sits in such a well. Without this
+/// the thumbs float on the bare background.
+fn push_slider_well(out: &mut Vec<render::Sprite<'static>>, i: usize, f: f32) {
+    let Some((file, bg)) = skin::find_sprite("EQ_SLIDER_BACKGROUND") else {
+        return;
+    };
+    const TILE_W: f32 = 15.0;
+    const TILE_H: f32 = 63.0;
+    const STRIDE_Y: f32 = 65.0;
+    // Frame 0 is bottom (−12 dB), 27 is top (+12 dB); laid out 14 per row.
+    let num = (((1.0 - f) * 27.0).round() as i32).clamp(0, 27);
+    let sx = bg.x as f32 + (num % 14) as f32 * TILE_W;
+    let sy = bg.y as f32 + (num / 14) as f32 * STRIDE_Y;
+    out.push(render::Sprite::new(
+        file,
+        [sx, sy, TILE_W, TILE_H],
+        [slider_x(i), TRACK_Y, TILE_W, TILE_H],
+    ));
 }
 
 /// Draw the EQ response curve (and preamp line) into the graph area.
