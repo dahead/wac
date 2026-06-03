@@ -181,6 +181,7 @@ fn main() {
     if let Some(e) = &engine {
         e.set_volume(config.volume);
         e.set_balance(config.balance);
+        e.set_replaygain_enabled(config.replaygain);
         e.set_eq_enabled(config.eq_enabled);
         e.set_eq_preamp(config.eq_preamp);
         for (i, &g) in config.eq_gains.iter().enumerate() {
@@ -735,6 +736,7 @@ fn save_settings_screenshot(skin: &Skin, path: &std::path::Path) {
     let ui = settings_window::Ui {
         volume: 0.8,
         eq_on: true,
+        replaygain: false,
         shuffle: true,
         repeat: false,
         viz: "SPECTRUM",
@@ -1463,6 +1465,10 @@ impl App {
             eq_auto: self.eq_auto,
             eq_preamp,
             eq_gains,
+            replaygain: self
+                .engine
+                .as_ref()
+                .is_some_and(AudioEngine::replaygain_enabled),
             viz_mode,
             shuffle: self.shuffle,
             repeat: self.repeat,
@@ -3161,6 +3167,10 @@ impl App {
         let ui = settings_window::Ui {
             volume: self.engine.as_ref().map_or(1.0, AudioEngine::volume),
             eq_on: self.engine.as_ref().is_some_and(AudioEngine::eq_enabled),
+            replaygain: self
+                .engine
+                .as_ref()
+                .is_some_and(AudioEngine::replaygain_enabled),
             shuffle: self.shuffle,
             repeat: self.repeat,
             viz,
@@ -3194,6 +3204,12 @@ impl App {
                     e.set_eq_enabled(!e.eq_enabled());
                 }
                 self.redraw_eq();
+            }
+            A::ToggleReplayGain => {
+                if let Some(e) = &self.engine {
+                    e.set_replaygain_enabled(!e.replaygain_enabled());
+                }
+                self.redraw_settings();
             }
             A::ToggleShuffle => {
                 self.shuffle = !self.shuffle;

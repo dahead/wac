@@ -71,6 +71,10 @@ struct Shared {
     volume_bits: AtomicU32,
     /// Stereo balance in `[-1, 1]` (0 = centered), stored as `f32` bits.
     balance_bits: AtomicU32,
+    /// Whether ReplayGain normalization is applied.
+    replaygain_enabled: AtomicBool,
+    /// Current track's ReplayGain track gain in dB (`f32` bits; 0 if untagged).
+    replaygain_db: AtomicU32,
     /// Frames emitted by the output callback (for the play position).
     played_frames: AtomicU64,
     /// Incremented each time the decoder flows gaplessly into the queued track,
@@ -110,6 +114,8 @@ impl Shared {
             decode_done: AtomicBool::new(false),
             volume_bits: AtomicU32::new(1.0f32.to_bits()),
             balance_bits: AtomicU32::new(0.0f32.to_bits()),
+            replaygain_enabled: AtomicBool::new(false),
+            replaygain_db: AtomicU32::new(0.0f32.to_bits()),
             played_frames: AtomicU64::new(0),
             advance_count: AtomicU64::new(0),
             total_bits: AtomicU64::new(0),
@@ -134,6 +140,17 @@ impl Shared {
     fn channel_gains(&self) -> (f32, f32) {
         let b = f32::from_bits(self.balance_bits.load(RELAXED));
         (1.0 - b.max(0.0), 1.0 + b.min(0.0))
+    }
+
+    /// Linear output multiplier from ReplayGain (1.0 when disabled or untagged),
+    /// clamped to ±~12 dB to bound boost/clipping.
+    fn replaygain_gain(&self) -> f32 {
+        if self.replaygain_enabled.load(RELAXED) {
+            let db = f32::from_bits(self.replaygain_db.load(RELAXED));
+            10.0f32.powf(db / 20.0).clamp(0.1, 4.0)
+        } else {
+            1.0
+        }
     }
 
     fn volume(&self) -> f32 {
@@ -264,6 +281,14 @@ impl AudioEngine {
         self.shared
             .balance_bits
             .store(b.clamp(-1.0, 1.0).to_bits(), RELAXED);
+    }
+    /// Enable or disable ReplayGain loudness normalization.
+    pub fn set_replaygain_enabled(&self, on: bool) {
+        self.shared.replaygain_enabled.store(on, RELAXED);
+    }
+    /// Whether ReplayGain normalization is enabled.
+    pub fn replaygain_enabled(&self) -> bool {
+        self.shared.replaygain_enabled.load(RELAXED)
     }
     /// Current output volume.
     pub fn volume(&self) -> f32 {
@@ -440,7 +465,7 @@ where
     let mut written = 0;
 
     if shared.playing.load(RELAXED) {
-        let vol = shared.volume();
+        let vol = shared.volume() * shared.replaygain_gain();
         let (lg, rg) = shared.channel_gains();
         let mut buf = shared.buffer.lock().unwrap();
         let mut viz = shared.viz.lock().unwrap();
@@ -623,8 +648,12 @@ fn open_track(
                 shared.buffer.lock().unwrap().clear();
             }
             *res = Some(resample::Resampler::new(d.sample_rate, out_rate, out_ch));
+            // ReplayGain track gain for this file (0 dB when untagged).
+            let rg_db = decode::read_replaygain(path).unwrap_or(0.0);
+            shared.replaygain_db.store(rg_db.to_bits(), RELAXED);
             tracing::info!(path = %path.display(), rate = d.sample_rate,
-                channels = d.channels, secs = d.total_secs, "loaded track");
+                channels = d.channels, secs = d.total_secs, replaygain_db = rg_db,
+                "loaded track");
             *dec = Some(d);
             true
         }

@@ -20,6 +20,8 @@ pub struct Config {
     pub eq_auto: bool,
     pub eq_preamp: f32,
     pub eq_gains: Vec<f32>,
+    /// ReplayGain loudness normalization enabled.
+    pub replaygain: bool,
     /// Visualizer mode: 0 = spectrum, 1 = scope, 2 = off.
     pub viz_mode: u8,
     pub shuffle: bool,
@@ -48,6 +50,7 @@ impl Default for Config {
             eq_auto: false,
             eq_preamp: 0.0,
             eq_gains: vec![0.0; 10],
+            replaygain: false,
             viz_mode: 0,
             shuffle: false,
             repeat: false,
@@ -126,6 +129,7 @@ mod tests {
             eq_auto: false,
             eq_preamp: -3.0,
             eq_gains: vec![1.0, -2.0, 0.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            replaygain: true,
             viz_mode: 1,
             shuffle: true,
             repeat: false,
@@ -144,6 +148,7 @@ mod tests {
         assert_eq!(back.balance, -0.5);
         assert!(back.eq_enabled);
         assert_eq!(back.eq_gains.len(), 10);
+        assert!(back.replaygain);
         assert_eq!(back.viz_mode, 1);
         assert!(back.shuffle);
         assert!(!back.repeat);

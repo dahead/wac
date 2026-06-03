@@ -243,6 +243,26 @@ fn read_display_tags(
     (title, artist.or(album_artist), album)
 }
 
+/// Read the ReplayGain *track* gain (in dB) from `path`'s tags, if present
+/// (`REPLAYGAIN_TRACK_GAIN`, e.g. "−6.48 dB"). `None` when the file isn't tagged.
+pub fn read_replaygain(path: &Path) -> Option<f32> {
+    let (mut format, _) = open_format(path).ok()?;
+    let mut meta = format.metadata();
+    let rev = meta.skip_to_latest()?;
+    rev.media.tags.iter().find_map(|tag| {
+        tag.raw
+            .key
+            .eq_ignore_ascii_case("REPLAYGAIN_TRACK_GAIN")
+            .then(|| parse_gain_db(&tag.raw.value.to_string()))
+            .flatten()
+    })
+}
+
+/// Parse a ReplayGain value like "−6.48 dB" into its numeric dB part.
+fn parse_gain_db(s: &str) -> Option<f32> {
+    s.split_whitespace().next()?.parse::<f32>().ok()
+}
+
 /// Summary of a fully-decoded file, for testing/verification.
 #[derive(Debug, Clone, Copy)]
 pub struct DecodeStats {
@@ -282,4 +302,18 @@ pub fn probe(path: &Path) -> Result<DecodeStats, DecodeError> {
         decoded_secs: frames as f64 / sample_rate as f64,
         peak,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_gain_db;
+
+    #[test]
+    fn parse_replaygain_value() {
+        assert_eq!(parse_gain_db("-6.48 dB"), Some(-6.48));
+        assert_eq!(parse_gain_db("3.21 dB"), Some(3.21));
+        assert_eq!(parse_gain_db("+1.5 dB"), Some(1.5));
+        assert_eq!(parse_gain_db(""), None);
+        assert_eq!(parse_gain_db("loud"), None);
+    }
 }

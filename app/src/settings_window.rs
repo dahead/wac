@@ -26,6 +26,7 @@ const CLOSE_BG: [f32; 4] = [0.55, 0.18, 0.18, 1.0];
 pub enum Setting {
     Volume,
     Eq,
+    ReplayGain,
     Shuffle,
     Repeat,
     Viz,
@@ -35,9 +36,10 @@ pub enum Setting {
     Dsp,
 }
 
-const ROWS: [Setting; 9] = [
+const ROWS: [Setting; 10] = [
     Setting::Volume,
     Setting::Eq,
+    Setting::ReplayGain,
     Setting::Shuffle,
     Setting::Repeat,
     Setting::Viz,
@@ -56,6 +58,7 @@ pub enum Action {
     VolumeDown,
     VolumeUp,
     ToggleEq,
+    ToggleReplayGain,
     ToggleShuffle,
     ToggleRepeat,
     CycleViz,
@@ -71,6 +74,7 @@ pub enum Action {
 pub struct Ui<'a> {
     pub volume: f32,
     pub eq_on: bool,
+    pub replaygain: bool,
     pub shuffle: bool,
     pub repeat: bool,
     /// Visualizer mode label ("SPECTRUM" / "SCOPE" / "OFF").
@@ -120,6 +124,7 @@ pub fn hit_test(x: f32, y: f32) -> Option<Action> {
             }
         }
         Setting::Eq => Action::ToggleEq,
+        Setting::ReplayGain => Action::ToggleReplayGain,
         Setting::Shuffle => Action::ToggleShuffle,
         Setting::Repeat => Action::ToggleRepeat,
         Setting::Viz => Action::CycleViz,
@@ -148,6 +153,7 @@ fn row_text(s: Setting, ui: &Ui) -> (&'static str, String) {
             ),
         ),
         Setting::Eq => ("EQUALIZER", on(ui.eq_on)),
+        Setting::ReplayGain => ("REPLAY GAIN", on(ui.replaygain)),
         Setting::Shuffle => ("SHUFFLE", on(ui.shuffle)),
         Setting::Repeat => ("REPEAT", on(ui.repeat)),
         Setting::Viz => ("VISUALIZER", ui.viz.to_string()),
