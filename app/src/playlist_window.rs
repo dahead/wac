@@ -292,13 +292,25 @@ pub fn fmt_time(secs: f64) -> String {
 /// Window height when the playlist is shaded (collapsed to its title bar).
 pub const SHADE_H: f32 = TITLEBAR_H;
 
-/// Sprites for the shaded (collapsed) playlist: just the title-bar row, tiled to
-/// width `w`. The close-button graphic is baked into the top-right corner.
-pub fn shade_sprites(w: f32) -> Vec<Sprite<'static>> {
+/// Sprites for the shaded (collapsed) playlist: the title-bar row tiled to width
+/// `w`, with a mini-display (current track title at left, time at right) like
+/// Winamp. With no current track it falls back to the centered title piece. The
+/// close-button graphic is baked into the top-right corner.
+pub fn shade_sprites(w: f32, title: &str, time_secs: f64, colors: &Colors) -> Vec<Sprite<'static>> {
     let mut out = Vec::new();
     tile_h(&mut out, "PLAYLIST_TOP_TILE_SELECTED", 0.0, w, 0.0);
     push(&mut out, "PLAYLIST_TOP_LEFT_SELECTED", 0.0, 0.0);
-    push(&mut out, "PLAYLIST_TITLE_BAR_SELECTED", (w - 100.0) / 2.0, 0.0);
+    if title.is_empty() {
+        push(&mut out, "PLAYLIST_TITLE_BAR_SELECTED", (w - 100.0) / 2.0, 0.0);
+    } else {
+        // Current track time at the right (before the corner), title at the left.
+        let time = fmt_time(time_secs);
+        let adv = skin::font::CHAR_W as f32;
+        let time_w = time.len() as f32 * adv;
+        let time_x = w - 27.0 - time_w;
+        push_text(&mut out, &time, time_x, 6.0, time_w, colors.current);
+        push_text(&mut out, title, 5.0, 6.0, (time_x - 9.0).max(0.0), colors.normal);
+    }
     push(&mut out, "PLAYLIST_TOP_RIGHT_CORNER_SELECTED", w - 25.0, 0.0);
     out
 }
