@@ -22,6 +22,7 @@ const THUMB_W: f32 = 11.0;
 const THUMB_H: f32 = 11.0;
 
 const ON: (f32, f32, f32, f32) = (14.0, 18.0, 26.0, 12.0);
+const AUTO: (f32, f32, f32, f32) = (40.0, 18.0, 32.0, 12.0);
 const PRESETS: (f32, f32, f32, f32) = (217.0, 18.0, 44.0, 12.0);
 const CLOSE: (f32, f32, f32, f32) = (264.0, 3.0, 9.0, 9.0);
 
@@ -33,6 +34,7 @@ const GRAPH: (f32, f32, f32, f32) = (86.0, 17.0, 113.0, 19.0);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hit {
     On,
+    Auto,
     Presets,
     Close,
     /// Toggle shade (collapsed) mode — the restore button in the shade bar.
@@ -116,6 +118,8 @@ pub const PRESET_TABLE: &[(&str, [f32; 10])] = &[
 #[derive(Debug, Clone, Copy)]
 pub struct Ui {
     pub enabled: bool,
+    /// Auto-load a preset per track (clutter `AUTO`); lights the button.
+    pub auto: bool,
     pub preamp_db: f32,
     pub gains_db: [f32; 10],
     /// Slider currently being dragged (drawn with the selected thumb).
@@ -153,6 +157,9 @@ pub fn hit_test(x: f32, y: f32) -> Option<Hit> {
     }
     if in_rect(x, y, ON) {
         return Some(Hit::On);
+    }
+    if in_rect(x, y, AUTO) {
+        return Some(Hit::Auto);
     }
     if in_rect(x, y, PRESETS) {
         return Some(Hit::Presets);
@@ -211,6 +218,12 @@ pub fn frame_sprites(ui: &Ui, graph_colors: &[[f32; 4]]) -> Vec<render::Sprite<'
         "EQ_ON_BUTTON"
     };
     push(&mut out, on_sprite, ON.0, ON.1);
+    let auto_sprite = if ui.auto {
+        "EQ_AUTO_BUTTON_SELECTED"
+    } else {
+        "EQ_AUTO_BUTTON"
+    };
+    push(&mut out, auto_sprite, AUTO.0, AUTO.1);
     let presets_sprite = if ui.presets_open {
         "EQ_PRESETS_BUTTON_SELECTED"
     } else {
