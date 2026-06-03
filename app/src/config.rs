@@ -40,6 +40,15 @@ pub struct Config {
     pub show_pl: bool,
     pub show_prefs: bool,
     pub show_settings: bool,
+    /// Each window's last outer position in physical pixels `[x, y]`. Restored on
+    /// launch on platforms that allow absolute positioning (Windows, macOS,
+    /// Linux/X11); ignored under Wayland, which forbids it. `None` until first
+    /// saved (first run uses a stacked Winamp-style default).
+    pub main_pos: Option<[i32; 2]>,
+    pub eq_pos: Option<[i32; 2]>,
+    pub pl_pos: Option<[i32; 2]>,
+    pub prefs_pos: Option<[i32; 2]>,
+    pub settings_pos: Option<[i32; 2]>,
     pub skin: Option<String>,
     /// Playlist track paths.
     pub tracks: Vec<String>,
@@ -69,6 +78,11 @@ impl Default for Config {
             show_pl: true,
             show_prefs: false,
             show_settings: false,
+            main_pos: None,
+            eq_pos: None,
+            pl_pos: None,
+            prefs_pos: None,
+            settings_pos: None,
             skin: None,
             tracks: Vec::new(),
             current: None,
@@ -152,6 +166,11 @@ mod tests {
             show_pl: false,
             show_prefs: true,
             show_settings: false,
+            main_pos: Some([10, 20]),
+            eq_pos: None,
+            pl_pos: Some([30, 40]),
+            prefs_pos: None,
+            settings_pos: None,
             skin: Some("skins/base-2.91.wsz".into()),
             tracks: vec!["a.mp3".into(), "b.mp3".into()],
             current: Some(1),
@@ -174,6 +193,9 @@ mod tests {
         assert!(!back.show_pl);
         assert!(back.show_prefs);
         assert!(!back.show_settings);
+        assert_eq!(back.main_pos, Some([10, 20]));
+        assert_eq!(back.eq_pos, None);
+        assert_eq!(back.pl_pos, Some([30, 40]));
         assert_eq!(back.tracks, vec!["a.mp3", "b.mp3"]);
         assert_eq!(back.current, Some(1));
         assert_eq!(back.position_secs, 42.5);
