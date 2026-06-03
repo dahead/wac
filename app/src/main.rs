@@ -29,7 +29,7 @@ use audio::AudioEngine;
 use main_window::{Action, CANVAS_H, CANVAS_W, Hit, TITLEBAR_H, Ui};
 use skin::Skin;
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalSize, PhysicalPosition};
+use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
@@ -235,6 +235,11 @@ fn main() {
         show_pl: config.show_pl,
         show_prefs: config.show_prefs,
         show_settings: config.show_settings,
+        main_pos: config.main_pos,
+        eq_pos: config.eq_pos,
+        pl_pos: config.pl_pos,
+        prefs_pos: config.prefs_pos,
+        settings_pos: config.settings_pos,
         position_secs,
     });
     event_loop.run_app(&mut app).expect("run event loop");
@@ -1051,6 +1056,26 @@ fn upload_skin_textures(renderer: &mut render::Renderer, skin: &Skin) {
     }
 }
 
+/// Whether the platform allows an app to set absolute window positions. Windows,
+/// macOS and Linux/X11 do; **Wayland forbids it** (positions are compositor-owned),
+/// so there we don't try to save or restore them.
+fn positioning_supported() -> bool {
+    if cfg!(target_os = "windows") || cfg!(target_os = "macos") {
+        true
+    } else {
+        // X11 allows positioning; Wayland does not. winit picks Wayland when
+        // WAYLAND_DISPLAY is set, so treat its presence as "no positioning".
+        std::env::var_os("WAYLAND_DISPLAY").is_none()
+    }
+}
+
+/// First-run window layout (logical pixels): Winamp stacks the main window, then
+/// the EQ directly below it, then the playlist below the EQ. Used only when there
+/// is no saved position yet and the platform allows positioning.
+const FIRST_RUN_MAIN_POS: (i32, i32) = (120, 80);
+const FIRST_RUN_EQ_POS: (i32, i32) = (120, 80 + CANVAS_H as i32);
+const FIRST_RUN_PL_POS: (i32, i32) = (120, 80 + 2 * CANVAS_H as i32);
+
 /// One on-screen window: its winit handle, wgpu renderer, scale, and cursor.
 struct View {
     window: Arc<Window>,
@@ -1197,6 +1222,28 @@ impl View {
     fn request_redraw(&self) {
         self.window.request_redraw();
     }
+
+    /// Restore a saved absolute position (physical pixels). No-op where the
+    /// platform forbids positioning (Wayland).
+    fn restore_position(&self, pos: [i32; 2]) {
+        if positioning_supported() {
+            self.window
+                .set_outer_position(PhysicalPosition::new(pos[0], pos[1]));
+        }
+    }
+
+    /// Apply a first-run default position (logical pixels, DPI-scaled by winit).
+    fn place_default(&self, x: i32, y: i32) {
+        if positioning_supported() {
+            self.window.set_outer_position(LogicalPosition::new(x, y));
+        }
+    }
+
+    /// Current outer position in physical pixels, for persistence. `None` if the
+    /// platform doesn't report it (Wayland).
+    fn position(&self) -> Option<[i32; 2]> {
+        self.window.outer_position().ok().map(|p| [p.x, p.y])
+    }
 }
 
 /// Initial state handed to [`App::new`] (from CLI + saved config).
@@ -1220,6 +1267,12 @@ struct Startup {
     show_pl: bool,
     show_prefs: bool,
     show_settings: bool,
+    /// Saved per-window outer positions (physical px), restored where supported.
+    main_pos: Option<[i32; 2]>,
+    eq_pos: Option<[i32; 2]>,
+    pl_pos: Option<[i32; 2]>,
+    prefs_pos: Option<[i32; 2]>,
+    settings_pos: Option<[i32; 2]>,
     /// Position (seconds) to resume the restored track at.
     position_secs: f64,
 }
@@ -1310,6 +1363,12 @@ struct App {
     init_show_pl: bool,
     init_show_prefs: bool,
     init_show_settings: bool,
+    /// Saved per-window positions, consumed once by [`App::resumed`].
+    init_main_pos: Option<[i32; 2]>,
+    init_eq_pos: Option<[i32; 2]>,
+    init_pl_pos: Option<[i32; 2]>,
+    init_prefs_pos: Option<[i32; 2]>,
+    init_settings_pos: Option<[i32; 2]>,
 }
 
 impl App {
@@ -1388,6 +1447,11 @@ impl App {
             init_show_pl: s.show_pl,
             init_show_prefs: s.show_prefs,
             init_show_settings: s.show_settings,
+            init_main_pos: s.main_pos,
+            init_eq_pos: s.eq_pos,
+            init_pl_pos: s.pl_pos,
+            init_prefs_pos: s.prefs_pos,
+            init_settings_pos: s.settings_pos,
         }
     }
 
@@ -1502,6 +1566,13 @@ impl App {
             show_pl: self.pl.is_some(),
             show_prefs: self.prefs.is_some(),
             show_settings: self.settings.is_some(),
+            // Save outer positions where the platform reports them (Wayland won't,
+            // so those stay None and are simply not restored).
+            main_pos: self.main.as_ref().and_then(View::position),
+            eq_pos: self.eq.as_ref().and_then(View::position),
+            pl_pos: self.pl.as_ref().and_then(View::position),
+            prefs_pos: self.prefs.as_ref().and_then(View::position),
+            settings_pos: self.settings.as_ref().and_then(View::position),
             skin: Some(self.skin_path.display().to_string()),
             tracks: self
                 .playlist
@@ -1928,6 +1999,41 @@ impl App {
             .flatten()
         {
             v.window.set_window_level(level);
+        }
+    }
+
+    /// Restore each window's saved position, or place the main/EQ/playlist trio
+    /// in Winamp's stacked default on first run. No-op where the platform forbids
+    /// positioning (Wayland). Called once from [`App::resumed`].
+    fn restore_positions(&self) {
+        if !positioning_supported() {
+            return;
+        }
+        if let Some(v) = &self.main {
+            match self.init_main_pos {
+                Some(p) => v.restore_position(p),
+                None => v.place_default(FIRST_RUN_MAIN_POS.0, FIRST_RUN_MAIN_POS.1),
+            }
+        }
+        if let Some(v) = &self.eq {
+            match self.init_eq_pos {
+                Some(p) => v.restore_position(p),
+                None => v.place_default(FIRST_RUN_EQ_POS.0, FIRST_RUN_EQ_POS.1),
+            }
+        }
+        if let Some(v) = &self.pl {
+            match self.init_pl_pos {
+                Some(p) => v.restore_position(p),
+                None => v.place_default(FIRST_RUN_PL_POS.0, FIRST_RUN_PL_POS.1),
+            }
+        }
+        // The DSP and settings panels are hidden on first run, so they have no
+        // stacked default — only restore an explicitly saved position.
+        if let (Some(v), Some(p)) = (&self.prefs, self.init_prefs_pos) {
+            v.restore_position(p);
+        }
+        if let (Some(v), Some(p)) = (&self.settings, self.init_settings_pos) {
+            v.restore_position(p);
         }
     }
 
@@ -3422,6 +3528,10 @@ impl ApplicationHandler for App {
                 ui_scale,
             ));
         }
+        // Restore saved window positions (no-op under Wayland). On a true first
+        // run there are none yet, so place main/EQ/playlist in Winamp's stacked
+        // default; the hidden DSP/settings panels keep the OS default until shown.
+        self.restore_positions();
         // Shape the main window to the skin's region polygon, if any.
         self.apply_main_region_mask();
         // Paint each window's first frame now (while still hidden) so it reveals
