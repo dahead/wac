@@ -231,6 +231,10 @@ fn main() {
         pl_size: (config.pl_width, config.pl_height),
         double_size: config.double_size,
         always_on_top: config.always_on_top,
+        show_eq: config.show_eq,
+        show_pl: config.show_pl,
+        show_prefs: config.show_prefs,
+        show_settings: config.show_settings,
         position_secs,
     });
     event_loop.run_app(&mut app).expect("run event loop");
@@ -1211,6 +1215,11 @@ struct Startup {
     pl_size: (f32, f32),
     double_size: bool,
     always_on_top: bool,
+    /// Which secondary windows to open at launch (restored from config).
+    show_eq: bool,
+    show_pl: bool,
+    show_prefs: bool,
+    show_settings: bool,
     /// Position (seconds) to resume the restored track at.
     position_secs: f64,
 }
@@ -1295,6 +1304,12 @@ struct App {
     double_size: bool,
     /// Keep windows above others (clutter-bar `A`).
     always_on_top: bool,
+    /// Desired initial visibility of the secondary windows (from config),
+    /// consumed once by [`App::resumed`] when the windows are first created.
+    init_show_eq: bool,
+    init_show_pl: bool,
+    init_show_prefs: bool,
+    init_show_settings: bool,
 }
 
 impl App {
@@ -1369,6 +1384,10 @@ impl App {
             ),
             double_size: s.double_size,
             always_on_top: s.always_on_top,
+            init_show_eq: s.show_eq,
+            init_show_pl: s.show_pl,
+            init_show_prefs: s.show_prefs,
+            init_show_settings: s.show_settings,
         }
     }
 
@@ -1479,6 +1498,10 @@ impl App {
             pl_height: self.pl_size.1,
             double_size: self.double_size,
             always_on_top: self.always_on_top,
+            show_eq: self.eq.is_some(),
+            show_pl: self.pl.is_some(),
+            show_prefs: self.prefs.is_some(),
+            show_settings: self.settings.is_some(),
             skin: Some(self.skin_path.display().to_string()),
             tracks: self
                 .playlist
@@ -3368,17 +3391,37 @@ impl ApplicationHandler for App {
         }
         let ui_scale = self.ui_scale();
         self.main = Some(View::new(event_loop, &self.skin, "wac", ui_scale));
-        self.eq = Some(View::new(event_loop, &self.skin, "wac — equalizer", ui_scale));
-        self.pl = Some(self.new_pl_view(event_loop));
-        self.prefs = Some(View::sized(
-            event_loop,
-            &self.skin,
-            "wac — dsp plugins",
-            prefs_window::W,
-            prefs_window::H,
-            None,
-            ui_scale,
-        ));
+        // Restore the secondary windows that were open at last exit. On a true
+        // first run the config defaults reproduce Winamp's startup layout:
+        // EQ + playlist shown, the DSP plugins and settings panels hidden.
+        if self.init_show_eq {
+            self.eq = Some(View::new(event_loop, &self.skin, "wac — equalizer", ui_scale));
+        }
+        if self.init_show_pl {
+            self.pl = Some(self.new_pl_view(event_loop));
+        }
+        if self.init_show_prefs {
+            self.prefs = Some(View::sized(
+                event_loop,
+                &self.skin,
+                "wac — dsp plugins",
+                prefs_window::W,
+                prefs_window::H,
+                None,
+                ui_scale,
+            ));
+        }
+        if self.init_show_settings {
+            self.settings = Some(View::sized(
+                event_loop,
+                &self.skin,
+                "wac — settings",
+                settings_window::W,
+                settings_window::H,
+                None,
+                ui_scale,
+            ));
+        }
         // Shape the main window to the skin's region polygon, if any.
         self.apply_main_region_mask();
         // Paint each window's first frame now (while still hidden) so it reveals
@@ -3388,6 +3431,7 @@ impl ApplicationHandler for App {
         self.redraw_eq();
         self.redraw_pl();
         self.redraw_prefs();
+        self.redraw_settings();
         if self.always_on_top {
             self.apply_always_on_top();
         }
