@@ -30,6 +30,44 @@ pub enum Action {
     PlToggle,
 }
 
+/// The clutter-bar buttons (the O/A/I/D/V strip on the left edge).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClutterButton {
+    /// Options menu.
+    O,
+    /// Always-on-top toggle.
+    A,
+    /// Track/file info.
+    I,
+    /// Double-size toggle.
+    D,
+    /// Visualizer options (here: cycle the visualizer mode).
+    V,
+}
+
+/// Clutter-bar geometry: bar at (10, 22), 8×43 (Webamp `#clutter-bar`). Each
+/// entry is `(button, top_y, height)` in window space.
+const CLUTTER_X: f32 = 10.0;
+const CLUTTER_W: f32 = 8.0;
+const CLUTTER_BUTTONS: &[(ClutterButton, f32, f32)] = &[
+    (ClutterButton::O, 25.0, 8.0),
+    (ClutterButton::A, 33.0, 7.0),
+    (ClutterButton::I, 40.0, 7.0),
+    (ClutterButton::D, 47.0, 8.0),
+    (ClutterButton::V, 55.0, 7.0),
+];
+
+/// The `_SELECTED` sprite for a clutter-bar button (its lit letter).
+fn clutter_sprite(b: ClutterButton) -> &'static str {
+    match b {
+        ClutterButton::O => "MAIN_CLUTTER_BAR_BUTTON_O_SELECTED",
+        ClutterButton::A => "MAIN_CLUTTER_BAR_BUTTON_A_SELECTED",
+        ClutterButton::I => "MAIN_CLUTTER_BAR_BUTTON_I_SELECTED",
+        ClutterButton::D => "MAIN_CLUTTER_BAR_BUTTON_D_SELECTED",
+        ClutterButton::V => "MAIN_CLUTTER_BAR_BUTTON_V_SELECTED",
+    }
+}
+
 struct ButtonDef {
     action: Action,
     x: f32,
@@ -228,6 +266,8 @@ pub enum Hit {
     Title,
     /// The Winamp logo in the bottom-right corner (opens the settings panel).
     Logo,
+    /// A clutter-bar button (O/A/I/D/V on the left edge).
+    Clutter(ClutterButton),
 }
 
 /// Visualizer display mode (clicking the vis area cycles through these).
@@ -271,6 +311,12 @@ pub struct Ui {
     pub repeat: bool,
     pub eq_on: bool,
     pub pl_on: bool,
+    /// Clutter-bar button held down (drawn lit).
+    pub clutter_pressed: Option<ClutterButton>,
+    /// Always-on-top is active (lights the clutter-bar `A`).
+    pub always_on_top: bool,
+    /// Double-size is active (lights the clutter-bar `D`).
+    pub double_size: bool,
 }
 
 /// On/off state for toggle `action`, given the UI state.
@@ -328,6 +374,12 @@ pub fn hit_test(x: f32, y: f32) -> Option<Hit> {
     if in_rect(x, y, LOGO_X, LOGO_Y, LOGO_W, LOGO_H) {
         return Some(Hit::Logo);
     }
+    // Clutter bar (left edge): O/A/I/D/V.
+    for &(b, ty, bh) in CLUTTER_BUTTONS {
+        if in_rect(x, y, CLUTTER_X, ty, CLUTTER_W, bh) {
+            return Some(Hit::Clutter(b));
+        }
+    }
     None
 }
 
@@ -354,6 +406,18 @@ pub fn frame_sprites(ui: &Ui) -> Vec<render::Sprite<'static>> {
 
     push_sprite(&mut out, "MAIN_WINDOW_BACKGROUND", 0.0, 0.0);
     push_sprite(&mut out, "MAIN_TITLE_BAR_SELECTED", 0.0, 0.0);
+
+    // Clutter bar (left edge): background, plus a lit letter for any held or
+    // active (always-on-top / double-size) button.
+    push_sprite(&mut out, "MAIN_CLUTTER_BAR_BACKGROUND", CLUTTER_X, 22.0);
+    for &(b, ty, _) in CLUTTER_BUTTONS {
+        let lit = ui.clutter_pressed == Some(b)
+            || (b == ClutterButton::A && ui.always_on_top)
+            || (b == ClutterButton::D && ui.double_size);
+        if lit {
+            push_sprite(&mut out, clutter_sprite(b), CLUTTER_X, ty);
+        }
+    }
 
     // Volume: pick the level frame from the stacked background, then the thumb.
     let frame = (ui.volume.clamp(0.0, 1.0) * (VOLUME_FRAMES - 1.0)).round();
