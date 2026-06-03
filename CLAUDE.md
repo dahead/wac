@@ -56,7 +56,8 @@ Six members — five concern-owning crates plus the `examples/tremolo` reference
 - **No absolute window positioning.** Wayland forbids it. Position the EQ/playlist windows relative to the main window via `xdg-positioner` — do not try to set global coordinates.
 - **Window edge-snapping is out of scope.** It depends on querying and setting global window coordinates, which Wayland does not allow — the same constraint as above. Don't invest in snapping logic; treat the EQ/playlist windows as independently placed.
 - The main window is frameless **275×116** (classic Winamp main-window size).
-- Test on **Mutter, KWin, and Sway** — compositor behavior around transparency, frameless windows, and positioning differs.
+- **Compositor reality:** developed and run on **Hyprland**; live windowed rendering is verified there (and offscreen via `--shot`). Other compositors (Mutter/KWin/Sway, etc.) are **not yet verified** — the earlier "tested on Mutter/KWin/Sway" claim was false. Worth checking, since transparency/frameless/positioning behavior differs.
+- **Tiling compositors:** the fixed windows (main/EQ/prefs/settings) declare a fixed size (winit non-resizable) so tilers like Hyprland float them. The **playlist is resizable**, so a tiler will tile it — expected. The renderer stretches the canvas to the surface, so a window-size↔canvas mismatch (e.g. playlist shade on a non-resizing tiled window) smears; that's why the playlist shade only visually collapses when the window actually resizes. Don't "fix" the float/tile behavior without asking — it's intentional.
 
 ## Commands
 

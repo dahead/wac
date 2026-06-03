@@ -40,7 +40,8 @@ browser-based reimplementation that serves as the reference for the skin format.
 
 ## Requirements
 
-- A Linux desktop, running **Wayland** (tested on Mutter/GNOME, KWin/KDE, and Sway).
+- A Linux desktop running **Wayland** (developed and run on Hyprland; other Wayland compositors
+  should work but aren't yet verified — see *Window management* below).
 - An audio output device (WAC plays through ALSA via the system's audio stack).
 - For building from source: a **stable Rust** toolchain (1.95+, edition 2024).
 
@@ -84,6 +85,26 @@ make install
 ```bash
 cargo run -p app
 ```
+
+### Window management (Linux / tiling compositors)
+
+WAC's windows are frameless and **float by default**, matching how Winamp's separate windows behave.
+On a **tiling Wayland compositor** (e.g. **Hyprland**) the single fixed-size windows (main, equalizer,
+DSP plugins, settings) are reported as fixed-size and float correctly. The **playlist** is resizable,
+so a tiling compositor will *tile* it instead of floating it — this is expected, not a bug.
+
+Two consequences on a tiling compositor, both cosmetic:
+
+- The playlist takes a tile instead of floating. Float it with your compositor's float toggle
+  (Hyprland default: `SUPER + V`), or add a window rule, e.g. for Hyprland:
+
+  ```ini
+  windowrulev2 = float, title:^(wac.*)$
+  ```
+
+- **Shade (mini) mode** for the playlist only collapses visually when the window actually resizes to
+  the title-bar height. A tiling compositor won't shrink the tiled playlist, so float it first (the
+  fixed windows shade fine). On floating WMs / macOS / Windows this just works.
 
 ### Windows
 

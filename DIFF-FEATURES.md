@@ -6,7 +6,7 @@ behavior (some items it only did via bundled plugins, noted as such).
 
 Legend: ✅ implemented · ❌ missing · ⚠️ partial · 🚫 out of scope (v1).
 
-_Generated 2026-06-03._
+_Generated 2026-06-03; updated 2026-06-04 after the feature catch-up commits._
 
 ## Playback
 
@@ -17,10 +17,10 @@ _Generated 2026-06-03._
 | Seek (bar + keys) | ✅ | ✅ | seek-on-release, `±5s` arrows, `±1s` `,`/`.`/`-`/`+` |
 | Volume | ✅ | ✅ | |
 | Auto-advance, shuffle, repeat | ✅ | ✅ | repeat = whole-list (Winamp parity) |
-| **Balance / pan** | ✅ | ❌ | no balance control or pan in the engine |
-| **Gapless playback** | ✅ | ❌ | small gap between tracks |
+| Balance / pan | ✅ | ✅ | slider pans the output (engine L/R gain) |
+| Gapless playback | ✅ | ✅ | decoder flows into the pre-queued next track |
 | Crossfade | plugin | ❌ | Winamp needed a plugin too |
-| **ReplayGain** | plugin/later | ❌ | no loudness normalization |
+| ReplayGain | plugin/later | ✅ | reads `REPLAYGAIN_TRACK_GAIN`, toggle in settings |
 | Live kbps (VBR) + kHz readout | ✅ | ✅ | |
 
 ## Equalizer
@@ -32,7 +32,7 @@ _Generated 2026-06-03._
 | `.EQF` load / save | ✅ | ✅ | `app/src/eqf.rs` |
 | Response-curve graph (render) | ✅ | ✅ | drawn in the graph area |
 | **Graph click-to-draw** | ✅ | ❌ | can't drag on the graph to set bands |
-| **Auto preset (per-track)** | ✅ | ❌ | no Auto button / behavior |
+| Auto preset (per-track) | ✅ | ⚠️ | AUTO button + state implemented; the preset-lookup behavior is a deferred no-op placeholder |
 
 ## Playlist
 
@@ -49,8 +49,8 @@ _Generated 2026-06-03._
 | **`.pls` load / save** | ✅ | ❌ | only `.m3u` |
 | **Add URL / stream** | ✅ | ❌ | menu item exists but is a no-op |
 | **File-info dialog (visual)** | ✅ | ❌ | MISC→File Info only logs to trace |
-| **Jump-to-file (J)** | ✅ | ❌ | no incremental-search jump |
-| **Scrollbar drag** | ✅ | ❌ | wheel-scroll only |
+| Jump-to-file (J) | ✅ | ✅ | incremental playlist search (type → first match) |
+| Scrollbar drag | ✅ | ✅ | draggable thumb on the right edge |
 
 ## Visualizer
 
@@ -98,10 +98,10 @@ _Generated 2026-06-03._
 | Feature | Winamp 2.x | WAC | Notes |
 |---|---|---|---|
 | Main / EQ / playlist windows | ✅ | ✅ | |
-| Shade modes (all three) | ✅ | ⚠️ | main + EQ shade full; **playlist shade lacks the track/time mini-display** |
+| Shade modes (all three) | ✅ | ✅ | main/EQ/playlist all shade, with mini-displays (playlist shade needs the window to actually resize — tiling WMs like Hyprland won't shrink the resizable playlist; fine when floated) |
 | Context menus | right-click | ⚠️ | WAC drives menus from **GUI buttons** (Options + playlist buttons), not right-click — by design |
-| **Window edge-snapping / docking** | ✅ | 🚫 | Wayland blocks global window coords (project constraint) |
-| **Always-on-top** | ✅ | ❌ | |
+| **Window edge-snapping / docking** | ✅ | 🚫 | not implemented on any platform; Wayland blocks the global window coords it needs (project constraint) |
+| Always-on-top | ✅ | ✅ | clutter-bar `A` (winit window level), persisted |
 | **Minimize-to-tray** | ✅ | ❌ | minimize button just minimizes the window |
 | **Global hotkeys** | ✅ | ❌ | keys work only when focused |
 
@@ -109,7 +109,7 @@ _Generated 2026-06-03._
 
 | Feature | Winamp 2.x | WAC | Notes |
 |---|---|---|---|
-| Config persistence | ✅ | ✅ | volume, EQ, vis, skin, playlist, resume position, double-size |
+| Config persistence | ✅ | ✅ | volume, balance, EQ (+auto), ReplayGain, vis, skin, playlist, resume position, double-size, always-on-top |
 | `--play` / `--skin` CLI | n/a | ✅ | plus headless `--probe`/`--selftest`/`--shot*` |
 | **Jump-to-time dialog** | ✅ | ❌ | (seek bar + keys cover most of it) |
 | **Add-URL / streaming** | ✅ | ❌ | local files only |
@@ -118,12 +118,14 @@ _Generated 2026-06-03._
 
 ## Highest-value gaps (suggested priority)
 
-1. **Balance slider + audio pan** — visible missing main-window control (region `#balance`).
-2. **Playlist scrollbar** — usability gap on long playlists.
-3. **Playlist shade mini-display** — finish shade-mode parity.
-4. **EQ Auto + graph click-to-draw** — completes the EQ window.
-5. **Visual file-info dialog** + **richer sorting** (filename/path/random/reverse).
-6. **`.pls` playlist support** and **DSP param persistence** — small, self-contained wins.
-7. **Clutter bar (O/A/I/D/V)** — cosmetic/region completeness.
+The first-pass leaders (balance/pan, gapless, ReplayGain, scrollbar, playlist shade, clutter bar,
+EQ AUTO button, jump-to-file, always-on-top) are now done. What's left, roughly ranked:
 
-See `DIFF-REGIONS.md` for the exact coordinates of each missing region.
+1. **Visual file-info dialog** (MISC→File Info only logs today) + **richer playlist sorting**
+   (filename/path/random/reverse; WAC sorts by title only).
+2. **`.pls` playlist support** and **DSP plugin-parameter persistence** — small, self-contained wins.
+3. **EQ graph click-to-draw** and the **EQ AUTO preset behavior** (button exists; lookup is a stub).
+4. **Tag editing**, **add-URL/streaming**, **playlist mini-visualizer**, **custom skin cursors**.
+5. Crossfade, minimize-to-tray, global hotkeys (Winamp often via plugins/OS integration).
+
+See `DIFF-REGIONS.md` for the exact coordinates of each remaining region.

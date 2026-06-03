@@ -9,7 +9,8 @@ functions in `app/src/{main_window,eq_window,playlist_window,prefs_window,settin
 Legend: ✅ implemented · ❌ missing · ⚠️ partial. Coordinates are skin-space pixels (`left, top,
 width, height`) from the standard 2.x layout; they are identical on every 2.x skin.
 
-_Generated 2026-06-03._
+_Generated 2026-06-03; updated 2026-06-04 after the region/feature catch-up commits. Live rendering
+verified on Hyprland (Wayland)._
 
 ## Main window (275×116)
 
@@ -30,9 +31,9 @@ _Generated 2026-06-03._
 | Time display (toggle elapsed/remaining) | 36,26,63,13 | ✅ | ✅ | |
 | Song-title marquee (`#marquee`) | 111,24,153,9 | ✅ | ✅ | click-drag scrubs the marquee |
 | Winamp logo / about (`#about`) | 253,91,13,15 | ✅ | ✅ | **WAC: opens settings panel** (Winamp: About) |
-| **Balance slider (`#balance`)** | **177,57,38,13** | ✅ | ❌ | no L/R balance control anywhere (audio engine has no pan) |
-| **Clutter bar O/A/I/D/V (`#clutter-bar`)** | **10,22,8,43** | ✅ | ❌ | options/always-on-top/info/double/vis-opts mini-buttons |
-| **Work indicator (`#work-indicator`)** | top-left | ✅ | ❌ | the "busy/loading" blink; minor |
+| Balance slider (`#balance`) | 177,57,38,13 | ✅ | ✅ | drags + pans the audio (engine applies L/R gain) |
+| Clutter bar O/A/I/D/V (`#clutter-bar`) | 10,22,8,43 | ✅ | ✅ | O=menu, A=always-on-top, I=info, D=double, V=viz cycle |
+| Work indicator (`#work-indicator`) | 24,28,3,9 | ✅ | ✅ | 3px strip; lights while seeking |
 | Mono / Stereo indicators | 212,41 / 239,41 | display-only | display-only | not a hotspot in either |
 
 **Main shade mode:** title + mini-time, shade/close buttons, double-click-to-unshade — ✅ in WAC.
@@ -49,7 +50,7 @@ _Generated 2026-06-03._
 | Preamp slider (`#preamp`) | 21,38 | ✅ | ✅ | ±12 dB |
 | 10 band sliders (`#band-60` … `#band-16000`) | 78+,38 | ✅ | ✅ | ±12 dB each |
 | Response-curve graph | 86,17,113,19 | ✅ | ⚠️ | WAC **renders** the curve but it is **not click-to-draw**; Winamp lets you drag on the graph to set the bands |
-| **Auto (`#auto`)** | **40,18,32,12** | ✅ | ❌ | auto-load a per-track preset; no button and no behavior |
+| Auto (`#auto`) | 40,18,32,12 | ✅ | ⚠️ | button present + lit state + persisted; the per-track auto-preset *behavior* is a deferred placeholder |
 
 **EQ shade mode:** shade/close + drag — ✅ in WAC.
 
@@ -65,8 +66,8 @@ _Generated 2026-06-03._
 | Resize grip (`#playlist-resize-target`) | bottom-right 18×18 | ✅ | ✅ | |
 | Mini transport (prev/play/pause/stop/next/eject) | bottom-right | ✅ | ✅ | |
 | Total-time readout | bottom-right box | ✅ | ✅ | `playlist_window.rs:338` |
-| **Scrollbar (`#playlist-scroll-up-button` / `-down-button` + thumb)** | right edge, 8px | ✅ | ❌ | WAC scrolls by mouse wheel only; no draggable scrollbar |
-| **Shade-mode mini-display (`#playlist-shade-time`, `#playlist-shade-track-title`)** | shade bar | ✅ | ❌ | WAC's playlist shade is a bare title bar (no track/time) |
+| Scrollbar (`#playlist-scroll…` + thumb) | right edge, 8px | ✅ | ✅ | draggable thumb (PLAYLIST_SCROLL_HANDLE) + wheel |
+| Shade-mode mini-display (`#playlist-shade-time` / `-track-title`) | shade bar | ✅ | ✅ | track title + time in the collapsed bar |
 | Playlist mini-visualizer | — | (skin-dependent) | ❌ | no vis in the playlist window |
 
 ## WAC-only windows (no Winamp 2.x region map)
@@ -76,14 +77,19 @@ _Generated 2026-06-03._
 | DSP plugins (`prefs_window.rs`) | plugin list (select/toggle/drag-reorder), per-param −/+ steppers, close, title drag | Non-skinned panel; WAC's take on Winamp's DSP/Effect plugin host UI |
 | Settings (`settings_window.rs`) | rows for volume ±, EQ, shuffle, repeat, visualizer, time mode, double-size, skin, DSP; close, title drag | Non-skinned; opened by the Options menu **and the Winamp logo** |
 
-## Summary of missing regions
+## Summary of remaining region gaps
 
-1. **Balance slider** (main, `177,57,38,13`) — and the underlying audio pan it implies.
-2. **Clutter bar** O/A/I/D/V (main, `10,22,8,43`).
-3. **Work/busy indicator** (main) — minor.
-4. **EQ Auto button** (`40,18,32,12`) + auto-preset behavior.
-5. **EQ graph click-to-draw** (graph is drawn but inert).
-6. **Playlist scrollbar** (up/down buttons + draggable thumb).
-7. **Playlist shade mini-display** (track title + time in the collapsed bar).
+Most region gaps from the first pass are now implemented (balance slider, clutter bar, work
+indicator, EQ AUTO button, playlist scrollbar, playlist shade mini-display). What's left:
 
-See `DIFF-FEATURES.md` for behavior-level gaps (formats, streaming, ReplayGain, tag editing, etc.).
+1. **EQ graph click-to-draw** — the response curve is drawn but inert; Winamp lets you drag on it.
+2. **EQ AUTO behavior** — the button exists, but the per-track auto-preset lookup is a deferred
+   placeholder (no-op).
+3. **Playlist mini-visualizer** — not rendered in the playlist window.
+
+Notes:
+- **Playlist shade on tiling WMs:** the shade bar renders correctly, but a tiling Wayland compositor
+  (e.g. Hyprland) won't shrink the *resizable* playlist window to shade height, so the collapse only
+  takes visual effect when the window actually resizes (float it, or on a floating WM/Windows/macOS).
+
+See `DIFF-FEATURES.md` for behavior-level gaps (formats, streaming, tag editing, etc.).
