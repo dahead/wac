@@ -119,6 +119,49 @@ pub enum Hit {
     Mini(Mini),
     /// A visible row offset (0..`visible_rows`); caller adds `scroll`.
     Row(usize),
+    /// The right-edge scrollbar (click/drag to scroll the list).
+    ScrollThumb,
+}
+
+// --- Right-edge scrollbar (PLAYLIST_SCROLL_HANDLE) ---
+
+const SCROLL_W: f32 = 8.0;
+const SCROLL_H: f32 = 18.0;
+
+/// Left x of the scrollbar thumb (Webamp `right: 7px`, handle 8px wide).
+fn scroll_x(w: f32) -> f32 {
+    w - 15.0
+}
+
+/// `(top, bottom)` y of the scrollbar travel area (the track-list height).
+fn scroll_track(h: f32) -> (f32, f32) {
+    (TITLEBAR_H, TITLEBAR_H + list_h(h))
+}
+
+/// Largest scroll offset: rows that don't fit, `0` when everything fits.
+pub fn max_scroll(h: f32, n: usize) -> usize {
+    n.saturating_sub(visible_rows(h))
+}
+
+/// Top y of the scrollbar thumb for the given scroll offset.
+fn scroll_thumb_y(h: f32, scroll: usize, n: usize) -> f32 {
+    let (top, bottom) = scroll_track(h);
+    let travel = (bottom - top - SCROLL_H).max(0.0);
+    let ms = max_scroll(h, n);
+    let f = if ms > 0 {
+        scroll as f32 / ms as f32
+    } else {
+        0.0
+    };
+    top + f * travel
+}
+
+/// Map a cursor y on the scrollbar to a scroll offset (thumb centered on cursor).
+pub fn scroll_from_y(y: f32, h: f32, n: usize) -> usize {
+    let (top, bottom) = scroll_track(h);
+    let travel = (bottom - top - SCROLL_H).max(1.0);
+    let f = ((y - top - SCROLL_H / 2.0) / travel).clamp(0.0, 1.0);
+    (f * max_scroll(h, n) as f32).round() as usize
 }
 
 // --- Bottom-left menu buttons (Add / Rem / Sel / Misc) and their flyouts ---
@@ -230,6 +273,8 @@ pub struct Ui<'a> {
     /// Total running time of the whole playlist, in seconds.
     pub total_secs: f64,
     pub scroll: usize,
+    /// Whether the scrollbar thumb is currently grabbed (drawn selected).
+    pub scrolling: bool,
     pub colors: Colors,
 }
 
@@ -280,6 +325,11 @@ pub fn hit_test(x: f32, y: f32, w: f32, h: f32) -> Option<Hit> {
     if let Some(m) = mini_button_at(x, y, w, h) {
         return Some(Hit::Mini(m));
     }
+    // Right-edge scrollbar column (above the bottom bar).
+    let (st, sb) = scroll_track(h);
+    if (scroll_x(w) - 1.0..scroll_x(w) + SCROLL_W + 1.0).contains(&x) && (st..sb).contains(&y) {
+        return Some(Hit::ScrollThumb);
+    }
     if y < TITLEBAR_H {
         return Some(Hit::TitleBar);
     }
@@ -306,6 +356,19 @@ pub fn frame_sprites(
     out.push(Sprite::fill([lx, ly, lw, lh], ui.colors.normal_bg));
 
     chrome(&mut out, w, h);
+
+    // Right-edge scrollbar thumb (position reflects the scroll offset).
+    let handle = if ui.scrolling {
+        "PLAYLIST_SCROLL_HANDLE_SELECTED"
+    } else {
+        "PLAYLIST_SCROLL_HANDLE"
+    };
+    push(
+        &mut out,
+        handle,
+        scroll_x(w),
+        scroll_thumb_y(h, ui.scroll, ui.titles.len()),
+    );
 
     // Track rows: "N. title" left-aligned, duration right-aligned.
     let adv = skin::font::CHAR_W as f32;
