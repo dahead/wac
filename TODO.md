@@ -31,35 +31,41 @@ Known bugs and follow-up work, deferred for the future.
 
 ## Customization parity with Winamp (audit 2026-06-04)
 
-Things classic Winamp 2.x exposed in Preferences that WAC currently hardcodes or omits. Ordered
-roughly by value/effort. (In-scope = fits WAC's Linux/macOS/Win, no-plugin-ABI design.)
+Things classic Winamp 2.x exposed in Preferences that WAC currently hardcodes or omits.
+(In-scope = fits WAC's Linux/macOS/Win, no-plugin-ABI design.)
 
-- **Output buffer length.** WAC hardcodes the output buffer-ahead at 0.5 s (`audio/src/thread.rs`
-  `target = out_rate*ch/2`). Winamp's output plugin made this configurable. Directly affects the
-  ~0.5 s pre-roll before a crossfade/skip is audible — exposing it lets users trade latency vs
-  underrun safety. **High value, low effort.**
-- **Output device selection.** WAC always uses `default_output_device()` (`audio/src/output.rs`);
-  Winamp let you pick the device. cpal can enumerate devices. Needs a stream rebuild on change.
-- **Title display format.** WAC hardcodes `"{artist} - {title}"` (`app/src/tracks.rs`). Winamp had
-  advanced title formatting (`%artist% - %title%`, track no., album, …). Add a format-string template.
-- **ReplayGain mode + preamp.** WAC has on/off only (`audio/src/shared.rs`). Winamp exposed
-  track-vs-album gain, an RG preamp, a non-RG preamp, and "prevent clipping". WAC reads only
-  `REPLAYGAIN_TRACK_GAIN`.
-- **Separate manual-skip crossfade length.** "XFADE ON SKIP" is now a toggle reusing `crossfade_secs`;
-  Winamp had an independent length for manual vs automatic changes.
+### Planned (this batch — one commit each, in order)
+
+1. **Output buffer length.** WAC hardcodes the output buffer-ahead at 0.5 s (`audio/src/thread.rs`
+   `target = out_rate*ch/2`). Make it configurable (ms). Also shortens the ~0.5 s pre-roll before a
+   crossfade/skip is audible — trade latency vs underrun safety.
+2. **Output device selection.** WAC always uses `default_output_device()` (`audio/src/output.rs`);
+   let the user pick from `cpal` device enumeration. Live change recreates the engine (rate/channels
+   are baked into `Shared`).
+3. **Title display format.** WAC hardcodes `"{artist} - {title}"` (`app/src/tracks.rs`). Offer a
+   cycle of preset templates (Artist - Title / Title / …[Album] / Filename).
+4. **ReplayGain mode + preamp.** WAC has on/off only (`audio/src/shared.rs`). Add OFF/TRACK/ALBUM
+   mode + an RG preamp; read `REPLAYGAIN_ALBUM_GAIN` too.
+5. **Window snapping/docking toggle** (Win/macOS/X11). WAC always docks where the platform allows;
+   add an opt-out. (Wayland is already a no-op.)
+6. **EQ: default preset + working AUTO per-track load.** The AUTO per-track lookup is a stub
+   (`app_playlist::auto_apply_eq_preset`). Resolve a per-track preset from
+   `~/.config/wac/eq_presets/<file-stem>.eqf` (with "Save preset for this file" / "Set as default"
+   in the EQ menu), falling back to a configurable default preset.
+7. **"Enqueue vs play" default when adding files.** Toggle whether opening files replaces+plays or
+   appends to the queue.
+
+### Deferred (not this batch)
+
 - **Configurable keyboard shortcuts + global hotkeys.** WAC's are fixed (`app/src/hotkeys.rs` + the
   hardcoded keymap in `app_main::handle_key`); Winamp let you rebind them.
 - **Single-instance mode.** Opening a file should be able to enqueue into the running instance
-  instead of launching a new process (Winamp's "allow only one instance" + "enqueue by default").
+  instead of launching a new process (Winamp's "allow only one instance").
 - **File associations.** Register WAC as the default handler for audio files / `.m3u` (per-OS).
-- **Marquee/title scroll toggle + speed.** WAC always scrolls at a fixed rate; Winamp let you turn
-  scrolling off and set the speed.
-- **Window snapping/docking toggle.** Winamp had "snap to screen edges" / "snap windows together"
-  switches; WAC always docks where the platform allows (no opt-out).
-- **EQ: default preset + working AUTO per-track load.** The AUTO button exists but the per-track
-  preset lookup is still a stub (see DIFF-FEATURES); Winamp also had a configurable default preset.
-- **"Enqueue vs play" default when adding files**, and **allow deleting playlist files from disk** —
-  small playlist-behavior prefs Winamp exposed.
+- **Marquee/title scroll toggle + speed.** WAC always scrolls at a fixed rate.
+- **Separate manual-skip crossfade length.** "XFADE ON SKIP" is a toggle reusing `crossfade_secs`;
+  Winamp had an independent length for manual vs automatic changes.
+- **Allow deleting playlist files from disk** — a small playlist-behavior pref Winamp exposed.
 
 Already covered elsewhere: **autostart** (above), **minimize-to-tray** (DIFF-FEATURES; `tray-icon`
 pulls GTK on Linux), **app icon** (above), **custom skin cursors** (de-scoped).

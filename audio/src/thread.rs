@@ -241,9 +241,9 @@ fn produce_crossfade(
 pub(crate) fn decoder_thread(rx: Receiver<Command>, shared: Arc<Shared>, dsp_init: Vec<DspInit>) {
     let out_rate = shared.out_rate;
     let out_ch = shared.out_channels;
-    // Keep roughly half a second buffered; produce in ~50 ms blocks so commands
-    // (pause/seek) stay responsive and crossfade envelopes stay fine-grained.
-    let target = (out_rate as usize) * out_ch / 2;
+    // Produce in ~50 ms blocks so commands (pause/seek) stay responsive and
+    // crossfade envelopes stay fine-grained. The buffer depth is configurable
+    // (`shared.buffer_frames`) and read each loop so changes apply live.
     let block = (out_rate as usize / 20).max(1) * out_ch;
 
     let mut primary: Option<InputFeed> = None;
@@ -466,6 +466,10 @@ pub(crate) fn decoder_thread(rx: Receiver<Command>, shared: Arc<Shared>, dsp_ini
         let buffered = shared.output_buffered();
         let crossfade_frames = shared.crossfade_frames.load(RELAXED) as u64;
         let rg_on = shared.replaygain_enabled.load(RELAXED);
+        // Configured buffer depth (frames→interleaved samples), floored at one
+        // block so it can never starve the producer.
+        let target =
+            ((shared.buffer_frames.load(RELAXED) as usize) * out_ch).max(block);
 
         if !(active && primary.is_some() && buffered < target) {
             thread::sleep(Duration::from_millis(3));

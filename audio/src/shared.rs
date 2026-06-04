@@ -52,6 +52,11 @@ pub(crate) struct Shared {
     pub(crate) master_target_bits: AtomicU32,
     /// Per-frame master-gain ramp step (`f32` bits); `>= 1.0` = instant.
     pub(crate) master_step_bits: AtomicU32,
+    /// Target output buffer depth in frames (per-channel). The controller keeps
+    /// the ring buffer topped up to this; lower = lower latency (shorter
+    /// crossfade/skip pre-roll), higher = more underrun-resistant. Set from the
+    /// `output_buffer_ms` config.
+    pub(crate) buffer_frames: AtomicU32,
     /// Crossfade length in output frames (0 = disabled ⇒ gapless). Set from the
     /// `crossfade_secs` config; read by the controller.
     pub(crate) crossfade_frames: AtomicU32,
@@ -110,6 +115,8 @@ impl Shared {
             master_gain_bits: AtomicU32::new(0.0f32.to_bits()),
             master_target_bits: AtomicU32::new(0.0f32.to_bits()),
             master_step_bits: AtomicU32::new(1.0f32.to_bits()),
+            // Default ~0.5 s at the output rate (the historical hardcoded depth).
+            buffer_frames: AtomicU32::new(out_rate / 2),
             crossfade_frames: AtomicU32::new(0),
             crossfade_on_manual: AtomicBool::new(false),
             fade_in_frames: AtomicU32::new(0),

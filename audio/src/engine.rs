@@ -147,6 +147,17 @@ impl AudioEngine {
     pub fn crossfade_secs(&self) -> f64 {
         self.shared.crossfade_frames.load(RELAXED) as f64 / self.shared.out_rate as f64
     }
+    /// Set the output buffer depth in milliseconds (clamped ≥ 50 ms). Lower =
+    /// lower latency / shorter skip pre-roll; higher = more underrun-resistant.
+    pub fn set_output_buffer_ms(&self, ms: u32) {
+        let frames = (ms.max(50) as u64 * self.shared.out_rate as u64 / 1000) as u32;
+        self.shared.buffer_frames.store(frames.max(1), RELAXED);
+    }
+    /// Current output buffer depth in milliseconds.
+    pub fn output_buffer_ms(&self) -> u32 {
+        (self.shared.buffer_frames.load(RELAXED) as u64 * 1000 / self.shared.out_rate.max(1) as u64)
+            as u32
+    }
     /// Whether manual track changes crossfade (vs. hard-cut + fade-in).
     pub fn set_crossfade_on_manual(&self, on: bool) {
         self.shared.crossfade_on_manual.store(on, RELAXED);

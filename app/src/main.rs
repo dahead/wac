@@ -484,6 +484,10 @@ impl App {
                 .engine
                 .as_ref()
                 .is_some_and(AudioEngine::crossfade_on_manual),
+            output_buffer_ms: self
+                .engine
+                .as_ref()
+                .map_or(500, AudioEngine::output_buffer_ms),
             fade_in_secs: self.engine.as_ref().map_or(0.5, AudioEngine::fade_in_secs),
             fade_out_stop_secs: self
                 .engine
@@ -967,6 +971,7 @@ fn main() {
         e.set_replaygain_enabled(config.replaygain);
         e.set_crossfade_secs(config.crossfade_secs);
         e.set_crossfade_on_manual(config.crossfade_on_manual);
+        e.set_output_buffer_ms(config.output_buffer_ms);
         e.set_fade_in_secs(config.fade_in_secs);
         e.set_fade_out_stop_secs(config.fade_out_stop_secs);
         e.set_fade_out_pause_secs(config.fade_out_pause_secs);

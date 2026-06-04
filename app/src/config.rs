@@ -36,6 +36,8 @@ pub struct Config {
     pub crossfade_secs: f64,
     /// Whether manual track changes crossfade too (default: hard-cut + fade-in).
     pub crossfade_on_manual: bool,
+    /// Output buffer depth in milliseconds (lower = less latency, more underruns).
+    pub output_buffer_ms: u32,
     /// Whole-output fade lengths in seconds (0 = instant): on play start, on
     /// stop, and on pause.
     pub fade_in_secs: f64,
@@ -90,6 +92,7 @@ impl Default for Config {
             replaygain: false,
             crossfade_secs: 2.0,
             crossfade_on_manual: false,
+            output_buffer_ms: 500,
             fade_in_secs: 0.5,
             fade_out_stop_secs: 1.0,
             fade_out_pause_secs: 0.2,
@@ -184,6 +187,7 @@ mod tests {
             replaygain: true,
             crossfade_secs: 3.5,
             crossfade_on_manual: true,
+            output_buffer_ms: 750,
             fade_in_secs: 0.25,
             fade_out_stop_secs: 1.5,
             fade_out_pause_secs: 0.1,
@@ -222,6 +226,7 @@ mod tests {
         assert!(back.replaygain);
         assert_eq!(back.crossfade_secs, 3.5);
         assert!(back.crossfade_on_manual);
+        assert_eq!(back.output_buffer_ms, 750);
         assert_eq!(back.fade_in_secs, 0.25);
         assert_eq!(back.fade_out_stop_secs, 1.5);
         assert_eq!(back.fade_out_pause_secs, 0.1);
