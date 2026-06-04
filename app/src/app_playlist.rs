@@ -62,9 +62,25 @@ impl App {
     /// track or its folder, like Winamp's "Auto") are deferred. The hook is wired
     /// — `AUTO` toggles state and this runs on every track change — but the
     /// lookup/apply is intentionally left empty for now.
-    pub(crate) fn auto_apply_eq_preset(&mut self, _path: &std::path::Path) {
-        // TODO: resolve and apply a per-track EQ preset (deferred).
-        tracing::debug!("eq auto-preset: deferred (no-op)");
+    /// AUTO: when enabled, apply the per-track EQ preset
+    /// (`<config>/eq_presets/<file-stem>.eqf`) for `path`, or the configured
+    /// default preset if the track has none. No-op when AUTO is off.
+    pub(crate) fn auto_apply_eq_preset(&mut self, path: &std::path::Path) {
+        if !self.eq_auto {
+            return;
+        }
+        if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+            let file = crate::config::eq_presets_dir().join(format!("{stem}.eqf"));
+            if let Some(p) = std::fs::read(&file).ok().and_then(|b| crate::eqf::read(&b)) {
+                self.apply_eq_gains(p.preamp_db, &p.gains_db);
+                tracing::debug!(path = %file.display(), "AUTO: applied per-file EQ preset");
+                return;
+            }
+        }
+        if let Some((preamp, gains)) = self.eq_default_preset {
+            self.apply_eq_gains(preamp, &gains);
+            tracing::debug!("AUTO: applied default EQ preset");
+        }
     }
 
     /// Save the playlist to an `.m3u` file chosen via a save dialog (EXTM3U).

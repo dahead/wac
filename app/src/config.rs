@@ -44,6 +44,9 @@ pub struct Config {
     pub output_device: Option<String>,
     /// Display-title format preset index (see `tracks::format_title`).
     pub title_format: u8,
+    /// Default EQ preset applied on launch and as the AUTO per-track fallback:
+    /// 11 values `[preamp, band0..band9]` in dB. `None` = no default.
+    pub eq_default_preset: Option<Vec<f32>>,
     /// Whole-output fade lengths in seconds (0 = instant): on play start, on
     /// stop, and on pause.
     pub fade_in_secs: f64,
@@ -104,6 +107,7 @@ impl Default for Config {
             output_buffer_ms: 500,
             output_device: None,
             title_format: 0,
+            eq_default_preset: None,
             fade_in_secs: 0.5,
             fade_out_stop_secs: 1.0,
             fade_out_pause_secs: 0.2,
@@ -183,6 +187,12 @@ fn config_dir() -> PathBuf {
         .join("wac")
 }
 
+/// Directory holding per-track AUTO EQ presets (`<file-stem>.eqf`), under the
+/// per-user config dir. Created on demand by the caller.
+pub fn eq_presets_dir() -> PathBuf {
+    config_dir().join("eq_presets")
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Config, DspPluginState};
@@ -203,6 +213,7 @@ mod tests {
             output_buffer_ms: 750,
             output_device: Some("Speakers".into()),
             title_format: 2,
+            eq_default_preset: Some(vec![1.0; 11]),
             fade_in_secs: 0.25,
             fade_out_stop_secs: 1.5,
             fade_out_pause_secs: 0.1,
@@ -246,6 +257,7 @@ mod tests {
         assert_eq!(back.output_buffer_ms, 750);
         assert_eq!(back.output_device.as_deref(), Some("Speakers"));
         assert_eq!(back.title_format, 2);
+        assert_eq!(back.eq_default_preset, Some(vec![1.0; 11]));
         assert_eq!(back.fade_in_secs, 0.25);
         assert_eq!(back.fade_out_stop_secs, 1.5);
         assert_eq!(back.fade_out_pause_secs, 0.1);

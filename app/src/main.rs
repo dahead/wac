@@ -72,6 +72,10 @@ const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// EQ presets-menu sentinel actions (above any built-in preset index).
 const EQ_PRESET_LOAD: usize = usize::MAX;
 const EQ_PRESET_SAVE: usize = usize::MAX - 1;
+/// Save the current EQ as the per-file AUTO preset for the current track.
+const EQ_PRESET_SAVE_FILE: usize = usize::MAX - 2;
+/// Store the current EQ as the default preset (AUTO fallback + launch).
+const EQ_PRESET_SET_DEFAULT: usize = usize::MAX - 3;
 
 /// Owned snapshot of the main display's dynamic content, so the normal and
 /// shade renders can both build a (borrowing) [`main_window::Display`] from it.
@@ -160,6 +164,7 @@ struct Startup {
     repeat: bool,
     balance: f32,
     eq_auto: bool,
+    eq_default_preset: Option<(f32, [f32; 10])>,
     pl_size: (f32, f32),
     double_size: bool,
     always_on_top: bool,
@@ -241,6 +246,9 @@ struct App {
     balance: f32,
     /// Auto-load a per-track EQ preset (clutter `AUTO`).
     eq_auto: bool,
+    /// Default EQ preset `(preamp, [band0..9])` — the AUTO per-track fallback,
+    /// settable from the EQ presets menu. `None` = no default.
+    eq_default_preset: Option<(f32, [f32; 10])>,
     /// Time display shows remaining (countdown) instead of elapsed.
     show_remaining: bool,
     /// Active "jump to file" incremental search query (`Some` = jump mode).
@@ -351,6 +359,7 @@ impl App {
             repeat: s.repeat,
             balance: s.balance,
             eq_auto: s.eq_auto,
+            eq_default_preset: s.eq_default_preset,
             show_remaining: false,
             jump_query: None,
             menu: None,
@@ -475,6 +484,13 @@ impl App {
             balance: self.balance,
             eq_enabled,
             eq_auto: self.eq_auto,
+            // Flatten the default preset to [preamp, band0..9] for TOML.
+            eq_default_preset: self.eq_default_preset.map(|(pre, gains)| {
+                let mut v = Vec::with_capacity(11);
+                v.push(pre);
+                v.extend_from_slice(&gains);
+                v
+            }),
             eq_preamp,
             eq_gains,
             replaygain_mode: self.engine.as_ref().map_or(0, AudioEngine::replaygain_mode),
@@ -808,6 +824,17 @@ impl ApplicationHandler for App {
         }
         // Pre-queue the track after the restored/initial one for gapless playback.
         self.enqueue_next();
+        // With AUTO on, apply the restored track's per-file/default EQ preset.
+        if self.eq_auto
+            && let Some(path) = self
+                .playlist
+                .current
+                .and_then(|i| self.playlist.tracks.get(i))
+                .map(|t| t.path.clone())
+        {
+            self.auto_apply_eq_preset(&path);
+            self.redraw_eq();
+        }
         tracing::info!(textures = self.skin.bitmaps.len(), "windows ready");
     }
 
@@ -1132,6 +1159,10 @@ fn main() {
         repeat: config.repeat,
         balance: config.balance,
         eq_auto: config.eq_auto,
+        // Unflatten the stored [preamp, band0..9] (length 11) into a tuple.
+        eq_default_preset: config.eq_default_preset.as_ref().and_then(|v| {
+            (v.len() >= 11).then(|| (v[0], std::array::from_fn(|i| v[i + 1])))
+        }),
         pl_size: (config.pl_width, config.pl_height),
         double_size: config.double_size,
         always_on_top: config.always_on_top,
