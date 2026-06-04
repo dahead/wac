@@ -8,7 +8,7 @@ use crate::main_window::{CANVAS_W, CANVAS_H};
 use crate::menu;
 use crate::shots::eq_graph_colors_f32;
 use crate::App;
-use crate::{EQ_PRESET_LOAD, EQ_PRESET_SAVE};
+use crate::{EQ_PRESET_LOAD, EQ_PRESET_SAVE, EQ_PRESET_SAVE_FILE, EQ_PRESET_SET_DEFAULT};
 
 impl App {
     /// Build the EQ window's render state from engine eq settings + grab.
@@ -91,6 +91,17 @@ impl App {
             action: EQ_PRESET_SAVE,
             enabled: true,
         });
+        // AUTO helpers: store the current EQ as this track's preset / the default.
+        items.push(menu::Item {
+            label: "Save preset for this file",
+            action: EQ_PRESET_SAVE_FILE,
+            enabled: self.playlist.current.is_some(),
+        });
+        items.push(menu::Item {
+            label: "Set as default",
+            action: EQ_PRESET_SET_DEFAULT,
+            enabled: true,
+        });
         self.eq_menu = Some(menu::Menu::compact(
             217.0,
             30.0,
@@ -105,8 +116,54 @@ impl App {
         match action {
             EQ_PRESET_LOAD => self.load_eq_preset_file(),
             EQ_PRESET_SAVE => self.save_eq_preset_file(),
+            EQ_PRESET_SAVE_FILE => self.save_eq_preset_for_current(),
+            EQ_PRESET_SET_DEFAULT => self.set_eq_default_preset(),
             i => self.apply_eq_preset(i),
         }
+    }
+
+    /// Current EQ as `(preamp, [band0..9])`, or `None` without an engine.
+    fn current_eq(&self) -> Option<(f32, [f32; 10])> {
+        let e = self.engine.as_ref()?;
+        Some((e.eq_preamp(), std::array::from_fn(|i| e.eq_band(i))))
+    }
+
+    /// Save the current EQ as the AUTO per-track preset for the playing track
+    /// (`<config>/eq_presets/<file-stem>.eqf`), so AUTO re-applies it next time.
+    pub(crate) fn save_eq_preset_for_current(&mut self) {
+        let Some((preamp_db, gains_db)) = self.current_eq() else {
+            return;
+        };
+        let Some(path) = self
+            .playlist
+            .current
+            .and_then(|i| self.playlist.tracks.get(i))
+            .map(|t| t.path.clone())
+        else {
+            return;
+        };
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            return;
+        };
+        let dir = crate::config::eq_presets_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join(format!("{stem}.eqf"));
+        let preset = eqf::Preset {
+            name: stem.to_string(),
+            preamp_db,
+            gains_db,
+        };
+        match std::fs::write(&file, eqf::write(&preset)) {
+            Ok(()) => tracing::info!(path = %file.display(), "saved per-file EQ preset"),
+            Err(e) => tracing::warn!(path = %file.display(), error = %e, "save per-file EQ failed"),
+        }
+    }
+
+    /// Store the current EQ as the default preset (AUTO fallback when a track has
+    /// no per-file preset). Persisted via config on exit.
+    pub(crate) fn set_eq_default_preset(&mut self) {
+        self.eq_default_preset = self.current_eq();
+        tracing::info!(set = self.eq_default_preset.is_some(), "EQ default preset updated");
     }
 
     /// Apply EQ preset `i` to the engine (band gains, clamped to range).
