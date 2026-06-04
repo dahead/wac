@@ -45,6 +45,10 @@ impl App {
                 .engine
                 .as_ref()
                 .map_or(0.0, AudioEngine::fade_out_pause_secs),
+            output_buffer_ms: self
+                .engine
+                .as_ref()
+                .map_or(500, AudioEngine::output_buffer_ms),
             skin: skin_name,
         };
         let sprites = settings_window::frame_sprites(&ui);
@@ -111,6 +115,14 @@ impl App {
                 if let Some(e) = &self.engine {
                     let d = if matches!(action, A::FadeOutPauseUp) { 0.1 } else { -0.1 };
                     e.set_fade_out_pause_secs((e.fade_out_pause_secs() + d).clamp(0.0, 6.0));
+                }
+                self.redraw_settings();
+            }
+            A::BufferDown | A::BufferUp => {
+                if let Some(e) = &self.engine {
+                    let cur = e.output_buffer_ms() as i32;
+                    let d = if matches!(action, A::BufferUp) { 50 } else { -50 };
+                    e.set_output_buffer_ms((cur + d).clamp(50, 2000) as u32);
                 }
                 self.redraw_settings();
             }

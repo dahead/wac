@@ -360,6 +360,7 @@ pub(crate) fn save_settings_screenshot(skin: &Skin, path: &std::path::Path) {
         fade_in_secs: 0.5,
         fade_out_stop_secs: 1.0,
         fade_out_pause_secs: 0.2,
+        output_buffer_ms: 500,
         skin: "base-2.91",
     };
     let sprites = settings_window::frame_sprites(&ui);
