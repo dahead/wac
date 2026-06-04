@@ -180,9 +180,26 @@ impl App {
         }
     }
 
-    /// Add `new` tracks honoring the enqueue-vs-play preference: when enqueuing,
-    /// append (and start playback if the queue was empty); otherwise replace the
-    /// queue and play from the top.
+    /// Append `new` tracks to the queue without disturbing playback (classic
+    /// Winamp's playlist "Add" — always enqueues, regardless of the open
+    /// preference). Starts playback only if the queue was empty and idle.
+    pub(crate) fn append_tracks(&mut self, new: Vec<Track>) {
+        if new.is_empty() {
+            return;
+        }
+        let was_empty = self.playlist.tracks.is_empty();
+        self.playlist.tracks.extend(new);
+        if was_empty && !self.engine.as_ref().is_some_and(AudioEngine::is_playing) {
+            self.play_index(0);
+        }
+        if let Some(v) = &self.pl {
+            v.request_redraw();
+        }
+    }
+
+    /// Add `new` tracks honoring the enqueue-vs-play preference (the open/eject
+    /// action): when enqueuing, append (and start playback if the queue was
+    /// empty); otherwise replace the queue and play from the top.
     pub(crate) fn add_tracks(&mut self, new: Vec<Track>) {
         if new.is_empty() {
             return;
@@ -691,12 +708,12 @@ impl App {
                     .pick_files()
                 {
                     let tracks: Vec<_> = files.into_iter().map(track_from).collect();
-                    self.add_tracks(tracks);
+                    self.append_tracks(tracks);
                 }
             }
             MenuAction::AddDir => {
                 if let Some(d) = rfd::FileDialog::new().pick_folder() {
-                    self.add_tracks(collect_tracks(&[d]));
+                    self.append_tracks(collect_tracks(&[d]));
                 }
             }
             MenuAction::RemoveSelected => self.playlist.remove_selected(),
