@@ -37,6 +37,7 @@ pub enum Setting {
     Output,
     TitleFmt,
     WindowSnap,
+    EnqueueFiles,
     Shuffle,
     Repeat,
     Viz,
@@ -46,7 +47,7 @@ pub enum Setting {
     Dsp,
 }
 
-const ROWS: [Setting; 20] = [
+const ROWS: [Setting; 21] = [
     Setting::Volume,
     Setting::Eq,
     Setting::ReplayGain,
@@ -60,6 +61,7 @@ const ROWS: [Setting; 20] = [
     Setting::Output,
     Setting::TitleFmt,
     Setting::WindowSnap,
+    Setting::EnqueueFiles,
     Setting::Shuffle,
     Setting::Repeat,
     Setting::Viz,
@@ -95,6 +97,7 @@ pub enum Action {
     CycleOutput,
     CycleTitleFmt,
     ToggleWindowSnap,
+    ToggleEnqueueFiles,
     ToggleShuffle,
     ToggleRepeat,
     CycleViz,
@@ -138,6 +141,8 @@ pub struct Ui<'a> {
     pub title_format: &'a str,
     /// Window snap/dock enabled.
     pub window_snap: bool,
+    /// Enqueue (append) opened files instead of replace+play.
+    pub enqueue_by_default: bool,
     /// Current skin name.
     pub skin: &'a str,
 }
@@ -221,6 +226,7 @@ pub fn hit_test(x: f32, y: f32) -> Option<Action> {
         Setting::Output => Action::CycleOutput,
         Setting::TitleFmt => Action::CycleTitleFmt,
         Setting::WindowSnap => Action::ToggleWindowSnap,
+        Setting::EnqueueFiles => Action::ToggleEnqueueFiles,
         Setting::Shuffle => Action::ToggleShuffle,
         Setting::Repeat => Action::ToggleRepeat,
         Setting::Viz => Action::CycleViz,
@@ -261,6 +267,7 @@ fn row_text(s: Setting, ui: &Ui) -> (&'static str, String) {
         }
         Setting::TitleFmt => ("TITLE FMT", ui.title_format.to_string()),
         Setting::WindowSnap => ("WINDOW SNAP", on(ui.window_snap)),
+        Setting::EnqueueFiles => ("ENQUEUE FILES", on(ui.enqueue_by_default)),
         Setting::Shuffle => ("SHUFFLE", on(ui.shuffle)),
         Setting::Repeat => ("REPEAT", on(ui.repeat)),
         Setting::Viz => ("VISUALIZER", ui.viz.to_string()),

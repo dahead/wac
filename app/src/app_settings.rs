@@ -62,6 +62,7 @@ impl App {
                 .unwrap_or("DEFAULT"),
             title_format: crate::tracks::title_format_name(crate::tracks::title_format()),
             window_snap: self.window_snap,
+            enqueue_by_default: self.enqueue_by_default,
             skin: skin_name,
         };
         let sprites = settings_window::frame_sprites(&ui);
@@ -169,6 +170,10 @@ impl App {
             }
             A::ToggleWindowSnap => {
                 self.window_snap = !self.window_snap;
+                self.redraw_settings();
+            }
+            A::ToggleEnqueueFiles => {
+                self.enqueue_by_default = !self.enqueue_by_default;
                 self.redraw_settings();
             }
             A::ToggleShuffle => {

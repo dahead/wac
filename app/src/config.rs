@@ -65,6 +65,8 @@ pub struct Config {
     pub always_on_top: bool,
     /// Magnetically snap/dock windows together when dragging (Win/macOS/X11).
     pub window_snap: bool,
+    /// When adding files, append to the queue instead of replacing + playing.
+    pub enqueue_by_default: bool,
     /// Which secondary windows were open at exit, restored on launch. Defaults
     /// reproduce Winamp's first-run layout: main + EQ + playlist shown, the DSP
     /// plugins panel and settings panel hidden.
@@ -119,6 +121,7 @@ impl Default for Config {
             double_size: false,
             always_on_top: false,
             window_snap: true,
+            enqueue_by_default: false,
             show_eq: true,
             show_pl: true,
             show_prefs: false,
@@ -225,6 +228,7 @@ mod tests {
             double_size: true,
             always_on_top: true,
             window_snap: false,
+            enqueue_by_default: true,
             show_eq: true,
             show_pl: false,
             show_prefs: true,
@@ -268,6 +272,7 @@ mod tests {
         assert!(back.double_size);
         assert!(back.always_on_top);
         assert!(!back.window_snap);
+        assert!(back.enqueue_by_default);
         assert!(back.show_eq);
         assert!(!back.show_pl);
         assert!(back.show_prefs);

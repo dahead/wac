@@ -6,6 +6,7 @@ use winit::keyboard::{Key, NamedKey};
 
 use crate::main_window::{self, Action, CANVAS_H, CANVAS_W, Hit, TITLEBAR_H, Ui};
 use crate::menu;
+use crate::playlist_model::Track;
 use crate::tracks::{collect_tracks, track_from};
 use crate::{App, MainDisplayState, MenuAction, WinKind};
 use crate::tracks::AUDIO_EXTS;
@@ -179,6 +180,32 @@ impl App {
         }
     }
 
+    /// Add `new` tracks honoring the enqueue-vs-play preference: when enqueuing,
+    /// append (and start playback if the queue was empty); otherwise replace the
+    /// queue and play from the top.
+    pub(crate) fn add_tracks(&mut self, new: Vec<Track>) {
+        if new.is_empty() {
+            return;
+        }
+        if self.enqueue_by_default {
+            let was_empty = self.playlist.tracks.is_empty();
+            self.playlist.tracks.extend(new);
+            if was_empty {
+                self.play_index(0);
+            }
+        } else {
+            self.playlist.clear();
+            self.playlist.tracks.extend(new);
+            self.play_index(0);
+        }
+        if let Some(v) = &self.pl {
+            v.request_redraw();
+        }
+        if let Some(v) = &self.main {
+            v.request_redraw();
+        }
+    }
+
     /// Handle a completed main-window button click.
     pub(crate) fn activate(&mut self, action: Action, event_loop: &ActiveEventLoop) {
         match action {
@@ -216,16 +243,9 @@ impl App {
             }
             Action::Eject => {
                 // Add files via a dialog (Winamp's eject opens the file picker).
-                let files = rfd::FileDialog::new().pick_files();
-                if let Some(files) = files {
-                    let was_empty = self.playlist.tracks.is_empty();
-                    self.playlist
-                        .tracks
-                        .extend(files.into_iter().map(track_from));
-                    // If nothing was playing, start the first newly-added track.
-                    if was_empty && !self.playlist.tracks.is_empty() {
-                        self.play_index(0);
-                    }
+                if let Some(files) = rfd::FileDialog::new().pick_files() {
+                    let tracks: Vec<_> = files.into_iter().map(track_from).collect();
+                    self.add_tracks(tracks);
                 }
             }
             Action::Minimize => {
@@ -670,14 +690,13 @@ impl App {
                     .add_filter("Audio files", AUDIO_EXTS)
                     .pick_files()
                 {
-                    self.playlist
-                        .tracks
-                        .extend(files.into_iter().map(track_from));
+                    let tracks: Vec<_> = files.into_iter().map(track_from).collect();
+                    self.add_tracks(tracks);
                 }
             }
             MenuAction::AddDir => {
                 if let Some(d) = rfd::FileDialog::new().pick_folder() {
-                    self.playlist.tracks.extend(collect_tracks(&[d]));
+                    self.add_tracks(collect_tracks(&[d]));
                 }
             }
             MenuAction::RemoveSelected => self.playlist.remove_selected(),
