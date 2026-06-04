@@ -27,6 +27,7 @@ pub enum Setting {
     Volume,
     Eq,
     ReplayGain,
+    ReplayGainPreamp,
     Crossfade,
     CrossfadeManual,
     FadeIn,
@@ -44,10 +45,11 @@ pub enum Setting {
     Dsp,
 }
 
-const ROWS: [Setting; 18] = [
+const ROWS: [Setting; 19] = [
     Setting::Volume,
     Setting::Eq,
     Setting::ReplayGain,
+    Setting::ReplayGainPreamp,
     Setting::Crossfade,
     Setting::CrossfadeManual,
     Setting::FadeIn,
@@ -74,7 +76,9 @@ pub enum Action {
     VolumeDown,
     VolumeUp,
     ToggleEq,
-    ToggleReplayGain,
+    CycleReplayGain,
+    ReplayGainPreampDown,
+    ReplayGainPreampUp,
     CrossfadeDown,
     CrossfadeUp,
     ToggleCrossfadeManual,
@@ -103,7 +107,10 @@ pub enum Action {
 pub struct Ui<'a> {
     pub volume: f32,
     pub eq_on: bool,
-    pub replaygain: bool,
+    /// ReplayGain mode label ("OFF" / "TRACK" / "ALBUM").
+    pub replaygain: &'a str,
+    /// ReplayGain preamp in dB.
+    pub replaygain_preamp: f32,
     pub shuffle: bool,
     pub repeat: bool,
     /// Visualizer mode label ("SPECTRUM" / "SCOPE" / "OFF").
@@ -158,6 +165,7 @@ fn is_stepper(s: Setting) -> bool {
     matches!(
         s,
         Setting::Volume
+            | Setting::ReplayGainPreamp
             | Setting::Crossfade
             | Setting::FadeIn
             | Setting::FadeOutStop
@@ -193,7 +201,10 @@ pub fn hit_test(x: f32, y: f32) -> Option<Action> {
         // These split the value column into a − (left) and + (right) half.
         Setting::Volume => split_value(x, Action::VolumeDown, Action::VolumeUp),
         Setting::Eq => Action::ToggleEq,
-        Setting::ReplayGain => Action::ToggleReplayGain,
+        Setting::ReplayGain => Action::CycleReplayGain,
+        Setting::ReplayGainPreamp => {
+            split_value(x, Action::ReplayGainPreampDown, Action::ReplayGainPreampUp)
+        }
         Setting::Crossfade => split_value(x, Action::CrossfadeDown, Action::CrossfadeUp),
         Setting::CrossfadeManual => Action::ToggleCrossfadeManual,
         Setting::FadeIn => split_value(x, Action::FadeInDown, Action::FadeInUp),
@@ -229,7 +240,8 @@ fn row_text(s: Setting, ui: &Ui) -> (&'static str, String) {
             format!("{}%", (ui.volume.clamp(0.0, 1.0) * 100.0).round() as u32),
         ),
         Setting::Eq => ("EQUALIZER", on(ui.eq_on)),
-        Setting::ReplayGain => ("REPLAY GAIN", on(ui.replaygain)),
+        Setting::ReplayGain => ("REPLAY GAIN", ui.replaygain.to_string()),
+        Setting::ReplayGainPreamp => ("RG PREAMP", format!("{:+.1}dB", ui.replaygain_preamp)),
         Setting::Crossfade => ("CROSSFADE", secs_value(ui.crossfade_secs)),
         Setting::CrossfadeManual => ("XFADE ON SKIP", on(ui.crossfade_on_manual)),
         Setting::FadeIn => ("FADE IN", secs_value(ui.fade_in_secs)),

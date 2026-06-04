@@ -144,13 +144,23 @@ impl AudioEngine {
             .balance_bits
             .store(b.clamp(-1.0, 1.0).to_bits(), RELAXED);
     }
-    /// Enable or disable ReplayGain loudness normalization.
-    pub fn set_replaygain_enabled(&self, on: bool) {
-        self.shared.replaygain_enabled.store(on, RELAXED);
+    /// Set the ReplayGain mode (0 = off, 1 = track, 2 = album).
+    pub fn set_replaygain_mode(&self, mode: u8) {
+        self.shared.replaygain_mode.store(mode.min(2) as u32, RELAXED);
     }
-    /// Whether ReplayGain normalization is enabled.
-    pub fn replaygain_enabled(&self) -> bool {
-        self.shared.replaygain_enabled.load(RELAXED)
+    /// Current ReplayGain mode (0 = off, 1 = track, 2 = album).
+    pub fn replaygain_mode(&self) -> u8 {
+        self.shared.replaygain_mode.load(RELAXED) as u8
+    }
+    /// Set the ReplayGain preamp in dB (added to the selected gain).
+    pub fn set_replaygain_preamp(&self, db: f32) {
+        self.shared
+            .replaygain_preamp_bits
+            .store(db.clamp(-12.0, 12.0).to_bits(), RELAXED);
+    }
+    /// Current ReplayGain preamp in dB.
+    pub fn replaygain_preamp(&self) -> f32 {
+        f32::from_bits(self.shared.replaygain_preamp_bits.load(RELAXED))
     }
     /// Set the crossfade length in seconds (0 = disabled ⇒ gapless transitions).
     pub fn set_crossfade_secs(&self, secs: f64) {

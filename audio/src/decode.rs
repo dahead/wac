@@ -243,19 +243,27 @@ fn read_display_tags(
     (title, artist.or(album_artist), album)
 }
 
-/// Read the ReplayGain *track* gain (in dB) from `path`'s tags, if present
-/// (`REPLAYGAIN_TRACK_GAIN`, e.g. "−6.48 dB"). `None` when the file isn't tagged.
-pub fn read_replaygain(path: &Path) -> Option<f32> {
-    let (mut format, _) = open_format(path).ok()?;
+/// Read the ReplayGain *track* and *album* gains (in dB) from `path`'s tags, if
+/// present (`REPLAYGAIN_TRACK_GAIN` / `REPLAYGAIN_ALBUM_GAIN`, e.g. "−6.48 dB").
+/// Each is `None` when its tag is absent.
+pub fn read_replaygain(path: &Path) -> (Option<f32>, Option<f32>) {
+    let Ok((mut format, _)) = open_format(path) else {
+        return (None, None);
+    };
     let mut meta = format.metadata();
-    let rev = meta.skip_to_latest()?;
-    rev.media.tags.iter().find_map(|tag| {
-        tag.raw
-            .key
-            .eq_ignore_ascii_case("REPLAYGAIN_TRACK_GAIN")
-            .then(|| parse_gain_db(&tag.raw.value.to_string()))
-            .flatten()
-    })
+    let Some(rev) = meta.skip_to_latest() else {
+        return (None, None);
+    };
+    let (mut track, mut album) = (None, None);
+    for tag in &rev.media.tags {
+        let key = &tag.raw.key;
+        if track.is_none() && key.eq_ignore_ascii_case("REPLAYGAIN_TRACK_GAIN") {
+            track = parse_gain_db(&tag.raw.value.to_string());
+        } else if album.is_none() && key.eq_ignore_ascii_case("REPLAYGAIN_ALBUM_GAIN") {
+            album = parse_gain_db(&tag.raw.value.to_string());
+        }
+    }
+    (track, album)
 }
 
 /// Parse a ReplayGain value like "−6.48 dB" into its numeric dB part.

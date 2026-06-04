@@ -30,8 +30,10 @@ pub struct Config {
     pub eq_auto: bool,
     pub eq_preamp: f32,
     pub eq_gains: Vec<f32>,
-    /// ReplayGain loudness normalization enabled.
-    pub replaygain: bool,
+    /// ReplayGain mode: 0 = off, 1 = track gain, 2 = album gain.
+    pub replaygain_mode: u8,
+    /// ReplayGain preamp in dB.
+    pub replaygain_preamp: f32,
     /// Crossfade length between tracks in seconds (0 = disabled ⇒ gapless).
     pub crossfade_secs: f64,
     /// Whether manual track changes crossfade too (default: hard-cut + fade-in).
@@ -93,7 +95,8 @@ impl Default for Config {
             eq_auto: false,
             eq_preamp: 0.0,
             eq_gains: vec![0.0; 10],
-            replaygain: false,
+            replaygain_mode: 0,
+            replaygain_preamp: 0.0,
             crossfade_secs: 2.0,
             crossfade_on_manual: false,
             output_buffer_ms: 500,
@@ -190,7 +193,8 @@ mod tests {
             eq_auto: false,
             eq_preamp: -3.0,
             eq_gains: vec![1.0, -2.0, 0.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-            replaygain: true,
+            replaygain_mode: 2,
+            replaygain_preamp: -3.0,
             crossfade_secs: 3.5,
             crossfade_on_manual: true,
             output_buffer_ms: 750,
@@ -231,7 +235,8 @@ mod tests {
         assert_eq!(back.balance, -0.5);
         assert!(back.eq_enabled);
         assert_eq!(back.eq_gains.len(), 10);
-        assert!(back.replaygain);
+        assert_eq!(back.replaygain_mode, 2);
+        assert_eq!(back.replaygain_preamp, -3.0);
         assert_eq!(back.crossfade_secs, 3.5);
         assert!(back.crossfade_on_manual);
         assert_eq!(back.output_buffer_ms, 750);
