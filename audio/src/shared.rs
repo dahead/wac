@@ -38,11 +38,11 @@ pub(crate) struct Shared {
     pub(crate) volume_bits: AtomicU32,
     /// Stereo balance in `[-1, 1]` (0 = centered), stored as `f32` bits.
     pub(crate) balance_bits: AtomicU32,
-    /// Whether ReplayGain normalization is applied (read per-feed by the
-    /// controller, which holds each track's gain). The output callback no longer
-    /// applies RG — it's a per-feed scalar now, so a crossfade normalizes each
-    /// track independently.
-    pub(crate) replaygain_enabled: AtomicBool,
+    /// ReplayGain mode: 0 = off, 1 = track gain, 2 = album gain. Applied per-feed
+    /// by the controller (so a crossfade normalizes each track independently).
+    pub(crate) replaygain_mode: AtomicU32,
+    /// ReplayGain preamp in dB (`f32` bits), added to the selected gain.
+    pub(crate) replaygain_preamp_bits: AtomicU32,
     /// Output-stage master gain in `[0, 1]` (`f32` bits), applied per-frame by
     /// the output callback on top of volume/balance for whole-output fades
     /// (play/stop/pause). The callback ramps it toward `master_target_bits` by
@@ -109,7 +109,8 @@ impl Shared {
             decode_done: AtomicBool::new(false),
             volume_bits: AtomicU32::new(1.0f32.to_bits()),
             balance_bits: AtomicU32::new(0.0f32.to_bits()),
-            replaygain_enabled: AtomicBool::new(false),
+            replaygain_mode: AtomicU32::new(0),
+            replaygain_preamp_bits: AtomicU32::new(0.0f32.to_bits()),
             // Start silent so the first play fades in like any other (Winamp's
             // fade-on-play applies uniformly, including the first track).
             master_gain_bits: AtomicU32::new(0.0f32.to_bits()),

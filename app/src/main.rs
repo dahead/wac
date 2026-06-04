@@ -472,10 +472,11 @@ impl App {
             eq_auto: self.eq_auto,
             eq_preamp,
             eq_gains,
-            replaygain: self
+            replaygain_mode: self.engine.as_ref().map_or(0, AudioEngine::replaygain_mode),
+            replaygain_preamp: self
                 .engine
                 .as_ref()
-                .is_some_and(AudioEngine::replaygain_enabled),
+                .map_or(0.0, AudioEngine::replaygain_preamp),
             crossfade_secs: self
                 .engine
                 .as_ref()
@@ -606,8 +607,9 @@ impl App {
         // Snapshot live state before dropping the old engine.
         let (volume, eq_enabled, eq_preamp) = (old.volume(), old.eq_enabled(), old.eq_preamp());
         let eq_gains: Vec<f32> = (0..audio::EQ_BANDS).map(|i| old.eq_band(i)).collect();
-        let (replaygain, crossfade, xfade_manual) = (
-            old.replaygain_enabled(),
+        let (rg_mode, rg_preamp, crossfade, xfade_manual) = (
+            old.replaygain_mode(),
+            old.replaygain_preamp(),
             old.crossfade_secs(),
             old.crossfade_on_manual(),
         );
@@ -640,7 +642,8 @@ impl App {
             Ok(e) => {
                 e.set_volume(volume);
                 e.set_balance(self.balance);
-                e.set_replaygain_enabled(replaygain);
+                e.set_replaygain_mode(rg_mode);
+                e.set_replaygain_preamp(rg_preamp);
                 e.set_crossfade_secs(crossfade);
                 e.set_crossfade_on_manual(xfade_manual);
                 e.set_output_buffer_ms(buf_ms);
@@ -1065,7 +1068,8 @@ fn main() {
     if let Some(e) = &engine {
         e.set_volume(config.volume);
         e.set_balance(config.balance);
-        e.set_replaygain_enabled(config.replaygain);
+        e.set_replaygain_mode(config.replaygain_mode);
+        e.set_replaygain_preamp(config.replaygain_preamp);
         e.set_crossfade_secs(config.crossfade_secs);
         e.set_crossfade_on_manual(config.crossfade_on_manual);
         e.set_output_buffer_ms(config.output_buffer_ms);

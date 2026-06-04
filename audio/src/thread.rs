@@ -46,17 +46,34 @@ fn xfade_gains(t: f32) -> (f32, f32) {
 }
 
 /// One decoded source feeding the mixer: a decoder + resampler, its own
-/// ReplayGain, and a small buffer of resampled interleaved output awaiting mix.
+/// ReplayGain tags, and a small buffer of resampled interleaved output awaiting
+/// mix.
 struct InputFeed {
     dec: decode::Decoder,
     res: resample::Resampler,
-    /// This track's ReplayGain in dB (0 if untagged); applied per-feed so a
-    /// crossfade normalizes each track independently.
-    rg_db: f32,
+    /// This track's ReplayGain track/album gains in dB (`None` when untagged);
+    /// applied per-feed so a crossfade normalizes each track independently.
+    rg_track_db: Option<f32>,
+    rg_album_db: Option<f32>,
     /// Decoder returned end-of-stream.
     eof: bool,
     /// Resampled interleaved output not yet consumed by the mixer.
     pending: VecDeque<f32>,
+}
+
+/// Per-feed ReplayGain multiplier for `mode` (0=off,1=track,2=album) + `preamp`
+/// dB. Falls back to the other tag if the requested one is absent; `1.0` when
+/// off or fully untagged. Clamped to ±~12 dB by [`rg_linear`].
+fn feed_rg_gain(track: Option<f32>, album: Option<f32>, mode: u32, preamp: f32) -> f32 {
+    let base = match mode {
+        1 => track.or(album),
+        2 => album.or(track),
+        _ => return 1.0,
+    };
+    match base {
+        Some(db) => rg_linear(db + preamp),
+        None => rg_linear(preamp), // untagged: preamp only (1.0 at 0 dB)
+    }
 }
 
 impl InputFeed {
@@ -70,14 +87,15 @@ impl InputFeed {
             }
         };
         let res = resample::Resampler::new(dec.sample_rate, out_rate, out_ch);
-        let rg_db = decode::read_replaygain(path).unwrap_or(0.0);
+        let (rg_track_db, rg_album_db) = decode::read_replaygain(path);
         tracing::info!(path = %path.display(), rate = dec.sample_rate,
-            channels = dec.channels, secs = dec.total_secs, replaygain_db = rg_db,
-            "loaded track");
+            channels = dec.channels, secs = dec.total_secs,
+            rg_track_db = ?rg_track_db, rg_album_db = ?rg_album_db, "loaded track");
         Some(Self {
             dec,
             res,
-            rg_db,
+            rg_track_db,
+            rg_album_db,
             eof: false,
             pending: VecDeque::new(),
         })
@@ -199,7 +217,8 @@ fn produce_crossfade(
     out_rate: u32,
     out_ch: usize,
     block: usize,
-    rg_on: bool,
+    rg_mode: u32,
+    rg_preamp: f32,
 ) {
     primary.fill_to(block, tmp);
     incoming.fill_to(block, tmp);
@@ -216,8 +235,8 @@ fn produce_crossfade(
     if n == 0 {
         return;
     }
-    let rg_a = if rg_on { rg_linear(primary.rg_db) } else { 1.0 };
-    let rg_b = if rg_on { rg_linear(incoming.rg_db) } else { 1.0 };
+    let rg_a = feed_rg_gain(primary.rg_track_db, primary.rg_album_db, rg_mode, rg_preamp);
+    let rg_b = feed_rg_gain(incoming.rg_track_db, incoming.rg_album_db, rg_mode, rg_preamp);
     scratch.clear();
     scratch.reserve(n * out_ch);
     for f in 0..n {
@@ -465,7 +484,8 @@ pub(crate) fn decoder_thread(rx: Receiver<Command>, shared: Arc<Shared>, dsp_ini
         let active = shared.active.load(RELAXED);
         let buffered = shared.output_buffered();
         let crossfade_frames = shared.crossfade_frames.load(RELAXED) as u64;
-        let rg_on = shared.replaygain_enabled.load(RELAXED);
+        let rg_mode = shared.replaygain_mode.load(RELAXED);
+        let rg_preamp = f32::from_bits(shared.replaygain_preamp_bits.load(RELAXED));
         // Configured buffer depth (frames→interleaved samples), floored at one
         // block so it can never starve the producer.
         let target =
@@ -513,7 +533,8 @@ pub(crate) fn decoder_thread(rx: Receiver<Command>, shared: Arc<Shared>, dsp_ini
                 out_rate,
                 out_ch,
                 block,
-                rg_on,
+                rg_mode,
+                rg_preamp,
             );
             let xf = xfade.as_ref().unwrap();
             let done = xf.pos >= xf.total
@@ -537,7 +558,7 @@ pub(crate) fn decoder_thread(rx: Receiver<Command>, shared: Arc<Shared>, dsp_ini
             } else {
                 scratch.clear();
                 scratch.extend(p.pending.drain(..));
-                let rg = if rg_on { rg_linear(p.rg_db) } else { 1.0 };
+                let rg = feed_rg_gain(p.rg_track_db, p.rg_album_db, rg_mode, rg_preamp);
                 if rg != 1.0 {
                     for s in scratch.iter_mut() {
                         *s *= rg;
@@ -573,7 +594,23 @@ pub(crate) fn decoder_thread(rx: Receiver<Command>, shared: Arc<Shared>, dsp_ini
 
 #[cfg(test)]
 mod tests {
-    use super::{rg_linear, xfade_gains};
+    use super::{feed_rg_gain, rg_linear, xfade_gains};
+
+    #[test]
+    fn rg_mode_selects_and_falls_back() {
+        // Off → unity regardless of tags.
+        assert_eq!(feed_rg_gain(Some(-6.0), Some(-3.0), 0, 0.0), 1.0);
+        // Track mode uses track gain; album mode uses album gain.
+        assert_eq!(feed_rg_gain(Some(-6.0), Some(-3.0), 1, 0.0), rg_linear(-6.0));
+        assert_eq!(feed_rg_gain(Some(-6.0), Some(-3.0), 2, 0.0), rg_linear(-3.0));
+        // Missing requested tag falls back to the other.
+        assert_eq!(feed_rg_gain(None, Some(-3.0), 1, 0.0), rg_linear(-3.0));
+        assert_eq!(feed_rg_gain(Some(-6.0), None, 2, 0.0), rg_linear(-6.0));
+        // Fully untagged → preamp only (unity at 0 dB).
+        assert_eq!(feed_rg_gain(None, None, 1, 0.0), 1.0);
+        // Preamp adds to the selected gain.
+        assert_eq!(feed_rg_gain(Some(-6.0), None, 1, 3.0), rg_linear(-3.0));
+    }
 
     #[test]
     fn xfade_is_constant_power() {

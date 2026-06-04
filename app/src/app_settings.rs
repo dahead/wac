@@ -19,13 +19,19 @@ impl App {
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("?");
+        let rg_label = match self.engine.as_ref().map_or(0, AudioEngine::replaygain_mode) {
+            1 => "TRACK",
+            2 => "ALBUM",
+            _ => "OFF",
+        };
         let ui = settings_window::Ui {
             volume: self.engine.as_ref().map_or(1.0, AudioEngine::volume),
             eq_on: self.engine.as_ref().is_some_and(AudioEngine::eq_enabled),
-            replaygain: self
+            replaygain: rg_label,
+            replaygain_preamp: self
                 .engine
                 .as_ref()
-                .is_some_and(AudioEngine::replaygain_enabled),
+                .map_or(0.0, AudioEngine::replaygain_preamp),
             shuffle: self.shuffle,
             repeat: self.repeat,
             viz,
@@ -84,9 +90,16 @@ impl App {
                 }
                 self.redraw_eq();
             }
-            A::ToggleReplayGain => {
+            A::CycleReplayGain => {
                 if let Some(e) = &self.engine {
-                    e.set_replaygain_enabled(!e.replaygain_enabled());
+                    e.set_replaygain_mode((e.replaygain_mode() + 1) % 3);
+                }
+                self.redraw_settings();
+            }
+            A::ReplayGainPreampDown | A::ReplayGainPreampUp => {
+                if let Some(e) = &self.engine {
+                    let d = if matches!(action, A::ReplayGainPreampUp) { 0.5 } else { -0.5 };
+                    e.set_replaygain_preamp((e.replaygain_preamp() + d).clamp(-12.0, 12.0));
                 }
                 self.redraw_settings();
             }
