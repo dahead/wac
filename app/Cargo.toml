@@ -23,6 +23,9 @@ winit = "0.30.13"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 serde = { version = "1.0.228", features = ["derive"] }
 toml = "1.1.2"
+# OS-wide media-key shortcuts (play/pause/stop/next/prev). Cross-platform;
+# no-op under Wayland, which routes media keys through the compositor.
+global-hotkey = "0.7"
 
 # File-open dialogs. On Linux, use the XDG desktop portal (no GTK dependency);
 # on Windows/macOS, rfd's default features use the native system dialog.

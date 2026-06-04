@@ -114,7 +114,7 @@ pub static SHEETS: &[SpriteSheet] = &[
                 name: "MAIN_NEXT_BUTTON",
                 x: 92,
                 y: 0,
-                width: 23,
+                width: 22,
                 height: 18,
             },
             Sprite {

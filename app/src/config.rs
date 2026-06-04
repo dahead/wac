@@ -32,6 +32,15 @@ pub struct Config {
     pub eq_gains: Vec<f32>,
     /// ReplayGain loudness normalization enabled.
     pub replaygain: bool,
+    /// Crossfade length between tracks in seconds (0 = disabled ⇒ gapless).
+    pub crossfade_secs: f64,
+    /// Whether manual track changes crossfade too (default: hard-cut + fade-in).
+    pub crossfade_on_manual: bool,
+    /// Whole-output fade lengths in seconds (0 = instant): on play start, on
+    /// stop, and on pause.
+    pub fade_in_secs: f64,
+    pub fade_out_stop_secs: f64,
+    pub fade_out_pause_secs: f64,
     /// Visualizer mode: 0 = spectrum, 1 = scope, 2 = off.
     pub viz_mode: u8,
     pub shuffle: bool,
@@ -79,6 +88,11 @@ impl Default for Config {
             eq_preamp: 0.0,
             eq_gains: vec![0.0; 10],
             replaygain: false,
+            crossfade_secs: 2.0,
+            crossfade_on_manual: false,
+            fade_in_secs: 0.5,
+            fade_out_stop_secs: 1.0,
+            fade_out_pause_secs: 0.2,
             viz_mode: 0,
             shuffle: false,
             repeat: false,
@@ -168,6 +182,11 @@ mod tests {
             eq_preamp: -3.0,
             eq_gains: vec![1.0, -2.0, 0.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             replaygain: true,
+            crossfade_secs: 3.5,
+            crossfade_on_manual: true,
+            fade_in_secs: 0.25,
+            fade_out_stop_secs: 1.5,
+            fade_out_pause_secs: 0.1,
             viz_mode: 1,
             shuffle: true,
             repeat: false,
@@ -201,6 +220,11 @@ mod tests {
         assert!(back.eq_enabled);
         assert_eq!(back.eq_gains.len(), 10);
         assert!(back.replaygain);
+        assert_eq!(back.crossfade_secs, 3.5);
+        assert!(back.crossfade_on_manual);
+        assert_eq!(back.fade_in_secs, 0.25);
+        assert_eq!(back.fade_out_stop_secs, 1.5);
+        assert_eq!(back.fade_out_pause_secs, 0.1);
         assert_eq!(back.viz_mode, 1);
         assert!(back.shuffle);
         assert!(!back.repeat);
