@@ -169,6 +169,7 @@ struct Startup {
     double_size: bool,
     always_on_top: bool,
     window_snap: bool,
+    enqueue_by_default: bool,
     /// Which secondary windows to open at launch (restored from config).
     show_eq: bool,
     show_pl: bool,
@@ -269,6 +270,8 @@ struct App {
     /// Magnetically snap/dock windows to each other when dragging (Win/macOS/X11;
     /// always a no-op on Wayland). User-toggleable.
     window_snap: bool,
+    /// When opening files, append to the queue instead of replacing + playing.
+    enqueue_by_default: bool,
     /// Desired initial visibility of the secondary windows (from config),
     /// consumed once by [`App::resumed`] when the windows are first created.
     init_show_eq: bool,
@@ -373,6 +376,7 @@ impl App {
             double_size: s.double_size,
             always_on_top: s.always_on_top,
             window_snap: s.window_snap,
+            enqueue_by_default: s.enqueue_by_default,
             init_show_eq: s.show_eq,
             init_show_pl: s.show_pl,
             init_show_prefs: s.show_prefs,
@@ -532,6 +536,7 @@ impl App {
             double_size: self.double_size,
             always_on_top: self.always_on_top,
             window_snap: self.window_snap,
+            enqueue_by_default: self.enqueue_by_default,
             show_eq: self.eq.is_some(),
             show_pl: self.pl.is_some(),
             show_prefs: self.prefs.is_some(),
@@ -1167,6 +1172,7 @@ fn main() {
         double_size: config.double_size,
         always_on_top: config.always_on_top,
         window_snap: config.window_snap,
+        enqueue_by_default: config.enqueue_by_default,
         show_eq: config.show_eq,
         show_pl: config.show_pl,
         show_prefs: config.show_prefs,
