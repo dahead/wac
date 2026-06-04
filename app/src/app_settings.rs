@@ -61,6 +61,7 @@ impl App {
                 .and_then(AudioEngine::active_output_device)
                 .unwrap_or("DEFAULT"),
             title_format: crate::tracks::title_format_name(crate::tracks::title_format()),
+            window_snap: self.window_snap,
             skin: skin_name,
         };
         let sprites = settings_window::frame_sprites(&ui);
@@ -164,6 +165,10 @@ impl App {
             A::CycleTitleFmt => {
                 let next = (crate::tracks::title_format() + 1) % crate::tracks::TITLE_FORMATS;
                 self.apply_title_format(next);
+                self.redraw_settings();
+            }
+            A::ToggleWindowSnap => {
+                self.window_snap = !self.window_snap;
                 self.redraw_settings();
             }
             A::ToggleShuffle => {

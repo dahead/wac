@@ -177,7 +177,7 @@ impl App {
     /// window magnetically snaps it to the others' edges. No-op where the
     /// platform forbids positioning (Wayland), where `Moved` is also meaningless.
     pub(crate) fn handle_dock_move(&mut self, id: WindowId, pos: PhysicalPosition<i32>) {
-        if !positioning_supported() {
+        if !positioning_supported() || !self.window_snap {
             return;
         }
         if self.main.as_ref().is_some_and(|v| v.window.id() == id) {

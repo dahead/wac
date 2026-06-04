@@ -60,6 +60,8 @@ pub struct Config {
     pub double_size: bool,
     /// Keep the windows above others (clutter-bar `A`).
     pub always_on_top: bool,
+    /// Magnetically snap/dock windows together when dragging (Win/macOS/X11).
+    pub window_snap: bool,
     /// Which secondary windows were open at exit, restored on launch. Defaults
     /// reproduce Winamp's first-run layout: main + EQ + playlist shown, the DSP
     /// plugins panel and settings panel hidden.
@@ -112,6 +114,7 @@ impl Default for Config {
             pl_height: 116.0,
             double_size: false,
             always_on_top: false,
+            window_snap: true,
             show_eq: true,
             show_pl: true,
             show_prefs: false,
@@ -210,6 +213,7 @@ mod tests {
             pl_height: 174.0,
             double_size: true,
             always_on_top: true,
+            window_snap: false,
             show_eq: true,
             show_pl: false,
             show_prefs: true,
@@ -251,6 +255,7 @@ mod tests {
         assert_eq!(back.pl_height, 174.0);
         assert!(back.double_size);
         assert!(back.always_on_top);
+        assert!(!back.window_snap);
         assert!(back.show_eq);
         assert!(!back.show_pl);
         assert!(back.show_prefs);

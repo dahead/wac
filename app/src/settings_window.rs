@@ -36,6 +36,7 @@ pub enum Setting {
     Buffer,
     Output,
     TitleFmt,
+    WindowSnap,
     Shuffle,
     Repeat,
     Viz,
@@ -45,7 +46,7 @@ pub enum Setting {
     Dsp,
 }
 
-const ROWS: [Setting; 19] = [
+const ROWS: [Setting; 20] = [
     Setting::Volume,
     Setting::Eq,
     Setting::ReplayGain,
@@ -58,6 +59,7 @@ const ROWS: [Setting; 19] = [
     Setting::Buffer,
     Setting::Output,
     Setting::TitleFmt,
+    Setting::WindowSnap,
     Setting::Shuffle,
     Setting::Repeat,
     Setting::Viz,
@@ -92,6 +94,7 @@ pub enum Action {
     BufferUp,
     CycleOutput,
     CycleTitleFmt,
+    ToggleWindowSnap,
     ToggleShuffle,
     ToggleRepeat,
     CycleViz,
@@ -133,6 +136,8 @@ pub struct Ui<'a> {
     pub output_device: &'a str,
     /// Active title-format preset name to display.
     pub title_format: &'a str,
+    /// Window snap/dock enabled.
+    pub window_snap: bool,
     /// Current skin name.
     pub skin: &'a str,
 }
@@ -215,6 +220,7 @@ pub fn hit_test(x: f32, y: f32) -> Option<Action> {
         Setting::Buffer => split_value(x, Action::BufferDown, Action::BufferUp),
         Setting::Output => Action::CycleOutput,
         Setting::TitleFmt => Action::CycleTitleFmt,
+        Setting::WindowSnap => Action::ToggleWindowSnap,
         Setting::Shuffle => Action::ToggleShuffle,
         Setting::Repeat => Action::ToggleRepeat,
         Setting::Viz => Action::CycleViz,
@@ -254,6 +260,7 @@ fn row_text(s: Setting, ui: &Ui) -> (&'static str, String) {
             ("OUTPUT", name)
         }
         Setting::TitleFmt => ("TITLE FMT", ui.title_format.to_string()),
+        Setting::WindowSnap => ("WINDOW SNAP", on(ui.window_snap)),
         Setting::Shuffle => ("SHUFFLE", on(ui.shuffle)),
         Setting::Repeat => ("REPEAT", on(ui.repeat)),
         Setting::Viz => ("VISUALIZER", ui.viz.to_string()),
