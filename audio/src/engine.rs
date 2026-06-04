@@ -36,6 +36,8 @@ pub struct DspInit {
 pub struct AudioEngine {
     tx: Sender<Command>,
     shared: Arc<Shared>,
+    /// The output device actually opened (`None` = system default).
+    active_device: Option<String>,
     // Kept alive for the engine's lifetime; dropping stops playback.
     _output: Output,
     _decoder: JoinHandle<()>,
@@ -54,9 +56,11 @@ impl AudioEngine {
     /// Open the default output device and start the (idle) decoder thread.
     /// `dsp_init` restores the DSP chain (order, enabled flags, parameters);
     /// pass an empty vec to start with all plugins disabled at defaults.
-    pub fn new(dsp_init: Vec<DspInit>) -> Result<Self, AudioError> {
+    /// Create the engine on the given output device (`None` = system default,
+    /// also used when the named device is gone).
+    pub fn new(dsp_init: Vec<DspInit>, device: Option<&str>) -> Result<Self, AudioError> {
         // The Output stage opens the device and sizes the shared state to it.
-        let (output, shared) = Output::open()?;
+        let (output, shared, active_device) = Output::open(device)?;
 
         let (tx, rx) = mpsc::channel();
         let decoder = {
@@ -71,9 +75,19 @@ impl AudioEngine {
         Ok(Self {
             tx,
             shared,
+            active_device,
             _output: output,
             _decoder: decoder,
         })
+    }
+
+    /// Names of the available output devices (for the selection UI).
+    pub fn output_device_names() -> Vec<String> {
+        crate::output::output_device_names()
+    }
+    /// The output device currently in use (`None` = system default).
+    pub fn active_output_device(&self) -> Option<&str> {
+        self.active_device.as_deref()
     }
 
     /// Load a track (prepared but paused).

@@ -17,15 +17,55 @@ pub(crate) struct Output {
     _stream: cpal::Stream,
 }
 
+/// Names of the available output devices (for the device-selection UI).
+pub(crate) fn output_device_names() -> Vec<String> {
+    let host = cpal::default_host();
+    match host.output_devices() {
+        Ok(devs) => devs
+            .filter_map(|d| d.description().ok().map(|desc| desc.name().to_string()))
+            .collect(),
+        Err(e) => {
+            tracing::warn!(error = %e, "could not enumerate output devices");
+            Vec::new()
+        }
+    }
+}
+
 impl Output {
-    /// Open the default output device, size a [`Shared`] to its rate/channels,
-    /// and start the (idle) output stream. Returns the stage handle plus the
-    /// shared state the rest of the engine talks to.
-    pub(crate) fn open() -> Result<(Self, Arc<Shared>), AudioError> {
+    /// Open an output device, size a [`Shared`] to its rate/channels, and start
+    /// the (idle) output stream. `want` selects a device by name; `None` (or an
+    /// unknown name) uses the system default. Returns the stage handle, the
+    /// shared state, and the name actually opened (`None` = system default).
+    pub(crate) fn open(
+        want: Option<&str>,
+    ) -> Result<(Self, Arc<Shared>, Option<String>), AudioError> {
         let host = cpal::default_host();
-        let device = host
-            .default_output_device()
-            .ok_or(AudioError::NoOutputDevice)?;
+        // Resolve the requested device by name, falling back to the default.
+        let (device, active_name) = match want {
+            Some(name) => match host
+                .output_devices()
+                .ok()
+                .and_then(|mut ds| {
+                    ds.find(|d| {
+                        d.description().ok().map(|desc| desc.name().to_string()).as_deref()
+                            == Some(name)
+                    })
+                })
+            {
+                Some(d) => (d, Some(name.to_string())),
+                None => {
+                    tracing::warn!(device = name, "requested output device not found; using default");
+                    (
+                        host.default_output_device().ok_or(AudioError::NoOutputDevice)?,
+                        None,
+                    )
+                }
+            },
+            None => (
+                host.default_output_device().ok_or(AudioError::NoOutputDevice)?,
+                None,
+            ),
+        };
         let supported = device.default_output_config()?;
         let sample_format = supported.sample_format();
         let out_rate = supported.sample_rate();
@@ -49,9 +89,10 @@ impl Output {
             out_rate,
             out_channels,
             ?sample_format,
+            device = active_name.as_deref().unwrap_or("<default>"),
             "output stage opened"
         );
-        Ok((Self { _stream: stream }, shared))
+        Ok((Self { _stream: stream }, shared, active_name))
     }
 }
 

@@ -33,6 +33,7 @@ pub enum Setting {
     FadeOutStop,
     FadeOutPause,
     Buffer,
+    Output,
     Shuffle,
     Repeat,
     Viz,
@@ -42,7 +43,7 @@ pub enum Setting {
     Dsp,
 }
 
-const ROWS: [Setting; 16] = [
+const ROWS: [Setting; 17] = [
     Setting::Volume,
     Setting::Eq,
     Setting::ReplayGain,
@@ -52,6 +53,7 @@ const ROWS: [Setting; 16] = [
     Setting::FadeOutStop,
     Setting::FadeOutPause,
     Setting::Buffer,
+    Setting::Output,
     Setting::Shuffle,
     Setting::Repeat,
     Setting::Viz,
@@ -82,6 +84,7 @@ pub enum Action {
     FadeOutPauseUp,
     BufferDown,
     BufferUp,
+    CycleOutput,
     ToggleShuffle,
     ToggleRepeat,
     CycleViz,
@@ -116,6 +119,8 @@ pub struct Ui<'a> {
     pub fade_out_pause_secs: f64,
     /// Output buffer depth in milliseconds.
     pub output_buffer_ms: u32,
+    /// Active output device name to display ("DEFAULT" for the system default).
+    pub output_device: &'a str,
     /// Current skin name.
     pub skin: &'a str,
 }
@@ -192,6 +197,7 @@ pub fn hit_test(x: f32, y: f32) -> Option<Action> {
             split_value(x, Action::FadeOutPauseDown, Action::FadeOutPauseUp)
         }
         Setting::Buffer => split_value(x, Action::BufferDown, Action::BufferUp),
+        Setting::Output => Action::CycleOutput,
         Setting::Shuffle => Action::ToggleShuffle,
         Setting::Repeat => Action::ToggleRepeat,
         Setting::Viz => Action::CycleViz,
@@ -224,6 +230,11 @@ fn row_text(s: Setting, ui: &Ui) -> (&'static str, String) {
         Setting::FadeOutStop => ("FADE OUT (STOP)", secs_value(ui.fade_out_stop_secs)),
         Setting::FadeOutPause => ("FADE OUT (PAUSE)", secs_value(ui.fade_out_pause_secs)),
         Setting::Buffer => ("BUFFER", format!("{}ms", ui.output_buffer_ms)),
+        Setting::Output => {
+            // The value column fits ~21 chars; truncate long device names.
+            let name: String = ui.output_device.chars().take(21).collect();
+            ("OUTPUT", name)
+        }
         Setting::Shuffle => ("SHUFFLE", on(ui.shuffle)),
         Setting::Repeat => ("REPEAT", on(ui.repeat)),
         Setting::Viz => ("VISUALIZER", ui.viz.to_string()),
