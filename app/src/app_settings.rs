@@ -54,6 +54,7 @@ impl App {
                 .as_ref()
                 .and_then(AudioEngine::active_output_device)
                 .unwrap_or("DEFAULT"),
+            title_format: crate::tracks::title_format_name(crate::tracks::title_format()),
             skin: skin_name,
         };
         let sprites = settings_window::frame_sprites(&ui);
@@ -145,6 +146,11 @@ impl App {
                 let idx = opts.iter().position(|o| *o == cur).unwrap_or(0);
                 let next = opts[(idx + 1) % opts.len()].clone();
                 self.set_output_device(next);
+                self.redraw_settings();
+            }
+            A::CycleTitleFmt => {
+                let next = (crate::tracks::title_format() + 1) % crate::tracks::TITLE_FORMATS;
+                self.apply_title_format(next);
                 self.redraw_settings();
             }
             A::ToggleShuffle => {

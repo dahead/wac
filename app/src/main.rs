@@ -492,6 +492,7 @@ impl App {
                 .engine
                 .as_ref()
                 .and_then(|e| e.active_output_device().map(str::to_string)),
+            title_format: tracks::title_format(),
             fade_in_secs: self.engine.as_ref().map_or(0.5, AudioEngine::fade_in_secs),
             fade_out_stop_secs: self
                 .engine
@@ -666,6 +667,24 @@ impl App {
             }
             Err(err) => tracing::error!(error = %err, "failed to open output device; no audio"),
         }
+    }
+
+    /// Switch the display-title format and reformat every queued track's title
+    /// from its retained raw tags (no disk I/O).
+    pub(crate) fn apply_title_format(&mut self, fmt: u8) {
+        tracks::set_title_format(fmt);
+        let fmt = tracks::title_format();
+        for t in &mut self.playlist.tracks {
+            t.title = tracks::format_title(
+                fmt,
+                t.artist.as_deref(),
+                t.title_tag.as_deref(),
+                t.album.as_deref(),
+                &t.path,
+            );
+        }
+        self.redraw_main();
+        self.redraw_pl();
     }
 
     /// Hot-swap to a different skin: reload it and re-upload textures everywhere.
@@ -1059,6 +1078,10 @@ fn main() {
             e.set_eq_band(i, g);
         }
     }
+
+    // Apply the saved title format before building any tracks, so their display
+    // titles are formatted correctly from the start.
+    set_title_format(config.title_format);
 
     // Playlist: CLI `--play` (auto-plays) takes precedence over the saved playlist.
     // Only the restored playlist resumes its last playback position.

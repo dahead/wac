@@ -40,6 +40,8 @@ pub struct Config {
     pub output_buffer_ms: u32,
     /// Output device name (`None` = system default; unknown name falls back).
     pub output_device: Option<String>,
+    /// Display-title format preset index (see `tracks::format_title`).
+    pub title_format: u8,
     /// Whole-output fade lengths in seconds (0 = instant): on play start, on
     /// stop, and on pause.
     pub fade_in_secs: f64,
@@ -96,6 +98,7 @@ impl Default for Config {
             crossfade_on_manual: false,
             output_buffer_ms: 500,
             output_device: None,
+            title_format: 0,
             fade_in_secs: 0.5,
             fade_out_stop_secs: 1.0,
             fade_out_pause_secs: 0.2,
@@ -192,6 +195,7 @@ mod tests {
             crossfade_on_manual: true,
             output_buffer_ms: 750,
             output_device: Some("Speakers".into()),
+            title_format: 2,
             fade_in_secs: 0.25,
             fade_out_stop_secs: 1.5,
             fade_out_pause_secs: 0.1,
@@ -232,6 +236,7 @@ mod tests {
         assert!(back.crossfade_on_manual);
         assert_eq!(back.output_buffer_ms, 750);
         assert_eq!(back.output_device.as_deref(), Some("Speakers"));
+        assert_eq!(back.title_format, 2);
         assert_eq!(back.fade_in_secs, 0.25);
         assert_eq!(back.fade_out_stop_secs, 1.5);
         assert_eq!(back.fade_out_pause_secs, 0.1);

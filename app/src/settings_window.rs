@@ -34,6 +34,7 @@ pub enum Setting {
     FadeOutPause,
     Buffer,
     Output,
+    TitleFmt,
     Shuffle,
     Repeat,
     Viz,
@@ -43,7 +44,7 @@ pub enum Setting {
     Dsp,
 }
 
-const ROWS: [Setting; 17] = [
+const ROWS: [Setting; 18] = [
     Setting::Volume,
     Setting::Eq,
     Setting::ReplayGain,
@@ -54,6 +55,7 @@ const ROWS: [Setting; 17] = [
     Setting::FadeOutPause,
     Setting::Buffer,
     Setting::Output,
+    Setting::TitleFmt,
     Setting::Shuffle,
     Setting::Repeat,
     Setting::Viz,
@@ -85,6 +87,7 @@ pub enum Action {
     BufferDown,
     BufferUp,
     CycleOutput,
+    CycleTitleFmt,
     ToggleShuffle,
     ToggleRepeat,
     CycleViz,
@@ -121,6 +124,8 @@ pub struct Ui<'a> {
     pub output_buffer_ms: u32,
     /// Active output device name to display ("DEFAULT" for the system default).
     pub output_device: &'a str,
+    /// Active title-format preset name to display.
+    pub title_format: &'a str,
     /// Current skin name.
     pub skin: &'a str,
 }
@@ -198,6 +203,7 @@ pub fn hit_test(x: f32, y: f32) -> Option<Action> {
         }
         Setting::Buffer => split_value(x, Action::BufferDown, Action::BufferUp),
         Setting::Output => Action::CycleOutput,
+        Setting::TitleFmt => Action::CycleTitleFmt,
         Setting::Shuffle => Action::ToggleShuffle,
         Setting::Repeat => Action::ToggleRepeat,
         Setting::Viz => Action::CycleViz,
@@ -235,6 +241,7 @@ fn row_text(s: Setting, ui: &Ui) -> (&'static str, String) {
             let name: String = ui.output_device.chars().take(21).collect();
             ("OUTPUT", name)
         }
+        Setting::TitleFmt => ("TITLE FMT", ui.title_format.to_string()),
         Setting::Shuffle => ("SHUFFLE", on(ui.shuffle)),
         Setting::Repeat => ("REPEAT", on(ui.repeat)),
         Setting::Viz => ("VISUALIZER", ui.viz.to_string()),

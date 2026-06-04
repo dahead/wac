@@ -362,6 +362,7 @@ pub(crate) fn save_settings_screenshot(skin: &Skin, path: &std::path::Path) {
         fade_out_pause_secs: 0.2,
         output_buffer_ms: 500,
         output_device: "DEFAULT",
+        title_format: "ARTIST-TITLE",
         skin: "base-2.91",
     };
     let sprites = settings_window::frame_sprites(&ui);
