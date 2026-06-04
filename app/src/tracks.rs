@@ -1,6 +1,66 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::playlist_model::Track;
+
+/// Number of selectable title-format presets (see [`format_title`]).
+pub(crate) const TITLE_FORMATS: u8 = 4;
+
+/// Process-wide active title format index, so the free `track_from` constructor
+/// formats new tracks with the user's choice without threading it through every
+/// call site. Set from config at startup and on change (then existing tracks are
+/// reformatted via `App::apply_title_format`).
+static TITLE_FORMAT: AtomicU8 = AtomicU8::new(0);
+
+/// Set the active title format (index `< TITLE_FORMATS`).
+pub(crate) fn set_title_format(f: u8) {
+    TITLE_FORMAT.store(f.min(TITLE_FORMATS - 1), Ordering::Relaxed);
+}
+/// The active title format index.
+pub(crate) fn title_format() -> u8 {
+    TITLE_FORMAT.load(Ordering::Relaxed)
+}
+
+/// Short display name of a title-format preset (for the settings panel).
+pub(crate) fn title_format_name(f: u8) -> &'static str {
+    match f {
+        0 => "ARTIST-TITLE",
+        1 => "TITLE",
+        2 => "ARTIST-TITLE[ALBUM]",
+        _ => "FILENAME",
+    }
+}
+
+/// Build the display title for `fmt` from a track's raw tags + path. The
+/// filename (stem) is the fallback whenever the needed tags are absent.
+pub(crate) fn format_title(
+    fmt: u8,
+    artist: Option<&str>,
+    title: Option<&str>,
+    album: Option<&str>,
+    path: &Path,
+) -> String {
+    let file = || {
+        path.file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("?")
+            .to_string()
+    };
+    let artist_title = || match (artist, title) {
+        (Some(a), Some(t)) => format!("{a} - {t}"),
+        (_, Some(t)) => t.to_string(),
+        _ => file(),
+    };
+    match fmt {
+        1 => title.map(str::to_string).unwrap_or_else(file),
+        2 => match album {
+            Some(al) => format!("{} [{al}]", artist_title()),
+            None => artist_title(),
+        },
+        3 => file(),
+        _ => artist_title(),
+    }
+}
 
 /// Audio file extensions we attempt to decode (covers the symphonia codecs and
 /// containers enabled in the `audio` crate). Used to filter directory scans.
@@ -32,23 +92,25 @@ pub(crate) fn is_audio_path(path: &Path) -> bool {
 }
 
 /// Turn a track path into a [`Track`], reading tags + duration from its header.
+/// The display title uses the active [`title_format`]; raw tags are retained on
+/// the `Track` so the title can be reformatted later without re-reading the file.
 pub(crate) fn track_from(path: PathBuf) -> Track {
     let meta = audio::read_meta(&path);
     let duration = meta.duration;
-    // Prefer tags ("Artist - Title"), then the title tag, then the file name.
-    let title = match (meta.artist, meta.title) {
-        (Some(a), Some(t)) => format!("{a} - {t}"),
-        (_, Some(t)) => t,
-        _ => path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("?")
-            .to_string(),
-    };
+    let title = format_title(
+        title_format(),
+        meta.artist.as_deref(),
+        meta.title.as_deref(),
+        meta.album.as_deref(),
+        &path,
+    );
     Track {
         path,
         title,
         duration,
+        artist: meta.artist,
+        title_tag: meta.title,
+        album: meta.album,
     }
 }
 

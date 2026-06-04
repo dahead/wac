@@ -3,11 +3,16 @@ use std::path::PathBuf;
 /// One playlist entry.
 pub(crate) struct Track {
     pub(crate) path: PathBuf,
-    /// Display title: `"Artist - Title"` from the file's tags, falling back to
-    /// the title tag alone, then the file name.
+    /// Display title, computed from the raw tags below per the active title
+    /// format (see `tracks::format_title`); recomputed when the format changes.
     pub(crate) title: String,
     /// Track length in seconds (from the file header), if known.
     pub(crate) duration: Option<f64>,
+    /// Raw tags, kept so the display title can be reformatted without re-reading
+    /// the file when the title format changes.
+    pub(crate) artist: Option<String>,
+    pub(crate) title_tag: Option<String>,
+    pub(crate) album: Option<String>,
 }
 
 /// The playback queue and its selection/scroll state.
@@ -198,6 +203,9 @@ mod tests {
                     path: PathBuf::from(format!("/m/{t}.mp3")),
                     title: t.to_string(),
                     duration: None,
+                    artist: None,
+                    title_tag: None,
+                    album: None,
                 })
                 .collect(),
             current,
