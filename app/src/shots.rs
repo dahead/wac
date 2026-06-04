@@ -364,6 +364,7 @@ pub(crate) fn save_settings_screenshot(skin: &Skin, path: &std::path::Path) {
         output_buffer_ms: 500,
         output_device: "DEFAULT",
         title_format: "ARTIST-TITLE",
+        window_snap: true,
         skin: "base-2.91",
     };
     let sprites = settings_window::frame_sprites(&ui);
