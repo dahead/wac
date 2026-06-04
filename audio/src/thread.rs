@@ -1,0 +1,601 @@
+use std::collections::VecDeque;
+use std::f32::consts::FRAC_PI_2;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::{Duration, Instant};
+use std::thread;
+
+use crate::eq;
+use crate::engine::DspInit;
+
+use crate::decode;
+use crate::resample;
+use crate::shared::{Shared, Command, RELAXED};
+
+/// The user plugin directory: `%APPDATA%\wac\plugins` on Windows, else
+/// `~/.config/wac/plugins/` (honoring `XDG_CONFIG_HOME`).
+#[cfg(windows)]
+fn plugin_dir() -> PathBuf {
+    std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("wac")
+        .join("plugins")
+}
+
+#[cfg(not(windows))]
+fn plugin_dir() -> PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .unwrap_or_else(|| PathBuf::from(".config"));
+    base.join("wac").join("plugins")
+}
+
+/// Linear ReplayGain multiplier from a dB value, clamped to ±~12 dB.
+fn rg_linear(db: f32) -> f32 {
+    10.0f32.powf(db / 20.0).clamp(0.1, 4.0)
+}
+
+/// Equal-power crossfade gains at normalized position `t` in `[0, 1]`:
+/// `(out, in)`. Their squares sum to 1, so total power is constant.
+fn xfade_gains(t: f32) -> (f32, f32) {
+    let t = t.clamp(0.0, 1.0);
+    ((t * FRAC_PI_2).cos(), (t * FRAC_PI_2).sin())
+}
+
+/// One decoded source feeding the mixer: a decoder + resampler, its own
+/// ReplayGain, and a small buffer of resampled interleaved output awaiting mix.
+struct InputFeed {
+    dec: decode::Decoder,
+    res: resample::Resampler,
+    /// This track's ReplayGain in dB (0 if untagged); applied per-feed so a
+    /// crossfade normalizes each track independently.
+    rg_db: f32,
+    /// Decoder returned end-of-stream.
+    eof: bool,
+    /// Resampled interleaved output not yet consumed by the mixer.
+    pending: VecDeque<f32>,
+}
+
+impl InputFeed {
+    /// Open `path` and publish nothing (the caller decides timeline flips).
+    fn open(path: &Path, out_rate: u32, out_ch: usize) -> Option<Self> {
+        let dec = match decode::Decoder::open(path) {
+            Ok(d) => d,
+            Err(e) => {
+                tracing::error!(path = %path.display(), error = %e, "failed to open track");
+                return None;
+            }
+        };
+        let res = resample::Resampler::new(dec.sample_rate, out_rate, out_ch);
+        let rg_db = decode::read_replaygain(path).unwrap_or(0.0);
+        tracing::info!(path = %path.display(), rate = dec.sample_rate,
+            channels = dec.channels, secs = dec.total_secs, replaygain_db = rg_db,
+            "loaded track");
+        Some(Self {
+            dec,
+            res,
+            rg_db,
+            eof: false,
+            pending: VecDeque::new(),
+        })
+    }
+
+    /// Top up `pending` to at least `want` interleaved samples (or until EOF).
+    fn fill_to(&mut self, want: usize, tmp: &mut Vec<f32>) {
+        let in_ch = self.dec.channels;
+        while self.pending.len() < want && !self.eof {
+            match self.dec.next_chunk() {
+                Some(chunk) => {
+                    tmp.clear();
+                    self.res.process(chunk, in_ch, tmp);
+                    self.pending.extend(tmp.drain(..));
+                }
+                None => self.eof = true,
+            }
+        }
+    }
+
+    /// Frames currently buffered.
+    fn frames(&self, out_ch: usize) -> usize {
+        self.pending.len() / out_ch
+    }
+
+    /// EOF reached and nothing left to emit.
+    fn drained(&self) -> bool {
+        self.eof && self.pending.is_empty()
+    }
+
+    /// Reset to play from `secs` (re-seek + fresh resampler + clear pending).
+    fn restart_at(&mut self, secs: f64, out_rate: u32, out_ch: usize) {
+        self.dec.seek(secs);
+        self.res = resample::Resampler::new(self.dec.sample_rate, out_rate, out_ch);
+        self.pending.clear();
+        self.eof = false;
+    }
+}
+
+/// A deferred state transition: the controller keeps draining (so the master
+/// fade-out can ring down the buffered tail) until the gain reaches zero, then
+/// finalizes the pause/stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pending {
+    None,
+    Pause,
+    Stop,
+}
+
+/// An in-progress crossfade (equal-power). `out_entry` is the outgoing feed's
+/// gain at fade start — `1.0` normally, or the carried gain when a rapid skip
+/// collapsed a previous fade so the outgoing continues smoothly.
+struct Crossfade {
+    total: u64,
+    pos: u64,
+    out_entry: f32,
+}
+
+/// Publish a feed's metadata + reset the play timeline (no buffer clear). Used
+/// for gapless/crossfade flips and hard loads alike (hard load also clears).
+fn publish_track(shared: &Shared, feed: &InputFeed) {
+    shared.set_total_secs(feed.dec.total_secs);
+    shared.track_rate.store(feed.dec.sample_rate, RELAXED);
+    shared.track_kbps.store(feed.dec.bitrate_kbps, RELAXED);
+    shared.played_frames.store(0, RELAXED);
+    shared.decode_done.store(false, RELAXED);
+}
+
+/// Begin (or, mid-fade, retarget) a crossfade into `b`. Flips the timeline to
+/// `b` immediately (Winamp shows the incoming track's time at fade start).
+/// `bump_advance` is set for *automatic* advances so the UI syncs its current
+/// index; manual transitions leave the index to the app.
+fn start_crossfade(
+    shared: &Shared,
+    primary: &mut Option<InputFeed>,
+    incoming: &mut Option<InputFeed>,
+    xfade: &mut Option<Crossfade>,
+    b: InputFeed,
+    total: u64,
+    bump_advance: bool,
+) {
+    // Collapse-to-2: if already crossfading, drop the oldest (A) and promote the
+    // current incoming to primary, carrying its present gain so it continues
+    // without a jump.
+    let out_entry = match (xfade.as_ref(), incoming.take()) {
+        (Some(xf), Some(prev_incoming)) => {
+            let t = (xf.pos as f32 / xf.total.max(1) as f32).min(1.0);
+            *primary = Some(prev_incoming);
+            (t * FRAC_PI_2).sin().clamp(0.0, 1.0)
+        }
+        _ => 1.0,
+    };
+    *incoming = Some(b);
+    *xfade = Some(Crossfade {
+        total: total.max(1),
+        pos: 0,
+        out_entry,
+    });
+    if let Some(inc) = incoming.as_ref() {
+        publish_track(shared, inc);
+    }
+    if bump_advance {
+        shared.advance_count.fetch_add(1, RELAXED);
+    }
+}
+
+/// Mix one block of the crossfade into the output buffer, advancing the
+/// envelope by the frames produced.
+#[allow(clippy::too_many_arguments)]
+fn produce_crossfade(
+    shared: &Shared,
+    primary: &mut InputFeed,
+    incoming: &mut InputFeed,
+    xf: &mut Crossfade,
+    eq: &mut eq::Eq,
+    dsp: &mut dsp::DspHost,
+    scratch: &mut Vec<f32>,
+    tmp: &mut Vec<f32>,
+    out_rate: u32,
+    out_ch: usize,
+    block: usize,
+    rg_on: bool,
+) {
+    primary.fill_to(block, tmp);
+    incoming.fill_to(block, tmp);
+    let fa = primary.frames(out_ch);
+    let fb = incoming.frames(out_ch);
+    // Emit only frames both live feeds can supply (keeps them aligned); once a
+    // feed hits EOF its missing frames are zero-padded.
+    let n = match (!primary.eof, !incoming.eof) {
+        (true, true) => fa.min(fb),
+        (true, false) => fa,
+        (false, true) => fb,
+        (false, false) => fa.max(fb),
+    };
+    if n == 0 {
+        return;
+    }
+    let rg_a = if rg_on { rg_linear(primary.rg_db) } else { 1.0 };
+    let rg_b = if rg_on { rg_linear(incoming.rg_db) } else { 1.0 };
+    scratch.clear();
+    scratch.reserve(n * out_ch);
+    for f in 0..n {
+        let t = (xf.pos + f as u64) as f32 / xf.total as f32;
+        let (cos_t, g_in) = xfade_gains(t);
+        let g_out = xf.out_entry * cos_t;
+        for _ in 0..out_ch {
+            let a = primary.pending.pop_front().unwrap_or(0.0);
+            let b = incoming.pending.pop_front().unwrap_or(0.0);
+            scratch.push(a * g_out * rg_a + b * g_in * rg_b);
+        }
+    }
+    xf.pos += n as u64;
+    eq.process(scratch);
+    dsp.process(scratch, out_rate, out_ch);
+    shared.push_output(scratch);
+}
+
+/// Decoder/controller thread: services commands, drives one or two input feeds,
+/// mixes crossfades, and keeps the output buffer topped up.
+pub(crate) fn decoder_thread(rx: Receiver<Command>, shared: Arc<Shared>, dsp_init: Vec<DspInit>) {
+    let out_rate = shared.out_rate;
+    let out_ch = shared.out_channels;
+    // Keep roughly half a second buffered; produce in ~50 ms blocks so commands
+    // (pause/seek) stay responsive and crossfade envelopes stay fine-grained.
+    let target = (out_rate as usize) * out_ch / 2;
+    let block = (out_rate as usize / 20).max(1) * out_ch;
+
+    let mut primary: Option<InputFeed> = None;
+    let mut incoming: Option<InputFeed> = None;
+    let mut xfade: Option<Crossfade> = None;
+    // Next track queued for an automatic transition (set by Command::Enqueue).
+    let mut next_path: Option<PathBuf> = None;
+    let mut pending = Pending::None;
+    let mut eq = eq::Eq::new(out_rate, out_ch);
+    let mut scratch: Vec<f32> = Vec::new();
+    let mut tmp: Vec<f32> = Vec::new();
+
+    // Build the DSP chain: built-in plugins + any external `.so`s, then publish.
+    // All start disabled; the user toggles them in the DSP plugins window.
+    let mut dsp = dsp::DspHost::new();
+    dsp.add(Box::new(dsp::Gain::default()));
+    dsp.add(Box::new(dsp::BassBoost::new()));
+    dsp.add(Box::new(dsp::TrebleBoost::new()));
+    dsp.add(Box::new(dsp::Overdrive::default()));
+    dsp.add(Box::new(dsp::Bitcrusher::default()));
+    dsp.add(Box::new(dsp::Echo::new()));
+    dsp.add(Box::new(dsp::Chorus::new()));
+    dsp.add(Box::new(dsp::Flanger::new()));
+    dsp.add(Box::new(dsp::Phaser::new()));
+    dsp.add(Box::new(dsp::Reverb::default()));
+    dsp.add(Box::new(dsp::Compressor::new()));
+    dsp.add(Box::new(dsp::Limiter::new()));
+    dsp.add(Box::new(dsp::NoiseGate::new()));
+    dsp.add(Box::new(dsp::StereoWidener::default()));
+    dsp.add(Box::new(dsp::VocalRemover::new()));
+    dsp.add(Box::new(dsp::Mono::new()));
+    dsp.load_dir(&plugin_dir());
+    // Restore the saved chain: reorder plugins into the saved order (by name),
+    // then apply each one's enabled flag and parameter values. Names not present
+    // (e.g. an external plugin that's gone) are skipped; new plugins not in the
+    // saved state drift to the end, disabled.
+    for (target, init) in dsp_init.iter().enumerate() {
+        let names = dsp.list();
+        if let Some(cur) = (target..names.len()).find(|&j| names[j].0 == init.name)
+            && cur != target
+        {
+            dsp.swap(target, cur);
+        }
+    }
+    {
+        let names = dsp.list();
+        for init in &dsp_init {
+            if let Some(idx) = names.iter().position(|(n, _)| *n == init.name) {
+                dsp.set_enabled(idx, init.enabled);
+                for (pi, &val) in init.params.iter().enumerate() {
+                    dsp.set_param(idx, pi, val);
+                }
+            }
+        }
+    }
+    *shared.dsp_list.lock().unwrap() = dsp.list();
+    *shared.dsp_params.lock().unwrap() = dsp.all_params();
+
+    // Throttle the bitrate readout (otherwise it updates every decoded packet).
+    let mut next_kbps_at = Instant::now();
+
+    loop {
+        // Drain pending commands.
+        loop {
+            let cmd = match rx.try_recv() {
+                Ok(c) => c,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return,
+            };
+            match cmd {
+                // Enqueue owns the controller-local `next_path` slot.
+                Command::Enqueue(p) => next_path = p,
+                Command::Play => {
+                    if primary.is_some() {
+                        // Flip the audio gate; `was_active` distinguishes a fresh
+                        // start (fade from silence) from resuming a pause-fade
+                        // already mid-ring-down (ramp up from the current gain).
+                        let was_active = shared.active.swap(true, RELAXED);
+                        pending = Pending::None;
+                        let fi = shared.fade_in_frames.load(RELAXED);
+                        if fi > 0 {
+                            if !was_active {
+                                shared.set_master_gain(0.0);
+                            }
+                            shared.set_master_ramp(1.0, fi);
+                        } else {
+                            shared.set_master_gain(1.0);
+                            shared.set_master_ramp(1.0, 0);
+                        }
+                    }
+                }
+                Command::Pause => {
+                    let fo = shared.fade_out_pause_frames.load(RELAXED);
+                    if fo > 0 && shared.active.load(RELAXED) && shared.master_gain() > 0.0 {
+                        // Fade out, then finalize the pause once silent.
+                        shared.set_master_ramp(0.0, fo);
+                        pending = Pending::Pause;
+                    } else {
+                        shared.active.store(false, RELAXED);
+                        shared.set_master_gain(0.0); // so the next play fades in
+                        pending = Pending::None;
+                    }
+                }
+                Command::Stop => {
+                    let fo = shared.fade_out_stop_frames.load(RELAXED);
+                    if fo > 0 && shared.active.load(RELAXED) && shared.master_gain() > 0.0 {
+                        shared.set_master_ramp(0.0, fo);
+                        pending = Pending::Stop;
+                    } else {
+                        shared.active.store(false, RELAXED);
+                        shared.decode_done.store(false, RELAXED);
+                        shared.clear_output();
+                        shared.played_frames.store(0, RELAXED);
+                        shared.set_master_gain(0.0);
+                        incoming = None;
+                        xfade = None;
+                        pending = Pending::None;
+                        if let Some(p) = primary.as_mut() {
+                            p.restart_at(0.0, out_rate, out_ch);
+                        }
+                    }
+                }
+                Command::Seek(secs) => {
+                    // A seek aborts any crossfade/pending fade and applies to the
+                    // current track at full gain (we don't fade on seek).
+                    incoming = None;
+                    xfade = None;
+                    pending = Pending::None;
+                    shared.set_master_gain(1.0);
+                    shared.set_master_ramp(1.0, 0);
+                    if let Some(p) = primary.as_mut() {
+                        p.restart_at(secs, out_rate, out_ch);
+                        shared.clear_output();
+                        shared
+                            .played_frames
+                            .store((secs.max(0.0) * out_rate as f64) as u64, RELAXED);
+                    }
+                }
+                // A user-initiated play. Crossfade if already playing and enabled,
+                // else a hard load (clear + restart).
+                Command::Load(path) => {
+                    let crossfade_frames = shared.crossfade_frames.load(RELAXED) as u64;
+                    let active = shared.active.load(RELAXED);
+                    // Manual changes crossfade only when the user opted in; auto
+                    // advances (handled below) always do.
+                    let manual_xfade = shared.crossfade_on_manual.load(RELAXED);
+                    pending = Pending::None;
+                    if active && manual_xfade && crossfade_frames > 0 && primary.is_some() {
+                        if let Some(b) = InputFeed::open(&path, out_rate, out_ch) {
+                            start_crossfade(
+                                &shared,
+                                &mut primary,
+                                &mut incoming,
+                                &mut xfade,
+                                b,
+                                crossfade_frames,
+                                false,
+                            );
+                        }
+                    } else if let Some(b) = InputFeed::open(&path, out_rate, out_ch) {
+                        // Hard cut: drop the buffered tail and start clean. Reset
+                        // the master gain to 0 so the following Play fades in (a
+                        // crisp skip with just the short fade-in, no overlap).
+                        shared.clear_output();
+                        publish_track(&shared, &b);
+                        shared.set_master_gain(0.0);
+                        primary = Some(b);
+                        incoming = None;
+                        xfade = None;
+                    }
+                }
+                Command::DspEnable(i, on) => {
+                    dsp.set_enabled(i, on);
+                    *shared.dsp_list.lock().unwrap() = dsp.list();
+                }
+                Command::DspSwap(a, b) => {
+                    dsp.swap(a, b);
+                    *shared.dsp_list.lock().unwrap() = dsp.list();
+                    *shared.dsp_params.lock().unwrap() = dsp.all_params();
+                }
+                Command::DspParam(plugin, param, value) => {
+                    dsp.set_param(plugin, param, value);
+                    if let Some(slot) = shared.dsp_params.lock().unwrap().get_mut(plugin) {
+                        *slot = dsp.params(plugin);
+                    }
+                }
+            }
+        }
+
+        // Reload EQ settings if they changed.
+        if shared.eq_dirty.swap(false, RELAXED) {
+            eq.set_enabled(shared.eq_enabled.load(RELAXED));
+            eq.set_preamp_db(f32::from_bits(shared.eq_preamp_bits.load(RELAXED)));
+            let gains: [f32; eq::BANDS] =
+                std::array::from_fn(|i| f32::from_bits(shared.eq_gains[i].load(RELAXED)));
+            eq.set_gains(&gains);
+        }
+
+        // Finalize a pending fade-out once the master gain has rung down (or the
+        // buffer underran, so it can't ring down any further).
+        if pending != Pending::None
+            && (shared.master_gain() <= 0.0005 || shared.output_buffered() == 0)
+        {
+            shared.active.store(false, RELAXED);
+            shared.set_master_gain(0.0);
+            if pending == Pending::Stop {
+                shared.decode_done.store(false, RELAXED);
+                shared.clear_output();
+                shared.played_frames.store(0, RELAXED);
+                incoming = None;
+                xfade = None;
+                if let Some(p) = primary.as_mut() {
+                    p.restart_at(0.0, out_rate, out_ch);
+                }
+            }
+            pending = Pending::None;
+        }
+
+        let active = shared.active.load(RELAXED);
+        let buffered = shared.output_buffered();
+        let crossfade_frames = shared.crossfade_frames.load(RELAXED) as u64;
+        let rg_on = shared.replaygain_enabled.load(RELAXED);
+
+        if !(active && primary.is_some() && buffered < target) {
+            thread::sleep(Duration::from_millis(3));
+            continue;
+        }
+
+        // Auto-crossfade trigger: near the end of the primary with a queued next.
+        if pending == Pending::None && xfade.is_none() && crossfade_frames > 0 && next_path.is_some()
+        {
+            let p = primary.as_ref().unwrap();
+            let total_frames = (p.dec.total_secs * out_rate as f64) as u64;
+            let played = shared.played_frames.load(RELAXED);
+            let remaining = total_frames.saturating_sub(played);
+            if total_frames > 0 && remaining > 0 && remaining <= crossfade_frames {
+                let np = next_path.take().unwrap();
+                if let Some(b) = InputFeed::open(&np, out_rate, out_ch) {
+                    let total = crossfade_frames.min(remaining).max(1);
+                    start_crossfade(
+                        &shared,
+                        &mut primary,
+                        &mut incoming,
+                        &mut xfade,
+                        b,
+                        total,
+                        true,
+                    );
+                }
+            }
+        }
+
+        if xfade.is_some() {
+            produce_crossfade(
+                &shared,
+                primary.as_mut().unwrap(),
+                incoming.as_mut().unwrap(),
+                xfade.as_mut().unwrap(),
+                &mut eq,
+                &mut dsp,
+                &mut scratch,
+                &mut tmp,
+                out_rate,
+                out_ch,
+                block,
+                rg_on,
+            );
+            let xf = xfade.as_ref().unwrap();
+            let done = xf.pos >= xf.total
+                || primary.as_ref().unwrap().drained()
+                || incoming.as_ref().unwrap().drained();
+            if done {
+                // Promote the incoming feed; drop the outgoing tail.
+                primary = incoming.take();
+                xfade = None;
+            }
+            continue;
+        }
+
+        // Single feed: produce a block; on EOF, gaplessly flow into the queued
+        // next track (or finish).
+        let (produced, eof) = {
+            let p = primary.as_mut().unwrap();
+            p.fill_to(block, &mut tmp);
+            if p.pending.is_empty() {
+                (false, p.eof)
+            } else {
+                scratch.clear();
+                scratch.extend(p.pending.drain(..));
+                let rg = if rg_on { rg_linear(p.rg_db) } else { 1.0 };
+                if rg != 1.0 {
+                    for s in scratch.iter_mut() {
+                        *s *= rg;
+                    }
+                }
+                let now = Instant::now();
+                if now >= next_kbps_at {
+                    shared.track_kbps.store(p.dec.live_kbps(), RELAXED);
+                    next_kbps_at = now + Duration::from_millis(700);
+                }
+                eq.process(&mut scratch);
+                dsp.process(&mut scratch, out_rate, out_ch);
+                shared.push_output(&mut scratch);
+                (true, false)
+            }
+        };
+        if !produced && eof && pending == Pending::None {
+            let nxt = next_path
+                .take()
+                .and_then(|np| InputFeed::open(&np, out_rate, out_ch));
+            if let Some(b) = nxt {
+                // Gapless: flow into the queued track without clearing the tail.
+                publish_track(&shared, &b);
+                primary = Some(b);
+                shared.advance_count.fetch_add(1, RELAXED);
+            } else {
+                shared.decode_done.store(true, RELAXED);
+                primary = None;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{rg_linear, xfade_gains};
+
+    #[test]
+    fn xfade_is_constant_power() {
+        // out² + in² ≈ 1 across the fade (equal-power), and endpoints are clean.
+        for i in 0..=20 {
+            let t = i as f32 / 20.0;
+            let (o, n) = xfade_gains(t);
+            assert!((o * o + n * n - 1.0).abs() < 1e-5, "t={t}: {o}²+{n}²≠1");
+        }
+        assert_eq!(xfade_gains(0.0), (1.0, 0.0)); // start: only outgoing
+        let (o, n) = xfade_gains(1.0);
+        assert!(o.abs() < 1e-6 && (n - 1.0).abs() < 1e-6); // end: only incoming
+    }
+
+    #[test]
+    fn xfade_gains_clamp_out_of_range() {
+        assert_eq!(xfade_gains(-0.5), (1.0, 0.0));
+        let (o, n) = xfade_gains(1.5);
+        assert!(o.abs() < 1e-6 && (n - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn replaygain_is_bounded() {
+        assert!((rg_linear(0.0) - 1.0).abs() < 1e-6);
+        assert_eq!(rg_linear(-100.0), 0.1); // clamped floor
+        assert_eq!(rg_linear(100.0), 4.0); // clamped ceiling
+        assert!(rg_linear(-6.0) < 1.0 && rg_linear(6.0) > 1.0);
+    }
+}

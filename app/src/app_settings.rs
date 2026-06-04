@@ -1,0 +1,187 @@
+use audio::AudioEngine;
+use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event_loop::ActiveEventLoop;
+
+use crate::settings_window;
+use crate::App;
+use crate::main_window;
+use crate::WinKind;
+
+impl App {
+    pub(crate) fn redraw_settings(&mut self) {
+        let viz = match self.viz_mode {
+            main_window::VizMode::Spectrum => "SPECTRUM",
+            main_window::VizMode::Scope => "SCOPE",
+            main_window::VizMode::Off => "OFF",
+        };
+        let skin_name = self
+            .skin_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("?");
+        let ui = settings_window::Ui {
+            volume: self.engine.as_ref().map_or(1.0, AudioEngine::volume),
+            eq_on: self.engine.as_ref().is_some_and(AudioEngine::eq_enabled),
+            replaygain: self
+                .engine
+                .as_ref()
+                .is_some_and(AudioEngine::replaygain_enabled),
+            shuffle: self.shuffle,
+            repeat: self.repeat,
+            viz,
+            remaining: self.show_remaining,
+            double_size: self.double_size,
+            crossfade_secs: self.engine.as_ref().map_or(0.0, AudioEngine::crossfade_secs),
+            crossfade_on_manual: self
+                .engine
+                .as_ref()
+                .is_some_and(AudioEngine::crossfade_on_manual),
+            fade_in_secs: self.engine.as_ref().map_or(0.0, AudioEngine::fade_in_secs),
+            fade_out_stop_secs: self
+                .engine
+                .as_ref()
+                .map_or(0.0, AudioEngine::fade_out_stop_secs),
+            fade_out_pause_secs: self
+                .engine
+                .as_ref()
+                .map_or(0.0, AudioEngine::fade_out_pause_secs),
+            skin: skin_name,
+        };
+        let sprites = settings_window::frame_sprites(&ui);
+        if let Some(v) = self.settings.as_mut() {
+            v.render(&sprites);
+        }
+    }
+
+    /// Apply a settings-panel action, then repaint affected windows.
+    pub(crate) fn apply_setting(&mut self, action: settings_window::Action, event_loop: &ActiveEventLoop) {
+        use settings_window::Action as A;
+        match action {
+            A::VolumeDown | A::VolumeUp => {
+                if let Some(e) = &self.engine {
+                    let d = if matches!(action, A::VolumeUp) {
+                        0.05
+                    } else {
+                        -0.05
+                    };
+                    e.set_volume((e.volume() + d).clamp(0.0, 1.0));
+                }
+                self.redraw_main();
+            }
+            A::ToggleEq => {
+                if let Some(e) = &self.engine {
+                    e.set_eq_enabled(!e.eq_enabled());
+                }
+                self.redraw_eq();
+            }
+            A::ToggleReplayGain => {
+                if let Some(e) = &self.engine {
+                    e.set_replaygain_enabled(!e.replaygain_enabled());
+                }
+                self.redraw_settings();
+            }
+            A::CrossfadeDown | A::CrossfadeUp => {
+                if let Some(e) = &self.engine {
+                    let d = if matches!(action, A::CrossfadeUp) { 0.5 } else { -0.5 };
+                    e.set_crossfade_secs((e.crossfade_secs() + d).clamp(0.0, 12.0));
+                }
+                self.redraw_settings();
+            }
+            A::ToggleCrossfadeManual => {
+                if let Some(e) = &self.engine {
+                    e.set_crossfade_on_manual(!e.crossfade_on_manual());
+                }
+                self.redraw_settings();
+            }
+            A::FadeInDown | A::FadeInUp => {
+                if let Some(e) = &self.engine {
+                    let d = if matches!(action, A::FadeInUp) { 0.1 } else { -0.1 };
+                    e.set_fade_in_secs((e.fade_in_secs() + d).clamp(0.0, 6.0));
+                }
+                self.redraw_settings();
+            }
+            A::FadeOutStopDown | A::FadeOutStopUp => {
+                if let Some(e) = &self.engine {
+                    let d = if matches!(action, A::FadeOutStopUp) { 0.1 } else { -0.1 };
+                    e.set_fade_out_stop_secs((e.fade_out_stop_secs() + d).clamp(0.0, 6.0));
+                }
+                self.redraw_settings();
+            }
+            A::FadeOutPauseDown | A::FadeOutPauseUp => {
+                if let Some(e) = &self.engine {
+                    let d = if matches!(action, A::FadeOutPauseUp) { 0.1 } else { -0.1 };
+                    e.set_fade_out_pause_secs((e.fade_out_pause_secs() + d).clamp(0.0, 6.0));
+                }
+                self.redraw_settings();
+            }
+            A::ToggleShuffle => {
+                self.shuffle = !self.shuffle;
+                self.redraw_main();
+            }
+            A::ToggleRepeat => {
+                self.repeat = !self.repeat;
+                self.redraw_main();
+            }
+            A::CycleViz => {
+                self.viz_mode = self.viz_mode.next();
+                self.redraw_main();
+            }
+            A::ToggleTime => {
+                self.show_remaining = !self.show_remaining;
+                self.redraw_main();
+            }
+            A::ToggleDoubleSize => self.toggle_double_size(),
+            A::CycleSkin => self.cycle_skin(),
+            A::OpenDsp => {
+                if self.prefs.is_none() {
+                    self.toggle_window(event_loop, WinKind::Prefs);
+                }
+            }
+            A::Close => {
+                self.settings = None;
+                return;
+            }
+        }
+        self.redraw_settings();
+    }
+
+    pub(crate) fn settings_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => self.settings = None,
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                if let Some(v) = self.settings.as_mut() {
+                    v.scale = scale_factor;
+                }
+            }
+            WindowEvent::Resized(size) => {
+                if let Some(v) = self.settings.as_mut() {
+                    v.resized(size.width, size.height);
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                if let Some(v) = self.settings.as_mut() {
+                    v.set_cursor(position);
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => {
+                let (x, y) = self.settings.as_ref().map_or((0.0, 0.0), |v| v.cursor);
+                match settings_window::hit_test(x, y) {
+                    Some(action) => self.apply_setting(action, event_loop),
+                    None => {
+                        if y < 16.0
+                            && let Some(v) = &self.settings
+                        {
+                            let _ = v.window.drag_window();
+                        }
+                    }
+                }
+            }
+            WindowEvent::RedrawRequested => self.redraw_settings(),
+            _ => {}
+        }
+    }
+}

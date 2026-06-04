@@ -1,0 +1,308 @@
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Sender};
+use std::thread::{self, JoinHandle};
+
+use crate::output::Output;
+use crate::shared::{Shared, Command, RELAXED};
+use crate::thread::decoder_thread;
+
+/// Errors from setting up the audio output.
+#[derive(Debug, thiserror::Error)]
+pub enum AudioError {
+    #[error("no default output device")]
+    NoOutputDevice,
+    #[error("default output config: {0}")]
+    DefaultConfig(#[from] cpal::DefaultStreamConfigError),
+    #[error("unsupported sample format: {0:?}")]
+    UnsupportedFormat(cpal::SampleFormat),
+    #[error("build stream: {0}")]
+    BuildStream(#[from] cpal::BuildStreamError),
+    #[error("play stream: {0}")]
+    PlayStream(#[from] cpal::PlayStreamError),
+}
+
+/// The audio engine: owns the output stream and decoder thread.
+/// Saved state for one DSP plugin, used to restore the chain on launch. Matched
+/// to a built-in/external plugin by `name`; unknown names are ignored.
+#[derive(Debug, Clone)]
+pub struct DspInit {
+    pub name: String,
+    pub enabled: bool,
+    /// Parameter values in the plugin's `params()` order.
+    pub params: Vec<f32>,
+}
+
+pub struct AudioEngine {
+    tx: Sender<Command>,
+    shared: Arc<Shared>,
+    // Kept alive for the engine's lifetime; dropping stops playback.
+    _output: Output,
+    _decoder: JoinHandle<()>,
+}
+
+impl std::fmt::Debug for AudioEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AudioEngine")
+            .field("out_rate", &self.shared.out_rate)
+            .field("out_channels", &self.shared.out_channels)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AudioEngine {
+    /// Open the default output device and start the (idle) decoder thread.
+    /// `dsp_init` restores the DSP chain (order, enabled flags, parameters);
+    /// pass an empty vec to start with all plugins disabled at defaults.
+    pub fn new(dsp_init: Vec<DspInit>) -> Result<Self, AudioError> {
+        // The Output stage opens the device and sizes the shared state to it.
+        let (output, shared) = Output::open()?;
+
+        let (tx, rx) = mpsc::channel();
+        let decoder = {
+            let shared = shared.clone();
+            thread::Builder::new()
+                .name("wac-decoder".into())
+                .spawn(move || decoder_thread(rx, shared, dsp_init))
+                .expect("spawn decoder thread")
+        };
+
+        tracing::info!("audio engine started");
+        Ok(Self {
+            tx,
+            shared,
+            _output: output,
+            _decoder: decoder,
+        })
+    }
+
+    /// Load a track (prepared but paused).
+    pub fn load(&self, path: impl AsRef<Path>) {
+        let _ = self.tx.send(Command::Load(path.as_ref().to_path_buf()));
+    }
+    /// Start/resume playback. Sets the transport intent synchronously (so the UI
+    /// updates immediately); the controller flips the audio-active gate and runs
+    /// the fade-in.
+    pub fn play(&self) {
+        self.shared.intent.store(true, RELAXED);
+        let _ = self.tx.send(Command::Play);
+    }
+    /// Pause playback (keeps position). Intent updates immediately (UI is
+    /// instant); the controller fades the audio out, then clears the audio gate.
+    pub fn pause(&self) {
+        self.shared.intent.store(false, RELAXED);
+        let _ = self.tx.send(Command::Pause);
+    }
+    /// Stop and rewind to the start. Intent updates immediately; the controller
+    /// fades out before clearing the gate and resetting position.
+    pub fn stop(&self) {
+        self.shared.intent.store(false, RELAXED);
+        let _ = self.tx.send(Command::Stop);
+    }
+    /// Seek to `secs` from the start.
+    pub fn seek(&self, secs: f64) {
+        // Reflect the target position immediately so the UI doesn't snap back
+        // to the old position while the decoder thread processes the (async)
+        // seek. The decoder re-stores the same value when it drains the command.
+        let frames = (secs.max(0.0) * self.shared.out_rate as f64) as u64;
+        self.shared.played_frames.store(frames, RELAXED);
+        let _ = self.tx.send(Command::Seek(secs));
+    }
+    /// Queue the next track for gapless playback (`None` clears the queue).
+    pub fn enqueue(&self, path: Option<&Path>) {
+        let _ = self
+            .tx
+            .send(Command::Enqueue(path.map(|p| p.to_path_buf())));
+    }
+    /// How many times the decoder has gaplessly advanced to the queued track.
+    pub fn advance_count(&self) -> u64 {
+        self.shared.advance_count.load(RELAXED)
+    }
+    /// Set output volume, clamped to `[0, 1]`.
+    pub fn set_volume(&self, v: f32) {
+        self.shared
+            .volume_bits
+            .store(v.clamp(0.0, 1.0).to_bits(), RELAXED);
+    }
+    /// Set stereo balance, clamped to `[-1, 1]` (0 = centered).
+    pub fn set_balance(&self, b: f32) {
+        self.shared
+            .balance_bits
+            .store(b.clamp(-1.0, 1.0).to_bits(), RELAXED);
+    }
+    /// Enable or disable ReplayGain loudness normalization.
+    pub fn set_replaygain_enabled(&self, on: bool) {
+        self.shared.replaygain_enabled.store(on, RELAXED);
+    }
+    /// Whether ReplayGain normalization is enabled.
+    pub fn replaygain_enabled(&self) -> bool {
+        self.shared.replaygain_enabled.load(RELAXED)
+    }
+    /// Set the crossfade length in seconds (0 = disabled ⇒ gapless transitions).
+    pub fn set_crossfade_secs(&self, secs: f64) {
+        let frames = (secs.max(0.0) * self.shared.out_rate as f64) as u32;
+        self.shared.crossfade_frames.store(frames, RELAXED);
+    }
+    /// Current crossfade length in seconds (0 = disabled).
+    pub fn crossfade_secs(&self) -> f64 {
+        self.shared.crossfade_frames.load(RELAXED) as f64 / self.shared.out_rate as f64
+    }
+    /// Whether manual track changes crossfade (vs. hard-cut + fade-in).
+    pub fn set_crossfade_on_manual(&self, on: bool) {
+        self.shared.crossfade_on_manual.store(on, RELAXED);
+    }
+    pub fn crossfade_on_manual(&self) -> bool {
+        self.shared.crossfade_on_manual.load(RELAXED)
+    }
+    /// Set the fade-in length on play (seconds; 0 = instant).
+    pub fn set_fade_in_secs(&self, secs: f64) {
+        let f = (secs.max(0.0) * self.shared.out_rate as f64) as u32;
+        self.shared.fade_in_frames.store(f, RELAXED);
+    }
+    /// Set the fade-out length on stop (seconds; 0 = instant).
+    pub fn set_fade_out_stop_secs(&self, secs: f64) {
+        let f = (secs.max(0.0) * self.shared.out_rate as f64) as u32;
+        self.shared.fade_out_stop_frames.store(f, RELAXED);
+    }
+    /// Set the fade-out length on pause (seconds; 0 = instant).
+    pub fn set_fade_out_pause_secs(&self, secs: f64) {
+        let f = (secs.max(0.0) * self.shared.out_rate as f64) as u32;
+        self.shared.fade_out_pause_frames.store(f, RELAXED);
+    }
+    pub fn fade_in_secs(&self) -> f64 {
+        self.shared.fade_in_frames.load(RELAXED) as f64 / self.shared.out_rate as f64
+    }
+    pub fn fade_out_stop_secs(&self) -> f64 {
+        self.shared.fade_out_stop_frames.load(RELAXED) as f64 / self.shared.out_rate as f64
+    }
+    pub fn fade_out_pause_secs(&self) -> f64 {
+        self.shared.fade_out_pause_frames.load(RELAXED) as f64 / self.shared.out_rate as f64
+    }
+    /// Current output volume.
+    pub fn volume(&self) -> f32 {
+        self.shared.volume()
+    }
+    /// Whether the user intends playback (transport state for the UI). Reflects
+    /// play/pause/stop immediately, independent of any in-flight audio fade.
+    pub fn is_playing(&self) -> bool {
+        self.shared.intent.load(RELAXED)
+    }
+    /// Whether the current track has reached its end.
+    pub fn is_finished(&self) -> bool {
+        self.shared.decode_done.load(RELAXED) && self.shared.output_buffered() == 0
+    }
+    /// Current play position in seconds.
+    pub fn position_secs(&self) -> f64 {
+        self.shared.played_frames.load(RELAXED) as f64 / self.shared.out_rate as f64
+    }
+    /// Current track duration in seconds (0.0 if unknown / no track).
+    pub fn duration_secs(&self) -> f64 {
+        self.shared.total_secs()
+    }
+
+    /// Enable or bypass the equalizer.
+    pub fn set_eq_enabled(&self, on: bool) {
+        self.shared.eq_enabled.store(on, RELAXED);
+        self.shared.eq_dirty.store(true, RELAXED);
+    }
+    /// Whether the equalizer is enabled.
+    pub fn eq_enabled(&self) -> bool {
+        self.shared.eq_enabled.load(RELAXED)
+    }
+    /// Set band `i`'s gain in dB.
+    pub fn set_eq_band(&self, i: usize, db: f32) {
+        if let Some(slot) = self.shared.eq_gains.get(i) {
+            slot.store(db.to_bits(), RELAXED);
+            self.shared.eq_dirty.store(true, RELAXED);
+        }
+    }
+    /// Band `i`'s current gain in dB.
+    pub fn eq_band(&self, i: usize) -> f32 {
+        self.shared
+            .eq_gains
+            .get(i)
+            .map(|s| f32::from_bits(s.load(RELAXED)))
+            .unwrap_or(0.0)
+    }
+    /// Set the preamp gain in dB.
+    pub fn set_eq_preamp(&self, db: f32) {
+        self.shared.eq_preamp_bits.store(db.to_bits(), RELAXED);
+        self.shared.eq_dirty.store(true, RELAXED);
+    }
+    /// Current preamp gain in dB.
+    pub fn eq_preamp(&self) -> f32 {
+        f32::from_bits(self.shared.eq_preamp_bits.load(RELAXED))
+    }
+
+    /// Current track's source sample rate in Hz (0 if none).
+    pub fn track_sample_rate(&self) -> u32 {
+        self.shared.track_rate.load(RELAXED)
+    }
+    /// Current bitrate in kbps (0 if none). Tracks the local rate while playing
+    /// a VBR file; equals the file average on CBR.
+    pub fn track_bitrate(&self) -> u32 {
+        self.shared.track_kbps.load(RELAXED)
+    }
+
+    /// Copy the most recent `n` mono output samples (for the visualizer).
+    pub fn peek_samples(&self, n: usize) -> Vec<f32> {
+        let mut out = Vec::with_capacity(n);
+        self.shared.viz.lock().unwrap().latest(n, &mut out);
+        out
+    }
+
+    /// The DSP plugin chain: `(name, enabled)` per plugin, in order.
+    pub fn dsp_plugins(&self) -> Vec<(String, bool)> {
+        self.shared.dsp_list.lock().unwrap().clone()
+    }
+    /// Enable/disable plugin `i`.
+    pub fn set_dsp_enabled(&self, i: usize, on: bool) {
+        // Update the shared list synchronously so the UI sees it immediately; the
+        // audio thread applies the change to the actual chain when it drains this.
+        if let Some(slot) = self.shared.dsp_list.lock().unwrap().get_mut(i) {
+            slot.1 = on;
+        }
+        let _ = self.tx.send(Command::DspEnable(i, on));
+    }
+    /// Swap plugins `a` and `b` (reorder the chain).
+    pub fn dsp_swap(&self, a: usize, b: usize) {
+        {
+            let mut list = self.shared.dsp_list.lock().unwrap();
+            if a < list.len() && b < list.len() {
+                list.swap(a, b);
+            }
+        }
+        {
+            let mut params = self.shared.dsp_params.lock().unwrap();
+            if a < params.len() && b < params.len() {
+                params.swap(a, b);
+            }
+        }
+        let _ = self.tx.send(Command::DspSwap(a, b));
+    }
+    /// Parameters of plugin `i`.
+    pub fn dsp_params(&self, i: usize) -> Vec<dsp::Param> {
+        self.shared
+            .dsp_params
+            .lock()
+            .unwrap()
+            .get(i)
+            .cloned()
+            .unwrap_or_default()
+    }
+    /// Set parameter `param` of plugin `plugin` to `value`.
+    pub fn set_dsp_param(&self, plugin: usize, param: usize, value: f32) {
+        // Mirror into the shared snapshot synchronously (UI reads it immediately).
+        if let Some(p) = self
+            .shared
+            .dsp_params
+            .lock()
+            .unwrap()
+            .get_mut(plugin)
+            .and_then(|ps| ps.get_mut(param))
+        {
+            p.value = value.clamp(p.min, p.max);
+        }
+        let _ = self.tx.send(Command::DspParam(plugin, param, value));
+    }
+}

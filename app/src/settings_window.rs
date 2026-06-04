@@ -27,6 +27,11 @@ pub enum Setting {
     Volume,
     Eq,
     ReplayGain,
+    Crossfade,
+    CrossfadeManual,
+    FadeIn,
+    FadeOutStop,
+    FadeOutPause,
     Shuffle,
     Repeat,
     Viz,
@@ -36,10 +41,15 @@ pub enum Setting {
     Dsp,
 }
 
-const ROWS: [Setting; 10] = [
+const ROWS: [Setting; 15] = [
     Setting::Volume,
     Setting::Eq,
     Setting::ReplayGain,
+    Setting::Crossfade,
+    Setting::CrossfadeManual,
+    Setting::FadeIn,
+    Setting::FadeOutStop,
+    Setting::FadeOutPause,
     Setting::Shuffle,
     Setting::Repeat,
     Setting::Viz,
@@ -59,6 +69,15 @@ pub enum Action {
     VolumeUp,
     ToggleEq,
     ToggleReplayGain,
+    CrossfadeDown,
+    CrossfadeUp,
+    ToggleCrossfadeManual,
+    FadeInDown,
+    FadeInUp,
+    FadeOutStopDown,
+    FadeOutStopUp,
+    FadeOutPauseDown,
+    FadeOutPauseUp,
     ToggleShuffle,
     ToggleRepeat,
     CycleViz,
@@ -83,6 +102,14 @@ pub struct Ui<'a> {
     pub remaining: bool,
     /// Double-size (2×) window mode.
     pub double_size: bool,
+    /// Crossfade length in seconds (0 = off ⇒ gapless).
+    pub crossfade_secs: f64,
+    /// Whether manual track changes crossfade (vs. hard-cut).
+    pub crossfade_on_manual: bool,
+    /// Whole-output fade lengths in seconds (0 = off).
+    pub fade_in_secs: f64,
+    pub fade_out_stop_secs: f64,
+    pub fade_out_pause_secs: f64,
     /// Current skin name.
     pub skin: &'a str,
 }
@@ -97,6 +124,38 @@ fn row_y(i: usize) -> f32 {
 
 fn in_rect(x: f32, y: f32, r: (f32, f32, f32, f32)) -> bool {
     x >= r.0 && x < r.0 + r.2 && y >= r.1 && y < r.1 + r.3
+}
+
+/// Right edge of the value column (where the `+` stepper is pinned).
+const VALUE_R: f32 = W - PAD_X;
+
+/// A − / + stepper row: left half of the value column is `down`, right is `up`.
+/// The `−`/`+` glyphs are drawn at the column edges (see `frame_sprites`), so
+/// they sit cleanly either side of this midpoint.
+fn split_value(x: f32, down: Action, up: Action) -> Action {
+    let mid = (VALUE_X + VALUE_R) / 2.0;
+    if x < mid { down } else { up }
+}
+
+/// Whether a setting is a − / + stepper (vs. a toggle/cycle).
+fn is_stepper(s: Setting) -> bool {
+    matches!(
+        s,
+        Setting::Volume
+            | Setting::Crossfade
+            | Setting::FadeIn
+            | Setting::FadeOutStop
+            | Setting::FadeOutPause
+    )
+}
+
+/// Format a fade length as a stepper value ("OFF" at 0).
+fn secs_value(secs: f64) -> String {
+    if secs <= 0.0 {
+        "OFF".to_string()
+    } else {
+        format!("{secs:.1}s")
+    }
 }
 
 /// What (if anything) a click at `(x, y)` triggers.
@@ -114,17 +173,17 @@ pub fn hit_test(x: f32, y: f32) -> Option<Action> {
     let i = row as usize;
     let setting = *ROWS.get(i)?;
     Some(match setting {
-        // Volume splits the value column into a − (left) and + (right) half.
-        Setting::Volume => {
-            let mid = (VALUE_X + (W - PAD_X)) / 2.0;
-            if x < mid {
-                Action::VolumeDown
-            } else {
-                Action::VolumeUp
-            }
-        }
+        // These split the value column into a − (left) and + (right) half.
+        Setting::Volume => split_value(x, Action::VolumeDown, Action::VolumeUp),
         Setting::Eq => Action::ToggleEq,
         Setting::ReplayGain => Action::ToggleReplayGain,
+        Setting::Crossfade => split_value(x, Action::CrossfadeDown, Action::CrossfadeUp),
+        Setting::CrossfadeManual => Action::ToggleCrossfadeManual,
+        Setting::FadeIn => split_value(x, Action::FadeInDown, Action::FadeInUp),
+        Setting::FadeOutStop => split_value(x, Action::FadeOutStopDown, Action::FadeOutStopUp),
+        Setting::FadeOutPause => {
+            split_value(x, Action::FadeOutPauseDown, Action::FadeOutPauseUp)
+        }
         Setting::Shuffle => Action::ToggleShuffle,
         Setting::Repeat => Action::ToggleRepeat,
         Setting::Viz => Action::CycleViz,
@@ -147,13 +206,15 @@ fn row_text(s: Setting, ui: &Ui) -> (&'static str, String) {
     match s {
         Setting::Volume => (
             "VOLUME",
-            format!(
-                "-   {}%   +",
-                (ui.volume.clamp(0.0, 1.0) * 100.0).round() as u32
-            ),
+            format!("{}%", (ui.volume.clamp(0.0, 1.0) * 100.0).round() as u32),
         ),
         Setting::Eq => ("EQUALIZER", on(ui.eq_on)),
         Setting::ReplayGain => ("REPLAY GAIN", on(ui.replaygain)),
+        Setting::Crossfade => ("CROSSFADE", secs_value(ui.crossfade_secs)),
+        Setting::CrossfadeManual => ("XFADE ON SKIP", on(ui.crossfade_on_manual)),
+        Setting::FadeIn => ("FADE IN", secs_value(ui.fade_in_secs)),
+        Setting::FadeOutStop => ("FADE OUT (STOP)", secs_value(ui.fade_out_stop_secs)),
+        Setting::FadeOutPause => ("FADE OUT (PAUSE)", secs_value(ui.fade_out_pause_secs)),
         Setting::Shuffle => ("SHUFFLE", on(ui.shuffle)),
         Setting::Repeat => ("REPEAT", on(ui.repeat)),
         Setting::Viz => ("VISUALIZER", ui.viz.to_string()),
@@ -186,7 +247,20 @@ pub fn frame_sprites(ui: &Ui) -> Vec<Sprite<'static>> {
         }
         let (label, value) = row_text(s, ui);
         push_text(&mut out, label, PAD_X, y + 2.0, TEXT);
-        push_text(&mut out, &value, VALUE_X, y + 2.0, VALUE);
+        if is_stepper(s) {
+            // `−` at the left edge, value centered, `+` at the right edge — so
+            // the two hit zones (split at the column midpoint) line up visually.
+            let cw = skin::font::CHAR_W as f32;
+            push_text(&mut out, "-", VALUE_X, y + 2.0, VALUE);
+            push_text(&mut out, "+", VALUE_R - cw, y + 2.0, VALUE);
+            let inner_l = VALUE_X + cw;
+            let inner_r = VALUE_R - cw;
+            let vw = value.chars().count() as f32 * cw;
+            let vx = (inner_l + inner_r - vw) / 2.0;
+            push_text(&mut out, &value, vx, y + 2.0, VALUE);
+        } else {
+            push_text(&mut out, &value, VALUE_X, y + 2.0, VALUE);
+        }
     }
     out
 }
