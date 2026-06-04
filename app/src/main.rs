@@ -488,6 +488,10 @@ impl App {
                 .engine
                 .as_ref()
                 .map_or(500, AudioEngine::output_buffer_ms),
+            output_device: self
+                .engine
+                .as_ref()
+                .and_then(|e| e.active_output_device().map(str::to_string)),
             fade_in_secs: self.engine.as_ref().map_or(0.5, AudioEngine::fade_in_secs),
             fade_out_stop_secs: self
                 .engine
@@ -590,6 +594,80 @@ impl App {
             })
             .collect()
     }
+    /// Switch the audio output device, recreating the engine (the sample
+    /// rate/channel count are baked into the engine's shared state, so a device
+    /// change needs a fresh engine). All settings + the current track/position
+    /// are carried across; `device = None` means the system default.
+    pub(crate) fn set_output_device(&mut self, device: Option<String>) {
+        let Some(old) = self.engine.as_ref() else {
+            return;
+        };
+        // Snapshot live state before dropping the old engine.
+        let (volume, eq_enabled, eq_preamp) = (old.volume(), old.eq_enabled(), old.eq_preamp());
+        let eq_gains: Vec<f32> = (0..audio::EQ_BANDS).map(|i| old.eq_band(i)).collect();
+        let (replaygain, crossfade, xfade_manual) = (
+            old.replaygain_enabled(),
+            old.crossfade_secs(),
+            old.crossfade_on_manual(),
+        );
+        let (buf_ms, fade_in, fade_stop, fade_pause) = (
+            old.output_buffer_ms(),
+            old.fade_in_secs(),
+            old.fade_out_stop_secs(),
+            old.fade_out_pause_secs(),
+        );
+        let was_playing = old.is_playing();
+        let position = old.position_secs();
+        let dsp_init: Vec<DspInit> = self
+            .dsp_state()
+            .into_iter()
+            .map(|d| DspInit {
+                name: d.name,
+                enabled: d.enabled,
+                params: d.params,
+            })
+            .collect();
+        let track = self
+            .playlist
+            .current
+            .and_then(|i| self.playlist.tracks.get(i))
+            .map(|t| t.path.clone());
+
+        // Drop the old engine first (releases the device), then open the new one.
+        self.engine = None;
+        match AudioEngine::new(dsp_init, device.as_deref()) {
+            Ok(e) => {
+                e.set_volume(volume);
+                e.set_balance(self.balance);
+                e.set_replaygain_enabled(replaygain);
+                e.set_crossfade_secs(crossfade);
+                e.set_crossfade_on_manual(xfade_manual);
+                e.set_output_buffer_ms(buf_ms);
+                e.set_fade_in_secs(fade_in);
+                e.set_fade_out_stop_secs(fade_stop);
+                e.set_fade_out_pause_secs(fade_pause);
+                e.set_eq_enabled(eq_enabled);
+                e.set_eq_preamp(eq_preamp);
+                for (i, &g) in eq_gains.iter().enumerate() {
+                    e.set_eq_band(i, g);
+                }
+                if let Some(path) = track {
+                    e.load(&path);
+                    if position > 0.0 {
+                        e.seek(position);
+                    }
+                    if was_playing {
+                        e.play();
+                    }
+                }
+                tracing::info!(device = ?e.active_output_device(), "switched output device");
+                self.engine = Some(e);
+                self.enqueue_next();
+            }
+            Err(err) => tracing::error!(error = %err, "failed to open output device; no audio"),
+        }
+    }
+
     /// Hot-swap to a different skin: reload it and re-upload textures everywhere.
     fn load_skin(&mut self, path: PathBuf) {
         let skin = match Skin::load(&path) {
@@ -956,7 +1034,7 @@ fn main() {
             params: d.params.clone(),
         })
         .collect();
-    let engine = match AudioEngine::new(dsp_init) {
+    let engine = match AudioEngine::new(dsp_init, config.output_device.as_deref()) {
         Ok(e) => Some(e),
         Err(e) => {
             tracing::error!(error = %e, "audio init failed; continuing without sound");

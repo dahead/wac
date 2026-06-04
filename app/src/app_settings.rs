@@ -49,6 +49,11 @@ impl App {
                 .engine
                 .as_ref()
                 .map_or(500, AudioEngine::output_buffer_ms),
+            output_device: self
+                .engine
+                .as_ref()
+                .and_then(AudioEngine::active_output_device)
+                .unwrap_or("DEFAULT"),
             skin: skin_name,
         };
         let sprites = settings_window::frame_sprites(&ui);
@@ -124,6 +129,22 @@ impl App {
                     let d = if matches!(action, A::BufferUp) { 50 } else { -50 };
                     e.set_output_buffer_ms((cur + d).clamp(50, 2000) as u32);
                 }
+                self.redraw_settings();
+            }
+            A::CycleOutput => {
+                // Cycle through [system default] + available devices, wrapping.
+                let names = AudioEngine::output_device_names();
+                let cur = self
+                    .engine
+                    .as_ref()
+                    .and_then(AudioEngine::active_output_device)
+                    .map(str::to_string);
+                // Build the option list: None (default) then each device name.
+                let mut opts: Vec<Option<String>> = vec![None];
+                opts.extend(names.into_iter().map(Some));
+                let idx = opts.iter().position(|o| *o == cur).unwrap_or(0);
+                let next = opts[(idx + 1) % opts.len()].clone();
+                self.set_output_device(next);
                 self.redraw_settings();
             }
             A::ToggleShuffle => {
