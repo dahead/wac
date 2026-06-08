@@ -357,7 +357,7 @@ pub(crate) fn save_settings_screenshot(skin: &Skin, path: &std::path::Path) {
         remaining: false,
         double_size: false,
         crossfade_secs: 2.0,
-        crossfade_on_manual: false,
+        crossfade_manual_secs: 1.0,
         fade_in_secs: 0.5,
         fade_out_stop_secs: 1.0,
         fade_out_pause_secs: 0.2,
@@ -366,6 +366,7 @@ pub(crate) fn save_settings_screenshot(skin: &Skin, path: &std::path::Path) {
         title_format: "ARTIST-TITLE",
         window_snap: true,
         enqueue_by_default: false,
+        single_instance: true,
         skin: "base-2.91",
     };
     let sprites = settings_window::frame_sprites(&ui);

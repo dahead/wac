@@ -182,12 +182,15 @@ impl AudioEngine {
         (self.shared.buffer_frames.load(RELAXED) as u64 * 1000 / self.shared.out_rate.max(1) as u64)
             as u32
     }
-    /// Whether manual track changes crossfade (vs. hard-cut + fade-in).
-    pub fn set_crossfade_on_manual(&self, on: bool) {
-        self.shared.crossfade_on_manual.store(on, RELAXED);
+    /// Set the manual-skip crossfade length in seconds (0 = hard-cut + fade-in),
+    /// independent of the automatic crossfade length.
+    pub fn set_crossfade_manual_secs(&self, secs: f64) {
+        let frames = (secs.max(0.0) * self.shared.out_rate as f64) as u32;
+        self.shared.crossfade_manual_frames.store(frames, RELAXED);
     }
-    pub fn crossfade_on_manual(&self) -> bool {
-        self.shared.crossfade_on_manual.load(RELAXED)
+    /// Current manual-skip crossfade length in seconds (0 = disabled).
+    pub fn crossfade_manual_secs(&self) -> f64 {
+        self.shared.crossfade_manual_frames.load(RELAXED) as f64 / self.shared.out_rate as f64
     }
     /// Set the fade-in length on play (seconds; 0 = instant).
     pub fn set_fade_in_secs(&self, secs: f64) {

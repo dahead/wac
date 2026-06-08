@@ -26,6 +26,10 @@ toml = "1.1.2"
 # OS-wide media-key shortcuts (play/pause/stop/next/prev). Cross-platform;
 # no-op under Wayland, which routes media keys through the compositor.
 global-hotkey = "0.7"
+# Single-instance IPC: forward a second launch's files to the running instance.
+# Cross-platform local sockets (Unix domain sockets / Windows named pipes),
+# synchronous API — no async runtime needed.
+interprocess = "2.4"
 
 # File-open dialogs. On Linux, use the XDG desktop portal (no GTK dependency);
 # on Windows/macOS, rfd's default features use the native system dialog.

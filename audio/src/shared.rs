@@ -60,10 +60,11 @@ pub(crate) struct Shared {
     /// Crossfade length in output frames (0 = disabled ⇒ gapless). Set from the
     /// `crossfade_secs` config; read by the controller.
     pub(crate) crossfade_frames: AtomicU32,
-    /// Whether a *manual* track change (Next/Prev/double-click) crossfades too.
-    /// When false (default), manual changes hard-cut + fade in; automatic
-    /// end-of-track advances always crossfade. (Winamp exposed both separately.)
-    pub(crate) crossfade_on_manual: AtomicBool,
+    /// Crossfade length in output frames for *manual* track changes
+    /// (Next/Prev/double-click), independent of `crossfade_frames`. 0 (default)
+    /// = manual changes hard-cut + fade in; automatic end-of-track advances use
+    /// `crossfade_frames`. (Winamp exposed the two lengths separately.)
+    pub(crate) crossfade_manual_frames: AtomicU32,
     /// Whole-output fade lengths in output frames (0 = instant). Set from config,
     /// read by the controller to drive the master-gain ramp.
     pub(crate) fade_in_frames: AtomicU32,
@@ -119,7 +120,7 @@ impl Shared {
             // Default ~0.5 s at the output rate (the historical hardcoded depth).
             buffer_frames: AtomicU32::new(out_rate / 2),
             crossfade_frames: AtomicU32::new(0),
-            crossfade_on_manual: AtomicBool::new(false),
+            crossfade_manual_frames: AtomicU32::new(0),
             fade_in_frames: AtomicU32::new(0),
             fade_out_stop_frames: AtomicU32::new(0),
             fade_out_pause_frames: AtomicU32::new(0),

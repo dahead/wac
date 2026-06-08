@@ -404,13 +404,12 @@ pub(crate) fn decoder_thread(rx: Receiver<Command>, shared: Arc<Shared>, dsp_ini
                 // A user-initiated play. Crossfade if already playing and enabled,
                 // else a hard load (clear + restart).
                 Command::Load(path) => {
-                    let crossfade_frames = shared.crossfade_frames.load(RELAXED) as u64;
                     let active = shared.active.load(RELAXED);
-                    // Manual changes crossfade only when the user opted in; auto
-                    // advances (handled below) always do.
-                    let manual_xfade = shared.crossfade_on_manual.load(RELAXED);
+                    // Manual changes use their own crossfade length (0 = off);
+                    // auto advances (handled below) use `crossfade_frames`.
+                    let manual_frames = shared.crossfade_manual_frames.load(RELAXED) as u64;
                     pending = Pending::None;
-                    if active && manual_xfade && crossfade_frames > 0 && primary.is_some() {
+                    if active && manual_frames > 0 && primary.is_some() {
                         if let Some(b) = InputFeed::open(&path, out_rate, out_ch) {
                             start_crossfade(
                                 &shared,
@@ -418,7 +417,7 @@ pub(crate) fn decoder_thread(rx: Receiver<Command>, shared: Arc<Shared>, dsp_ini
                                 &mut incoming,
                                 &mut xfade,
                                 b,
-                                crossfade_frames,
+                                manual_frames,
                                 false,
                             );
                         }
