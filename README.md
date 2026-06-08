@@ -72,17 +72,20 @@ cd wac
 # Build everything (release)
 make build          # or: cargo build --release
 
-# Install per-user under ~/.local (binary, bundled skins, desktop launcher)
+# Install per-user under ~/.local (binary, default skins, desktop launcher)
 make install
 ```
 
-`make install` places the `wac` binary on your path, copies the bundled skins to
+`make install` places the `wac` binary on your path, downloads the default skins to
 `~/.local/share/wac/skins`, and adds a desktop launcher. For a system-wide install, use
 `sudo PREFIX=/usr/local make install`. Remove it with `make uninstall`.
 
 ### Run without installing
 
+Skins aren't bundled in the repo — fetch the default ones first (one-time):
+
 ```bash
+make fetch-skins    # or: scripts/fetch-skins.sh
 cargo run -p app
 ```
 
@@ -177,9 +180,10 @@ immediately. Without `--play`, the playlist from the previous session is restore
 
 ## Skins
 
-WAC reads the same `.wsz` skin files as Winamp. A few are bundled in the `skins/` folder; more are
-available from the **[Winamp Skin Museum](https://skins.webamp.org/)**, where any skin can be
-downloaded as a `.wsz` file.
+WAC reads the same `.wsz` skin files as Winamp. Skins are **not bundled in this repo** (they're
+copyrighted by their authors) — run `make fetch-skins` (or `scripts/fetch-skins.sh`) to download the
+two public defaults from the **[Winamp Skin Museum](https://skins.webamp.org/)**, where any skin can
+be downloaded as a `.wsz` file.
 
 To use a downloaded skin, either:
 

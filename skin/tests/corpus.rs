@@ -24,11 +24,26 @@ fn skins_dir() -> PathBuf {
         .join("skins")
 }
 
+/// Resolve a corpus skin's path, or `None` when it isn't on disk. Skins are
+/// copyrighted and not committed (see `skins/README.md`); a fresh clone only has
+/// what `scripts/fetch-skins.sh` pulls. Tests skip absent skins rather than fail.
+fn skin_file(name: &str) -> Option<PathBuf> {
+    let path = skins_dir().join(name);
+    if path.exists() {
+        Some(path)
+    } else {
+        eprintln!("skipping {name}: not present — run scripts/fetch-skins.sh");
+        None
+    }
+}
+
 #[test]
 fn every_corpus_skin_loads_with_a_populated_atlas() {
     for name in CORPUS {
-        let skin = Skin::load(skins_dir().join(name))
-            .unwrap_or_else(|e| panic!("failed to load {name}: {e}"));
+        let Some(path) = skin_file(name) else {
+            continue;
+        };
+        let skin = Skin::load(path).unwrap_or_else(|e| panic!("failed to load {name}: {e}"));
         assert!(
             !skin.bitmaps.is_empty(),
             "{name} produced an empty sprite atlas"
@@ -46,7 +61,10 @@ fn quirk_case_insensitive_lookup() {
     // base-2.91 stores `MAIN.BMP` (upper); 3_Micron2winamp stores `Main.bmp` (mixed).
     // Both must resolve under the canonical `MAIN.BMP` key.
     for name in ["base-2.91.wsz", "3_Micron2winamp.wsz"] {
-        let skin = Skin::load(skins_dir().join(name)).unwrap();
+        let Some(path) = skin_file(name) else {
+            continue;
+        };
+        let skin = Skin::load(path).unwrap();
         assert!(
             skin.bitmap("MAIN.BMP").is_some(),
             "{name}: MAIN.BMP not resolved case-insensitively"
@@ -57,7 +75,10 @@ fn quirk_case_insensitive_lookup() {
 #[test]
 fn quirk_subfolder_resolved_by_basename() {
     // hitachi_v11e wraps every asset under `hitachi_v11e/`.
-    let skin = Skin::load(skins_dir().join("hitachi_v11e.wsz")).unwrap();
+    let Some(path) = skin_file("hitachi_v11e.wsz") else {
+        return;
+    };
+    let skin = Skin::load(path).unwrap();
     assert!(
         skin.bitmap("MAIN.BMP").is_some(),
         "nested MAIN.BMP not resolved by basename"
@@ -68,7 +89,10 @@ fn quirk_subfolder_resolved_by_basename() {
 #[test]
 fn quirk_missing_files_fall_back() {
     // 3_Micron2winamp ships no region.txt and no BALANCE.BMP.
-    let skin = Skin::load(skins_dir().join("3_Micron2winamp.wsz")).unwrap();
+    let Some(path) = skin_file("3_Micron2winamp.wsz") else {
+        return;
+    };
+    let skin = Skin::load(path).unwrap();
     assert!(skin.region.is_empty(), "expected no region polygons");
     assert!(
         skin.bitmap("BALANCE.BMP").is_none(),
@@ -82,7 +106,10 @@ fn quirk_missing_files_fall_back() {
 fn base_skin_region_txt_is_all_comments_so_falls_back() {
     // base-2.91's region.txt is the documented template — every line is a `;`
     // comment, so it defines no polygons and the window stays rectangular.
-    let skin = Skin::load(skins_dir().join("base-2.91.wsz")).unwrap();
+    let Some(path) = skin_file("base-2.91.wsz") else {
+        return;
+    };
+    let skin = Skin::load(path).unwrap();
     assert!(
         skin.region.is_empty(),
         "base skin's commented-out region.txt should yield no polygons"
@@ -94,7 +121,10 @@ fn base_skin_region_txt_is_all_comments_so_falls_back() {
 #[test]
 fn real_region_parses_into_polygons() {
     // Sony_Esprit defines [Normal] with NumPoints=4,4,4 → three 4-vertex polygons.
-    let skin = Skin::load(skins_dir().join("Sony_Esprit.wsz")).unwrap();
+    let Some(path) = skin_file("Sony_Esprit.wsz") else {
+        return;
+    };
+    let skin = Skin::load(path).unwrap();
     let normal = skin
         .region
         .section("normal")
@@ -111,7 +141,10 @@ fn real_region_parses_into_polygons() {
 fn region_coverage_mask_shapes_real_skins() {
     // Winamp5_Classified has rounded corners (stepped polygons), so its 275×116
     // coverage mask must leave the very corners uncovered while the centre is in.
-    let skin = Skin::load(skins_dir().join("Winamp5_Classified_v5.5.wsz")).unwrap();
+    let Some(path) = skin_file("Winamp5_Classified_v5.5.wsz") else {
+        return;
+    };
+    let skin = Skin::load(path).unwrap();
     let mask = skin
         .region
         .coverage_mask("normal", 275, 116)
@@ -128,6 +161,8 @@ fn region_coverage_mask_shapes_real_skins() {
 
     // base-2.91's region.txt is entirely commented out ⇒ no polygons ⇒ no mask
     // (rectangular fallback).
-    let plain = Skin::load(skins_dir().join("base-2.91.wsz")).unwrap();
-    assert!(plain.region.coverage_mask("normal", 275, 116).is_none());
+    if let Some(base) = skin_file("base-2.91.wsz") {
+        let plain = Skin::load(base).unwrap();
+        assert!(plain.region.coverage_mask("normal", 275, 116).is_none());
+    }
 }

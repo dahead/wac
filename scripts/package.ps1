@@ -31,7 +31,8 @@ New-Item -ItemType Directory -Force -Path "$stage\skins" | Out-Null
 Copy-Item target\release\wac.exe $stage\
 $plugin = 'target\release\wac_plugin_tremolo.dll'
 if (Test-Path $plugin) { Copy-Item $plugin $stage\ }
-Copy-Item skins\*.wsz $stage\skins\
+# Only the public default skins (fetched on demand) - not the user's local skins.
+& "$PSScriptRoot\fetch-skins.ps1" -Dest "$stage\skins"
 # Bundled demo track: loaded automatically on a fresh launch (empty playlist).
 if (Test-Path assets\demo.mp3) { Copy-Item assets\demo.mp3 $stage\ }
 if (Test-Path ROADMAP.md) { Copy-Item ROADMAP.md $stage\ }
