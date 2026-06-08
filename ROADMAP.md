@@ -38,7 +38,7 @@ Scaffold the cargo workspace: root `Cargo.toml` plus the five crates (`app`, `sk
 
 (`skin`) Unzip `.wsz` (`zip`), decode BMPs (`image`), parse `region.txt`, `pledit.txt`, `viscolor.txt`. Build the sprite atlas and the coordinate tables (port `skinSprites.ts` from Webamp). Pure data work — no rendering dependency, can proceed in parallel with **Canvas**.
 
-Test corpus lives in `skins/` (6 real `.wsz` files). They already expose the three quirks the loader **must** handle — verify against all six:
+Test corpus lives in `skins/` (6 real `.wsz` files — **not committed**; copyrighted. `scripts/fetch-skins.sh` pulls the two public defaults, the other four are local-only, and `skin/tests/corpus.rs` skips any absent skin). They expose the three quirks the loader **must** handle — verify against all six locally:
 1. **Case-insensitive filename lookup** — `MAIN.BMP` (base-2.91) vs `Main.bmp` (3_Micron2winamp) vs `main.bmp` (hitachi_v11e). Never match by exact case.
 2. **Files may be nested in a subfolder** — `hitachi_v11e.wsz` wraps everything under `hitachi_v11e/`. Don't assume archive-root paths; resolve by basename.
 3. **Optional files are often absent** — `3_Micron2winamp.wsz` ships no `region.txt`, no `balance.bmp`, no cursors. Missing `region.txt` ⇒ fall back to a rectangular main window; tolerate every optional asset being absent.

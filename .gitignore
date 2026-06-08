@@ -2,3 +2,7 @@
 /dist
 **/*.rs.bk
 *.pdb
+
+# Skins are copyrighted by their authors and not redistributed here.
+# Fetch the public defaults with scripts/fetch-skins.sh (see skins/README.md).
+/skins/*.wsz

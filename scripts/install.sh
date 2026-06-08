@@ -33,9 +33,15 @@ echo ">> installing to $PREFIX"
 # Binary.
 install -Dm755 "$binary" "$bin_dir/wac"
 
-# Bundled skins (so the launcher has a default and 's'-key hot-swap finds siblings).
+# Public skins (so the launcher has a default and 's'-key hot-swap finds siblings).
+# Skins aren't committed; fetch the public defaults, then install only those — the
+# user's other local skins in skins/ are not redistributed.
+public_skins=(base-2.91.wsz Winamp3_Classified_v5.5.wsz)
+scripts/fetch-skins.sh skins
 install -d "$data_dir/skins"
-install -Dm644 skins/*.wsz -t "$data_dir/skins"
+for s in "${public_skins[@]}"; do
+    install -Dm644 "skins/$s" -t "$data_dir/skins"
+done
 default_skin="$data_dir/skins/base-2.91.wsz"
 
 # Desktop launcher — pass the installed skin path explicitly (wac's built-in
@@ -66,7 +72,7 @@ command -v update-desktop-database >/dev/null && \
 echo
 echo "installed:"
 echo "  $bin_dir/wac"
-echo "  $data_dir/skins/ ($(ls skins/*.wsz | wc -l) skins)"
+echo "  $data_dir/skins/ (${#public_skins[@]} skins)"
 echo "  $apps_dir/wac.desktop"
 [[ "${NO_PLUGIN:-}" != "1" && -f "$plugin" ]] && echo "  $plugin_dir/libwac_plugin_tremolo.so"
 echo

@@ -1,8 +1,11 @@
 # Convenience wrapper around scripts/ and cargo. See scripts/*.sh for details.
-.PHONY: build debug run test fmt lint check install uninstall package clean
+.PHONY: build debug run test fmt lint check install uninstall package clean fetch-skins
 
 build:        ## Release build (workspace + example plugin)
 	scripts/build.sh
+
+fetch-skins:  ## Download the public default skins into skins/
+	scripts/fetch-skins.sh
 
 debug:        ## Debug build
 	scripts/build.sh --debug

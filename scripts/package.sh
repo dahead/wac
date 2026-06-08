@@ -21,8 +21,9 @@ rm -rf "$stage"
 mkdir -p "$stage/skins" "$stage/scripts"
 cp target/release/wac "$stage/"
 cp target/release/libwac_plugin_tremolo.so "$stage/"
-cp skins/*.wsz "$stage/skins/"
-cp scripts/install.sh scripts/uninstall.sh "$stage/scripts/"
+# Only the public default skins (fetched on demand) — not the user's local skins.
+scripts/fetch-skins.sh "$stage/skins"
+cp scripts/install.sh scripts/uninstall.sh scripts/fetch-skins.sh "$stage/scripts/"
 cp ROADMAP.md "$stage/" 2>/dev/null || true
 [[ -f README.md ]] && cp README.md "$stage/"
 
