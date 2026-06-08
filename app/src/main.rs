@@ -31,6 +31,7 @@ mod playlist_window;
 mod prefs_window;
 mod settings_window;
 mod shots;
+mod single_instance;
 mod tracks;
 mod view;
 
@@ -50,6 +51,7 @@ use winit::window::WindowId;
 use cli::Args;
 use playlist_model::{Playlist, Track};
 use shots::*;
+use single_instance::{Role, UserEvent};
 use tracks::*;
 use view::View;
 
@@ -170,6 +172,7 @@ struct Startup {
     always_on_top: bool,
     window_snap: bool,
     enqueue_by_default: bool,
+    single_instance: bool,
     /// Which secondary windows to open at launch (restored from config).
     show_eq: bool,
     show_pl: bool,
@@ -272,6 +275,9 @@ struct App {
     window_snap: bool,
     /// When opening files, append to the queue instead of replacing + playing.
     enqueue_by_default: bool,
+    /// Single-instance mode persisted for save-out; the listen/forward decision
+    /// is made once at startup, so a runtime toggle takes effect next launch.
+    single_instance: bool,
     /// Desired initial visibility of the secondary windows (from config),
     /// consumed once by [`App::resumed`] when the windows are first created.
     init_show_eq: bool,
@@ -377,6 +383,7 @@ impl App {
             always_on_top: s.always_on_top,
             window_snap: s.window_snap,
             enqueue_by_default: s.enqueue_by_default,
+            single_instance: s.single_instance,
             init_show_eq: s.show_eq,
             init_show_pl: s.show_pl,
             init_show_prefs: s.show_prefs,
@@ -506,10 +513,10 @@ impl App {
                 .engine
                 .as_ref()
                 .map_or(2.0, AudioEngine::crossfade_secs),
-            crossfade_on_manual: self
+            crossfade_manual_secs: self
                 .engine
                 .as_ref()
-                .is_some_and(AudioEngine::crossfade_on_manual),
+                .map_or(0.0, AudioEngine::crossfade_manual_secs),
             output_buffer_ms: self
                 .engine
                 .as_ref()
@@ -537,6 +544,7 @@ impl App {
             always_on_top: self.always_on_top,
             window_snap: self.window_snap,
             enqueue_by_default: self.enqueue_by_default,
+            single_instance: self.single_instance,
             show_eq: self.eq.is_some(),
             show_pl: self.pl.is_some(),
             show_prefs: self.prefs.is_some(),
@@ -634,11 +642,11 @@ impl App {
         // Snapshot live state before dropping the old engine.
         let (volume, eq_enabled, eq_preamp) = (old.volume(), old.eq_enabled(), old.eq_preamp());
         let eq_gains: Vec<f32> = (0..audio::EQ_BANDS).map(|i| old.eq_band(i)).collect();
-        let (rg_mode, rg_preamp, crossfade, xfade_manual) = (
+        let (rg_mode, rg_preamp, crossfade, crossfade_manual) = (
             old.replaygain_mode(),
             old.replaygain_preamp(),
             old.crossfade_secs(),
-            old.crossfade_on_manual(),
+            old.crossfade_manual_secs(),
         );
         let (buf_ms, fade_in, fade_stop, fade_pause) = (
             old.output_buffer_ms(),
@@ -672,7 +680,7 @@ impl App {
                 e.set_replaygain_mode(rg_mode);
                 e.set_replaygain_preamp(rg_preamp);
                 e.set_crossfade_secs(crossfade);
-                e.set_crossfade_on_manual(xfade_manual);
+                e.set_crossfade_manual_secs(crossfade_manual);
                 e.set_output_buffer_ms(buf_ms);
                 e.set_fade_in_secs(fade_in);
                 e.set_fade_out_stop_secs(fade_stop);
@@ -772,7 +780,16 @@ impl App {
         }
     }
 }
-impl ApplicationHandler for App {
+impl ApplicationHandler<UserEvent> for App {
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
+        // A second launch forwarded files (or a bare focus ping) to us.
+        let UserEvent::Open(paths) = event;
+        if !paths.is_empty() {
+            self.add_tracks(collect_tracks(&paths));
+        }
+        self.focus_main();
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.main.is_some() {
             return;
@@ -1083,6 +1100,23 @@ fn main() {
         return;
     }
 
+    // Single-instance mode: if a primary is already running, forward our --play
+    // paths to it and exit; otherwise become the primary and hold the listener
+    // to serve once the event loop's proxy exists. Done before opening the audio
+    // device so a forwarding launch never grabs it. Any IPC error degrades to a
+    // normal standalone launch. (All headless --shot* modes have returned above.)
+    let mut ipc_listener = None;
+    if config.single_instance {
+        match single_instance::acquire(&args.play) {
+            Ok(Role::Secondary) => {
+                tracing::info!("forwarded files to running instance; exiting");
+                return;
+            }
+            Ok(Role::Primary(l)) => ipc_listener = Some(l),
+            Err(e) => tracing::warn!(error = %e, "single-instance disabled this launch"),
+        }
+    }
+
     // Open the audio output; continue without sound if it fails. The saved DSP
     // chain (order, enabled flags, parameters) is restored as the host is built.
     let dsp_init = config
@@ -1109,7 +1143,7 @@ fn main() {
         e.set_replaygain_mode(config.replaygain_mode);
         e.set_replaygain_preamp(config.replaygain_preamp);
         e.set_crossfade_secs(config.crossfade_secs);
-        e.set_crossfade_on_manual(config.crossfade_on_manual);
+        e.set_crossfade_manual_secs(config.crossfade_manual_secs);
         e.set_output_buffer_ms(config.output_buffer_ms);
         e.set_fade_in_secs(config.fade_in_secs);
         e.set_fade_out_stop_secs(config.fade_out_stop_secs);
@@ -1149,8 +1183,17 @@ fn main() {
         (t, cur, false, config.position_secs)
     };
 
-    let event_loop = EventLoop::new().expect("create event loop");
+    let event_loop = EventLoop::<UserEvent>::with_user_event()
+        .build()
+        .expect("create event loop");
     event_loop.set_control_flow(ControlFlow::Wait);
+
+    // Serve forwarded launches: a background thread accepts connections and
+    // wakes the event loop with the received paths via this proxy.
+    if let Some(listener) = ipc_listener {
+        let proxy = event_loop.create_proxy();
+        std::thread::spawn(move || single_instance::serve(listener, proxy));
+    }
 
     let mut app = App::new(Startup {
         skin,
@@ -1173,6 +1216,7 @@ fn main() {
         always_on_top: config.always_on_top,
         window_snap: config.window_snap,
         enqueue_by_default: config.enqueue_by_default,
+        single_instance: config.single_instance,
         show_eq: config.show_eq,
         show_pl: config.show_pl,
         show_prefs: config.show_prefs,
@@ -1187,6 +1231,7 @@ fn main() {
     event_loop.run_app(&mut app).expect("run event loop");
 
     app.save_config();
+    single_instance::cleanup();
     tracing::info!("wac exiting");
 }
 

@@ -38,6 +38,7 @@ pub enum Setting {
     TitleFmt,
     WindowSnap,
     EnqueueFiles,
+    SingleInstance,
     Shuffle,
     Repeat,
     Viz,
@@ -47,7 +48,7 @@ pub enum Setting {
     Dsp,
 }
 
-const ROWS: [Setting; 21] = [
+const ROWS: [Setting; 22] = [
     Setting::Volume,
     Setting::Eq,
     Setting::ReplayGain,
@@ -62,6 +63,7 @@ const ROWS: [Setting; 21] = [
     Setting::TitleFmt,
     Setting::WindowSnap,
     Setting::EnqueueFiles,
+    Setting::SingleInstance,
     Setting::Shuffle,
     Setting::Repeat,
     Setting::Viz,
@@ -85,7 +87,8 @@ pub enum Action {
     ReplayGainPreampUp,
     CrossfadeDown,
     CrossfadeUp,
-    ToggleCrossfadeManual,
+    CrossfadeManualDown,
+    CrossfadeManualUp,
     FadeInDown,
     FadeInUp,
     FadeOutStopDown,
@@ -98,6 +101,7 @@ pub enum Action {
     CycleTitleFmt,
     ToggleWindowSnap,
     ToggleEnqueueFiles,
+    ToggleSingleInstance,
     ToggleShuffle,
     ToggleRepeat,
     CycleViz,
@@ -127,8 +131,8 @@ pub struct Ui<'a> {
     pub double_size: bool,
     /// Crossfade length in seconds (0 = off ⇒ gapless).
     pub crossfade_secs: f64,
-    /// Whether manual track changes crossfade (vs. hard-cut).
-    pub crossfade_on_manual: bool,
+    /// Manual-skip crossfade length in seconds (0 = off ⇒ hard-cut).
+    pub crossfade_manual_secs: f64,
     /// Whole-output fade lengths in seconds (0 = off).
     pub fade_in_secs: f64,
     pub fade_out_stop_secs: f64,
@@ -143,6 +147,8 @@ pub struct Ui<'a> {
     pub window_snap: bool,
     /// Enqueue (append) opened files instead of replace+play.
     pub enqueue_by_default: bool,
+    /// Single-instance mode (forward a second launch to the running instance).
+    pub single_instance: bool,
     /// Current skin name.
     pub skin: &'a str,
 }
@@ -177,6 +183,7 @@ fn is_stepper(s: Setting) -> bool {
         Setting::Volume
             | Setting::ReplayGainPreamp
             | Setting::Crossfade
+            | Setting::CrossfadeManual
             | Setting::FadeIn
             | Setting::FadeOutStop
             | Setting::FadeOutPause
@@ -216,7 +223,9 @@ pub fn hit_test(x: f32, y: f32) -> Option<Action> {
             split_value(x, Action::ReplayGainPreampDown, Action::ReplayGainPreampUp)
         }
         Setting::Crossfade => split_value(x, Action::CrossfadeDown, Action::CrossfadeUp),
-        Setting::CrossfadeManual => Action::ToggleCrossfadeManual,
+        Setting::CrossfadeManual => {
+            split_value(x, Action::CrossfadeManualDown, Action::CrossfadeManualUp)
+        }
         Setting::FadeIn => split_value(x, Action::FadeInDown, Action::FadeInUp),
         Setting::FadeOutStop => split_value(x, Action::FadeOutStopDown, Action::FadeOutStopUp),
         Setting::FadeOutPause => {
@@ -227,6 +236,7 @@ pub fn hit_test(x: f32, y: f32) -> Option<Action> {
         Setting::TitleFmt => Action::CycleTitleFmt,
         Setting::WindowSnap => Action::ToggleWindowSnap,
         Setting::EnqueueFiles => Action::ToggleEnqueueFiles,
+        Setting::SingleInstance => Action::ToggleSingleInstance,
         Setting::Shuffle => Action::ToggleShuffle,
         Setting::Repeat => Action::ToggleRepeat,
         Setting::Viz => Action::CycleViz,
@@ -255,7 +265,7 @@ fn row_text(s: Setting, ui: &Ui) -> (&'static str, String) {
         Setting::ReplayGain => ("REPLAY GAIN", ui.replaygain.to_string()),
         Setting::ReplayGainPreamp => ("RG PREAMP", format!("{:+.1}dB", ui.replaygain_preamp)),
         Setting::Crossfade => ("CROSSFADE", secs_value(ui.crossfade_secs)),
-        Setting::CrossfadeManual => ("XFADE ON SKIP", on(ui.crossfade_on_manual)),
+        Setting::CrossfadeManual => ("XFADE ON SKIP", secs_value(ui.crossfade_manual_secs)),
         Setting::FadeIn => ("FADE IN", secs_value(ui.fade_in_secs)),
         Setting::FadeOutStop => ("FADE OUT (STOP)", secs_value(ui.fade_out_stop_secs)),
         Setting::FadeOutPause => ("FADE OUT (PAUSE)", secs_value(ui.fade_out_pause_secs)),
@@ -268,6 +278,7 @@ fn row_text(s: Setting, ui: &Ui) -> (&'static str, String) {
         Setting::TitleFmt => ("TITLE FMT", ui.title_format.to_string()),
         Setting::WindowSnap => ("WINDOW SNAP", on(ui.window_snap)),
         Setting::EnqueueFiles => ("ENQUEUE FILES", on(ui.enqueue_by_default)),
+        Setting::SingleInstance => ("SINGLE INSTANCE", on(ui.single_instance)),
         Setting::Shuffle => ("SHUFFLE", on(ui.shuffle)),
         Setting::Repeat => ("REPEAT", on(ui.repeat)),
         Setting::Viz => ("VISUALIZER", ui.viz.to_string()),

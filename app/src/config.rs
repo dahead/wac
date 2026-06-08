@@ -36,8 +36,9 @@ pub struct Config {
     pub replaygain_preamp: f32,
     /// Crossfade length between tracks in seconds (0 = disabled ⇒ gapless).
     pub crossfade_secs: f64,
-    /// Whether manual track changes crossfade too (default: hard-cut + fade-in).
-    pub crossfade_on_manual: bool,
+    /// Manual-skip crossfade length in seconds (0 = hard-cut + fade-in),
+    /// independent of `crossfade_secs`.
+    pub crossfade_manual_secs: f64,
     /// Output buffer depth in milliseconds (lower = less latency, more underruns).
     pub output_buffer_ms: u32,
     /// Output device name (`None` = system default; unknown name falls back).
@@ -67,6 +68,10 @@ pub struct Config {
     pub window_snap: bool,
     /// When adding files, append to the queue instead of replacing + playing.
     pub enqueue_by_default: bool,
+    /// Single-instance mode: a second launch forwards its files to the running
+    /// instance and exits, instead of opening a new window (Winamp's "allow only
+    /// one instance"). Default on.
+    pub single_instance: bool,
     /// Which secondary windows were open at exit, restored on launch. Defaults
     /// reproduce Winamp's first-run layout: main + EQ + playlist shown, the DSP
     /// plugins panel and settings panel hidden.
@@ -105,7 +110,7 @@ impl Default for Config {
             replaygain_mode: 0,
             replaygain_preamp: 0.0,
             crossfade_secs: 2.0,
-            crossfade_on_manual: false,
+            crossfade_manual_secs: 0.0,
             output_buffer_ms: 500,
             output_device: None,
             title_format: 0,
@@ -122,6 +127,7 @@ impl Default for Config {
             always_on_top: false,
             window_snap: true,
             enqueue_by_default: false,
+            single_instance: true,
             show_eq: true,
             show_pl: true,
             show_prefs: false,
@@ -174,7 +180,7 @@ impl Config {
 /// The per-user config directory: `%APPDATA%\wac` on Windows, else
 /// `$XDG_CONFIG_HOME/wac` (falling back to `$HOME/.config/wac`).
 #[cfg(windows)]
-fn config_dir() -> PathBuf {
+pub(crate) fn config_dir() -> PathBuf {
     std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))
@@ -182,7 +188,7 @@ fn config_dir() -> PathBuf {
 }
 
 #[cfg(not(windows))]
-fn config_dir() -> PathBuf {
+pub(crate) fn config_dir() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
@@ -212,7 +218,7 @@ mod tests {
             replaygain_mode: 2,
             replaygain_preamp: -3.0,
             crossfade_secs: 3.5,
-            crossfade_on_manual: true,
+            crossfade_manual_secs: 1.5,
             output_buffer_ms: 750,
             output_device: Some("Speakers".into()),
             title_format: 2,
@@ -229,6 +235,7 @@ mod tests {
             always_on_top: true,
             window_snap: false,
             enqueue_by_default: true,
+            single_instance: false,
             show_eq: true,
             show_pl: false,
             show_prefs: true,
@@ -257,7 +264,7 @@ mod tests {
         assert_eq!(back.replaygain_mode, 2);
         assert_eq!(back.replaygain_preamp, -3.0);
         assert_eq!(back.crossfade_secs, 3.5);
-        assert!(back.crossfade_on_manual);
+        assert_eq!(back.crossfade_manual_secs, 1.5);
         assert_eq!(back.output_buffer_ms, 750);
         assert_eq!(back.output_device.as_deref(), Some("Speakers"));
         assert_eq!(back.title_format, 2);
@@ -273,6 +280,7 @@ mod tests {
         assert!(back.always_on_top);
         assert!(!back.window_snap);
         assert!(back.enqueue_by_default);
+        assert!(!back.single_instance);
         assert!(back.show_eq);
         assert!(!back.show_pl);
         assert!(back.show_prefs);

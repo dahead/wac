@@ -38,10 +38,10 @@ impl App {
             remaining: self.show_remaining,
             double_size: self.double_size,
             crossfade_secs: self.engine.as_ref().map_or(0.0, AudioEngine::crossfade_secs),
-            crossfade_on_manual: self
+            crossfade_manual_secs: self
                 .engine
                 .as_ref()
-                .is_some_and(AudioEngine::crossfade_on_manual),
+                .map_or(0.0, AudioEngine::crossfade_manual_secs),
             fade_in_secs: self.engine.as_ref().map_or(0.0, AudioEngine::fade_in_secs),
             fade_out_stop_secs: self
                 .engine
@@ -63,6 +63,7 @@ impl App {
             title_format: crate::tracks::title_format_name(crate::tracks::title_format()),
             window_snap: self.window_snap,
             enqueue_by_default: self.enqueue_by_default,
+            single_instance: self.single_instance,
             skin: skin_name,
         };
         let sprites = settings_window::frame_sprites(&ui);
@@ -112,9 +113,10 @@ impl App {
                 }
                 self.redraw_settings();
             }
-            A::ToggleCrossfadeManual => {
+            A::CrossfadeManualDown | A::CrossfadeManualUp => {
                 if let Some(e) = &self.engine {
-                    e.set_crossfade_on_manual(!e.crossfade_on_manual());
+                    let d = if matches!(action, A::CrossfadeManualUp) { 0.5 } else { -0.5 };
+                    e.set_crossfade_manual_secs((e.crossfade_manual_secs() + d).clamp(0.0, 12.0));
                 }
                 self.redraw_settings();
             }
@@ -174,6 +176,10 @@ impl App {
             }
             A::ToggleEnqueueFiles => {
                 self.enqueue_by_default = !self.enqueue_by_default;
+                self.redraw_settings();
+            }
+            A::ToggleSingleInstance => {
+                self.single_instance = !self.single_instance;
                 self.redraw_settings();
             }
             A::ToggleShuffle => {

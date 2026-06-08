@@ -223,6 +223,15 @@ impl App {
         }
     }
 
+    /// Best-effort raise/focus the main window (e.g. when a second launch
+    /// forwards files in single-instance mode). A no-op under Wayland, which
+    /// forbids clients from raising their own windows.
+    pub(crate) fn focus_main(&self) {
+        if let Some(v) = &self.main {
+            v.window.focus_window();
+        }
+    }
+
     /// Handle a completed main-window button click.
     pub(crate) fn activate(&mut self, action: Action, event_loop: &ActiveEventLoop) {
         match action {
