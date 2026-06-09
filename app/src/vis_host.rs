@@ -1,0 +1,110 @@
+//! Host for visualization plugins — the wac analog of Winamp's `vis_*.dll`
+//! loader, mirroring [`dsp::DspHost`]. Loads cdylibs from the user's vis-plugin
+//! directory via `libloading`, resolving the `wac_vis_create` entry point
+//! defined by [`vis_api::export_vis_plugin!`]. The AVS plugin (`avs.so`/`.dll`/
+//! `.dylib`) is one of these.
+//!
+//! Plugins are **not** `Send` (they own window-bound rendering state); the host
+//! lives on the UI thread, same as the event loop, so that's fine.
+
+use std::path::Path;
+
+use libloading::{Library, Symbol};
+use vis_api::VisPlugin;
+
+/// Native dynamic-library extension for plugins on this platform.
+#[cfg(windows)]
+const PLUGIN_EXT: &str = "dll";
+#[cfg(target_os = "macos")]
+const PLUGIN_EXT: &str = "dylib";
+#[cfg(all(unix, not(target_os = "macos")))]
+const PLUGIN_EXT: &str = "so";
+
+/// Symbol that `export_vis_plugin!` defines in a plugin cdylib.
+const CREATE_SYMBOL: &[u8] = b"wac_vis_create";
+type CreateFn = unsafe extern "C" fn() -> *mut core::ffi::c_void;
+
+/// The loaded visualization plugins, with one currently active.
+#[derive(Default)]
+pub struct VisHost {
+    plugins: Vec<Box<dyn VisPlugin>>,
+    /// Libraries kept alive as long as their plugins are in use.
+    _libs: Vec<Library>,
+    active: Option<usize>,
+}
+
+impl std::fmt::Debug for VisHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VisHost")
+            .field("plugins", &self.plugins.len())
+            .field("active", &self.active)
+            .finish()
+    }
+}
+
+impl VisHost {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Load every native plugin library in `dir`. Missing dir / bad plugins are
+    /// skipped. The first plugin loaded becomes active.
+    pub fn load_dir(&mut self, dir: &Path) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case(PLUGIN_EXT))
+            {
+                // SAFETY: loading user-supplied native code from the plugin dir;
+                // the library must be built against this exact `vis-api` crate,
+                // `raw-window-handle` version, and toolchain (documented caveat).
+                match unsafe { load_plugin(&path) } {
+                    Ok((lib, plugin)) => {
+                        tracing::info!("loaded vis plugin: {} ({})", plugin.name(), path.display());
+                        self._libs.push(lib);
+                        self.plugins.push(plugin);
+                    }
+                    Err(e) => tracing::warn!("skip vis plugin {}: {e}", path.display()),
+                }
+            }
+        }
+        if self.active.is_none() && !self.plugins.is_empty() {
+            self.active = Some(0);
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.plugins.is_empty()
+    }
+
+    /// Names of all loaded plugins (for the future preset/plugin-picker UI).
+    #[allow(dead_code)]
+    pub fn names(&self) -> Vec<String> {
+        self.plugins.iter().map(|p| p.name().to_string()).collect()
+    }
+
+    /// The active plugin, if any.
+    pub fn active_mut(&mut self) -> Option<&mut (dyn VisPlugin + 'static)> {
+        self.active.map(|i| self.plugins[i].as_mut())
+    }
+}
+
+/// # Safety
+/// `path` must be a cdylib built with `export_vis_plugin!` against this exact
+/// `vis-api` crate / `raw-window-handle` version / Rust toolchain.
+unsafe fn load_plugin(path: &Path) -> Result<(Library, Box<dyn VisPlugin>), libloading::Error> {
+    // SAFETY: caller's contract; the file is a user-provided native library.
+    let lib = unsafe { Library::new(path)? };
+    // SAFETY: symbol resolved by name; type matches `export_vis_plugin!`.
+    let create: Symbol<CreateFn> = unsafe { lib.get(CREATE_SYMBOL)? };
+    // SAFETY: `create` returns a `*mut Box<dyn VisPlugin>` per the macro contract.
+    let plugin = unsafe {
+        let raw = create() as *mut Box<dyn VisPlugin>;
+        *Box::from_raw(raw)
+    };
+    Ok((lib, plugin))
+}

@@ -14,32 +14,51 @@ use rustfft::{Fft, FftPlanner};
 /// Capacity (mono samples) of the visualizer tap ring.
 pub(crate) const VIZ_RING: usize = 4096;
 
-/// A fixed-size mono ring buffer of recently-output samples.
+/// A fixed-size stereo ring buffer of recently-output samples. Keeps left and
+/// right separately so the visualizer can present a true stereo waveform/
+/// spectrum (the AVS `visData` shape) while still offering a mono mix for wac's
+/// own embedded visualizer.
 pub(crate) struct VizRing {
-    buf: Vec<f32>,
+    bufl: Vec<f32>,
+    bufr: Vec<f32>,
     pos: usize,
 }
 
 impl VizRing {
     pub fn new() -> Self {
         Self {
-            buf: vec![0.0; VIZ_RING],
+            bufl: vec![0.0; VIZ_RING],
+            bufr: vec![0.0; VIZ_RING],
             pos: 0,
         }
     }
 
-    pub fn push(&mut self, s: f32) {
-        self.buf[self.pos] = s;
+    /// Push one stereo frame (mono sources pass the same value for both).
+    pub fn push(&mut self, l: f32, r: f32) {
+        self.bufl[self.pos] = l;
+        self.bufr[self.pos] = r;
         self.pos = (self.pos + 1) % VIZ_RING;
     }
 
-    /// Copy the most recent `n` samples (chronological order) into `out`.
+    /// Copy the most recent `n` samples as a mono mix (chronological order).
     pub fn latest(&self, n: usize, out: &mut Vec<f32>) {
         out.clear();
         let n = n.min(VIZ_RING);
         for i in 0..n {
             let idx = (self.pos + VIZ_RING - n + i) % VIZ_RING;
-            out.push(self.buf[idx]);
+            out.push((self.bufl[idx] + self.bufr[idx]) * 0.5);
+        }
+    }
+
+    /// Copy the most recent `n` samples per channel (chronological order).
+    pub fn latest_stereo(&self, n: usize, left: &mut Vec<f32>, right: &mut Vec<f32>) {
+        left.clear();
+        right.clear();
+        let n = n.min(VIZ_RING);
+        for i in 0..n {
+            let idx = (self.pos + VIZ_RING - n + i) % VIZ_RING;
+            left.push(self.bufl[idx]);
+            right.push(self.bufr[idx]);
         }
     }
 }
@@ -105,6 +124,97 @@ impl Analyzer {
             self.out[b] = ((db + 2.5) / 4.0).clamp(0.0, 1.0);
         }
         &self.out
+    }
+}
+
+// ---------------------------------------------------------------------------
+// VisAnalyzer: builds Winamp's `visData` shape for visualization plugins (AVS).
+// ---------------------------------------------------------------------------
+
+const VIS_FFT_N: usize = 1024;
+
+/// Produces a [`vis_api::VisData`] (spectrum + waveform, two channels, 576
+/// points each, bytes `0..=255`) from recent stereo PCM — the exact layout a
+/// Winamp visualization plugin consumes.
+pub struct VisAnalyzer {
+    fft: Arc<dyn Fft<f32>>,
+    window: Vec<f32>,
+    buf: Vec<Complex<f32>>,
+}
+
+impl std::fmt::Debug for VisAnalyzer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VisAnalyzer").finish_non_exhaustive()
+    }
+}
+
+impl Default for VisAnalyzer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl VisAnalyzer {
+    pub fn new() -> Self {
+        let fft = FftPlanner::new().plan_fft_forward(VIS_FFT_N);
+        let window = (0..VIS_FFT_N)
+            .map(|i| 0.5 - 0.5 * (2.0 * PI * i as f32 / (VIS_FFT_N as f32 - 1.0)).cos())
+            .collect();
+        Self {
+            fft,
+            window,
+            buf: vec![Complex::new(0.0, 0.0); VIS_FFT_N],
+        }
+    }
+
+    /// Fill one channel's waveform (`576` bytes, `128` = zero) from `samples`.
+    fn waveform_into(samples: &[f32], out: &mut [u8; vis_api::VIS_POINTS]) {
+        let n = vis_api::VIS_POINTS;
+        let start = samples.len().saturating_sub(n);
+        for (o, s) in out.iter_mut().zip(samples[start..].iter().chain(std::iter::repeat(&0.0))) {
+            *o = (128.0 + (s.clamp(-1.0, 1.0) * 127.0)).round() as u8;
+        }
+    }
+
+    /// Fill one channel's spectrum (`576` magnitude bytes) from `samples`.
+    fn spectrum_into(&mut self, samples: &[f32], out: &mut [u8; vis_api::VIS_POINTS]) {
+        let start = samples.len().saturating_sub(VIS_FFT_N);
+        for i in 0..VIS_FFT_N {
+            let s = samples.get(start + i).copied().unwrap_or(0.0);
+            self.buf[i] = Complex::new(s * self.window[i], 0.0);
+        }
+        self.fft.process(&mut self.buf);
+        let half = VIS_FFT_N / 2;
+        let points = vis_api::VIS_POINTS;
+        for (b, o) in out.iter_mut().enumerate() {
+            // Stretch `half` usable FFT bins across the 576 output points.
+            let bin = (b * half / points).clamp(1, half - 1);
+            let mag = self.buf[bin].norm();
+            // Log-scale to 0..255 (matches the perceptual range AVS expects).
+            let db = (mag + 1e-6).log10();
+            let v = ((db + 2.5) / 4.0).clamp(0.0, 1.0);
+            *o = (v * 255.0) as u8;
+        }
+    }
+
+    /// Build a full [`vis_api::VisData`] from recent left/right PCM.
+    pub fn build(
+        &mut self,
+        left: &[f32],
+        right: &[f32],
+        sample_rate: u32,
+        channels: u8,
+    ) -> vis_api::VisData {
+        let mut d = vis_api::VisData {
+            sample_rate,
+            channels,
+            ..Default::default()
+        };
+        Self::waveform_into(left, &mut d.waveform[0]);
+        Self::waveform_into(right, &mut d.waveform[1]);
+        self.spectrum_into(left, &mut d.spectrum[0]);
+        self.spectrum_into(right, &mut d.spectrum[1]);
+        d
     }
 }
 

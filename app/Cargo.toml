@@ -17,9 +17,13 @@ skin.workspace = true
 render.workspace = true
 audio.workspace = true
 dsp.workspace = true
+vis-api.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 winit = "0.30.13"
+# Load visualization plugins (AVS) as cdylibs and pass them the window handles.
+libloading.workspace = true
+raw-window-handle.workspace = true
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 serde = { version = "1.0.228", features = ["derive"] }
 toml = "1.1.2"

@@ -314,6 +314,8 @@ impl App {
                 "z" | "Z" => self.activate(Action::Previous, event_loop),
                 "r" | "R" => self.repeat = !self.repeat,
                 "s" | "S" => self.cycle_skin(),
+                // Toggle the AVS / visualization-plugin window.
+                "k" | "K" => self.toggle_vis_window(event_loop),
                 // Jump to file: open an incremental playlist search.
                 "j" | "J" => self.jump_query = Some(String::new()),
                 // Step 1 second back/forward, like a video player. `=` is the

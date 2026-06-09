@@ -34,9 +34,14 @@ mod shots;
 mod single_instance;
 mod tracks;
 mod view;
+mod vis_host;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+use winit::window::Window;
 
 use audio::{AudioEngine, DspInit};
 use main_window::{CANVAS_H, CANVAS_W, Hit};
@@ -324,6 +329,14 @@ struct App {
     last_autosave: Instant,
     /// OS-wide media-key shortcuts, if the platform granted them.
     hotkeys: Option<hotkeys::Hotkeys>,
+    /// Loaded visualization plugins (AVS et al.). Like Winamp's vis plugins,
+    /// the host feeds them audio and they render into their own window.
+    vis_host: vis_host::VisHost,
+    /// The visualization-plugin window (created on demand). Not a `View`: the
+    /// plugin owns its rendering (e.g. via softbuffer), not wac's wgpu.
+    vis_window: Option<Arc<Window>>,
+    /// Builds the Winamp-shaped `VisData` fed to the active vis plugin.
+    vis_analyzer: audio::VisAnalyzer,
 }
 
 impl App {
@@ -350,6 +363,9 @@ impl App {
             }
         }
         let skin_paths = discover_skins(&s.skin_path);
+        // Load visualization plugins (e.g. AVS) from `<config>/vis/`.
+        let mut vis_host = vis_host::VisHost::new();
+        vis_host.load_dir(&config::config_dir().join("vis"));
         Self {
             skin: s.skin,
             skin_path: s.skin_path,
@@ -424,6 +440,9 @@ impl App {
             ),
             last_autosave: Instant::now(),
             hotkeys: hotkeys::Hotkeys::new(),
+            vis_host,
+            vis_window: None,
+            vis_analyzer: audio::VisAnalyzer::new(),
         }
     }
 
@@ -445,6 +464,76 @@ impl App {
         };
         self.activate(mapped, event_loop);
     }
+
+    /// Open (or close) the visualization-plugin window. The active plugin (e.g.
+    /// AVS) renders into it itself; wac only creates the window, feeds audio, and
+    /// drives frames. No-op with a log if no vis plugin is loaded.
+    fn toggle_vis_window(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(w) = self.vis_window.take() {
+            if let Some(p) = self.vis_host.active_mut() {
+                p.quit();
+            }
+            drop(w);
+            return;
+        }
+        if self.vis_host.is_empty() {
+            tracing::warn!(
+                "no visualization plugins loaded — drop avs.{} into {}/vis/",
+                std::env::consts::DLL_EXTENSION,
+                config::config_dir().display(),
+            );
+            return;
+        }
+        let attrs = Window::default_attributes()
+            .with_title("AVS — Advanced Visualization Studio")
+            .with_inner_size(LogicalSize::new(512.0, 384.0));
+        let window = match event_loop.create_window(attrs) {
+            Ok(w) => Arc::new(w),
+            Err(e) => {
+                tracing::error!("failed to create AVS window: {e}");
+                return;
+            }
+        };
+        let size = window.inner_size();
+        match (window.window_handle(), window.display_handle()) {
+            (Ok(wh), Ok(dh)) => {
+                let (raw_w, raw_d) = (wh.as_raw(), dh.as_raw());
+                if let Some(p) = self.vis_host.active_mut() {
+                    p.init(raw_w, raw_d, size.width.max(1), size.height.max(1));
+                    // Auto-load the first available preset, if any.
+                    if let Some(first) = p.presets().first().cloned() {
+                        p.load_preset(&first);
+                    }
+                }
+            }
+            _ => {
+                tracing::error!("AVS window: no raw window/display handle");
+                return;
+            }
+        }
+        window.request_redraw();
+        self.vis_window = Some(window);
+    }
+
+    /// Render one frame of the active visualization plugin: build the Winamp-
+    /// shaped `VisData` from recent stereo PCM and hand it to the plugin.
+    fn render_vis(&mut self) {
+        if self.vis_window.is_none() {
+            return;
+        }
+        let (left, right, rate) = match &self.engine {
+            Some(e) => {
+                let (l, r) = e.peek_stereo(1024);
+                (l, r, e.output_sample_rate())
+            }
+            None => (vec![0.0; 1024], vec![0.0; 1024], 44_100),
+        };
+        let data = self.vis_analyzer.build(&left, &right, rate, 2);
+        if let Some(p) = self.vis_host.active_mut() {
+            p.render(&data);
+        }
+    }
+
     /// Whether a titlebar press on window `id` completes a double-click (and
     /// records the press otherwise). Used for double-click-to-shade.
     fn is_double_title_click(&mut self, id: WindowId) -> bool {
@@ -880,6 +969,26 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        // The visualization-plugin window is self-contained: the plugin owns its
+        // rendering, so we only route frame/resize/close to it.
+        if self.vis_window.as_ref().is_some_and(|w| w.id() == id) {
+            match event {
+                WindowEvent::RedrawRequested => self.render_vis(),
+                WindowEvent::Resized(sz) => {
+                    if let Some(p) = self.vis_host.active_mut() {
+                        p.resize(sz.width.max(1), sz.height.max(1));
+                    }
+                }
+                WindowEvent::CloseRequested => {
+                    if let Some(p) = self.vis_host.active_mut() {
+                        p.quit();
+                    }
+                    self.vis_window = None;
+                }
+                _ => {}
+            }
+            return;
+        }
         // Files dropped from the OS file manager are added to the playlist,
         // whichever window they land on (one event per file/dir).
         if let WindowEvent::DroppedFile(path) = &event {
@@ -1000,6 +1109,14 @@ impl ApplicationHandler<UserEvent> for App {
             if self.pl_shaded && let Some(v) = &self.pl {
                 v.request_redraw();
             }
+        }
+
+        // Drive the visualization plugin at ~60 fps while its window is open (AVS
+        // animates continuously off its own time, independent of transport state).
+        if let Some(w) = &self.vis_window {
+            w.request_redraw();
+            let tick = now + Duration::from_millis(16);
+            wake = Some(wake.map_or(tick, |x| x.min(tick)));
         }
 
         // Persist any window open/close/move/resize promptly, so a force-kill

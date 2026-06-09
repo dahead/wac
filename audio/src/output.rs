@@ -133,7 +133,8 @@ where
         let step = shared.master_step();
         let mut buf = shared.buffer.lock().unwrap();
         let mut viz = shared.viz.lock().unwrap();
-        let mut frame_sum = 0.0f32;
+        let mut frame_l = 0.0f32;
+        let mut frame_r = 0.0f32;
         let mut ch_i = 0usize;
         for slot in data.iter_mut() {
             match buf.pop_front() {
@@ -147,11 +148,23 @@ where
                     };
                     let v = s * vol * mg * bal;
                     *slot = T::from_sample(v);
-                    frame_sum += v;
+                    // Tap left/right for the stereo visualizer; mono output (1ch)
+                    // feeds both channels the same value.
+                    match ch_i {
+                        0 => {
+                            frame_l = v;
+                            if channels == 1 {
+                                frame_r = v;
+                            }
+                        }
+                        1 => frame_r = v,
+                        _ => {}
+                    }
                     ch_i += 1;
                     if ch_i == channels {
-                        viz.push(frame_sum / channels as f32);
-                        frame_sum = 0.0;
+                        viz.push(frame_l, frame_r);
+                        frame_l = 0.0;
+                        frame_r = 0.0;
                         ch_i = 0;
                         // Advance the master-gain ramp one frame toward target.
                         if mg < target {
