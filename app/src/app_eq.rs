@@ -383,8 +383,8 @@ impl App {
                         {
                             if self.is_double_title_click(id) {
                                 self.toggle_eq_shade();
-                            } else if let Some(v) = &self.eq {
-                                let _ = v.window.drag_window();
+                            } else {
+                                self.arm_titlebar_drag(id);
                             }
                         }
                     }

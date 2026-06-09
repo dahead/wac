@@ -59,6 +59,9 @@ pub(crate) struct View {
     pub(crate) unpin_pending: bool,
     /// Last cursor position in canvas (skin) coordinates.
     pub(crate) cursor: (f32, f32),
+    /// Last cursor position in physical pixels (window-relative), for the
+    /// titlebar drag-threshold check (which works in physical px, pre-scaling).
+    pub(crate) cursor_phys: (f64, f64),
     /// Cleared until the window's first frame is painted. The window is created
     /// hidden and revealed on first paint so it never flashes blank/white before
     /// the skin is composited.
@@ -112,6 +115,7 @@ impl View {
             min_size: min,
             unpin_pending: false,
             cursor: (0.0, 0.0),
+            cursor_phys: (0.0, 0.0),
             shown: false,
         }
     }
@@ -160,6 +164,7 @@ impl View {
     pub(crate) fn set_cursor(&mut self, pos: PhysicalPosition<f64>) {
         let f = self.scale * self.ui_scale;
         self.cursor = ((pos.x / f) as f32, (pos.y / f) as f32);
+        self.cursor_phys = (pos.x, pos.y);
     }
 
     /// Re-magnify the window to `ui_scale`× its current canvas size. The `Resized`

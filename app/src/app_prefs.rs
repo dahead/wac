@@ -97,8 +97,8 @@ impl App {
                 match prefs_window::hit_test(x, y) {
                     Some(prefs_window::Hit::Close) => self.close_prefs(),
                     Some(prefs_window::Hit::TitleBar) => {
-                        if let Some(v) = &self.prefs {
-                            let _ = v.window.drag_window();
+                        if let Some(id) = self.prefs.as_ref().map(|v| v.window.id()) {
+                            self.arm_titlebar_drag(id);
                         }
                     }
                     Some(prefs_window::Hit::Row(r)) if abs(r) < count => {

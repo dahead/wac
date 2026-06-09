@@ -5,7 +5,7 @@ use winit::window::WindowId;
 use crate::prefs_window;
 use crate::settings_window;
 use crate::view::{View, DOCK_TOLERANCE, FIRST_RUN_EQ_POS, FIRST_RUN_MAIN_POS, FIRST_RUN_PL_POS, positioning_supported, view_rect};
-use crate::{App, WinKind};
+use crate::{App, Drag, WinKind};
 use crate::view::is_wayland;
 use crate::dock;
 
@@ -171,45 +171,156 @@ impl App {
     }
 }
 
+/// Physical-pixel distance the cursor must travel after a titlebar press before
+/// it's treated as a window drag (below this, it stays a click — so a fast
+/// double-click toggles shade without ever entering the OS modal move loop).
+const DRAG_THRESHOLD: f64 = 5.0;
+
 impl App {
-    /// Handle a window `Moved` event for docking. Dragging the **main** window
-    /// carries any flush-docked companions with it; dragging a **secondary**
-    /// window magnetically snaps it to the others' edges. No-op where the
-    /// platform forbids positioning (Wayland), where `Moved` is also meaningless.
-    pub(crate) fn handle_dock_move(&mut self, id: WindowId, pos: PhysicalPosition<i32>) {
-        if !positioning_supported() || !self.window_snap {
-            return;
-        }
-        if self.main.as_ref().is_some_and(|v| v.window.id() == id) {
-            self.move_docked_group(pos);
-        } else {
-            self.snap_secondary(id, pos);
+    /// The open window with the given id, if any.
+    pub(crate) fn view_by_id(&self, id: WindowId) -> Option<&View> {
+        [&self.main, &self.eq, &self.pl, &self.prefs, &self.settings]
+            .into_iter()
+            .flatten()
+            .find(|v| v.window.id() == id)
+    }
+
+    /// Begin a titlebar interaction. On positioning platforms, *arm* a pending
+    /// drag — it only becomes a real OS drag once the cursor moves past
+    /// [`DRAG_THRESHOLD`] (see [`App::promote_pending_drag`]), so a click that
+    /// turns out to be a double-click (shade toggle) never enters the OS modal
+    /// move loop. On Wayland there's no client positioning, so hand straight to
+    /// the compositor's interactive move.
+    pub(crate) fn arm_titlebar_drag(&mut self, id: WindowId) {
+        if positioning_supported() {
+            if let Some(v) = self.view_by_id(id) {
+                let p = v.cursor_phys;
+                self.pending_drag = Some((id, [p.0, p.1]));
+            }
+        } else if let Some(v) = self.view_by_id(id) {
+            let _ = v.window.drag_window();
         }
     }
 
-    /// Move companions that are flush-docked to the main window by the same
-    /// delta the main window just moved.
-    pub(crate) fn move_docked_group(&mut self, new: PhysicalPosition<i32>) {
-        let old = self.last_main_pos.replace([new.x, new.y]);
-        // First Moved only records the baseline (and main must still exist).
-        let (Some(main), Some(old)) = (&self.main, old) else {
+    /// While a titlebar press is armed, promote it to a real OS drag once the
+    /// cursor moves past [`DRAG_THRESHOLD`]. Returns `true` if the `CursorMoved`
+    /// belongs to the arming machinery and the caller should stop processing it
+    /// (a titlebar press grabs nothing else, so swallowing it is safe).
+    pub(crate) fn promote_pending_drag(&mut self, id: WindowId, pos: PhysicalPosition<f64>) -> bool {
+        let Some((pid, press)) = self.pending_drag else {
+            return false;
+        };
+        if pid != id {
+            return false;
+        }
+        let (dx, dy) = (pos.x - press[0], pos.y - press[1]);
+        if dx * dx + dy * dy < DRAG_THRESHOLD * DRAG_THRESHOLD {
+            return true; // still within the click threshold — keep waiting
+        }
+        self.pending_drag = None;
+        let Some(v) = self.view_by_id(id) else {
+            return true;
+        };
+        // Clone the window handle so the `&self` borrow ends before we mutate
+        // `self.drag` / query the docked group below.
+        let win = v.window.clone();
+        let start = win.outer_position().ok().map(|p| [p.x, p.y]);
+        let _ = win.drag_window();
+        if let Some(start) = start {
+            let group = self.docked_group(id);
+            self.drag = Some(Drag { id, start, group });
+        }
+        true
+    }
+
+    /// The set of open windows transitively docked to `dragged` (excluding it),
+    /// each with its current outer position — the rigid group that moves with
+    /// it. Empty when snapping is off or the window stands alone.
+    pub(crate) fn docked_group(&self, dragged: WindowId) -> Vec<(WindowId, [i32; 2])> {
+        if !self.window_snap {
+            return Vec::new();
+        }
+        let nodes: Vec<(WindowId, dock::Rect)> =
+            [&self.main, &self.eq, &self.pl, &self.prefs, &self.settings]
+                .into_iter()
+                .flatten()
+                .filter_map(|v| view_rect(v).map(|r| (v.window.id(), r)))
+                .collect();
+        let Some(seed) = nodes.iter().position(|(id, _)| *id == dragged) else {
+            return Vec::new();
+        };
+        // Grow the cluster by docked adjacency until it stops changing.
+        let mut in_group = vec![false; nodes.len()];
+        in_group[seed] = true;
+        loop {
+            let mut added = false;
+            for i in 0..nodes.len() {
+                if in_group[i] {
+                    continue;
+                }
+                let touches = (0..nodes.len()).any(|j| {
+                    in_group[j]
+                        && (dock::is_docked(nodes[i].1, nodes[j].1, DOCK_TOLERANCE)
+                            || dock::is_docked(nodes[j].1, nodes[i].1, DOCK_TOLERANCE))
+                });
+                if touches {
+                    in_group[i] = true;
+                    added = true;
+                }
+            }
+            if !added {
+                break;
+            }
+        }
+        nodes
+            .iter()
+            .enumerate()
+            .filter(|(i, (id, _))| in_group[*i] && *id != dragged)
+            .map(|(_, (id, r))| (*id, [r.x, r.y]))
+            .collect()
+    }
+
+    /// Carry the dragged window's docked group along with it: move each member
+    /// to its start position plus the delta the dragged window has travelled.
+    /// Called per `Moved` during the OS drag — moves only *companions*, never
+    /// the dragged window (the OS modal loop owns that).
+    pub(crate) fn move_group_live(&mut self, new: PhysicalPosition<i32>) {
+        let Some(d) = self.drag.as_ref() else {
             return;
         };
-        let (dx, dy) = (new.x - old[0], new.y - old[1]);
+        let (dx, dy) = (new.x - d.start[0], new.y - d.start[1]);
         if dx == 0 && dy == 0 {
             return;
         }
-        let ms = main.window.outer_size();
-        let old_main = dock::Rect::new(old[0], old[1], ms.width as i32, ms.height as i32);
-        for v in [&self.eq, &self.pl, &self.prefs, &self.settings]
-            .into_iter()
-            .flatten()
-        {
-            if let Some(c) = view_rect(v)
-                && dock::is_docked(c, old_main, DOCK_TOLERANCE)
-            {
+        let moves = d.group.clone();
+        for (cid, cs) in moves {
+            if let Some(v) = self.view_by_id(cid) {
                 v.window
-                    .set_outer_position(PhysicalPosition::new(c.x + dx, c.y + dy));
+                    .set_outer_position(PhysicalPosition::new(cs[0] + dx, cs[1] + dy));
+            }
+        }
+    }
+
+    /// Finish an OS window drag (winit synthesizes the button-up at
+    /// `WM_EXITSIZEMOVE`). A docked group was carried live, so there's nothing
+    /// more to do for it; a window dragged **alone** magnetically snaps to the
+    /// other windows' edges here. No-op when the released window isn't the one
+    /// that was dragging.
+    pub(crate) fn finish_drag(&mut self, id: WindowId) {
+        let Some(d) = self.drag.as_ref() else {
+            return;
+        };
+        if d.id != id {
+            return;
+        }
+        let alone = d.group.is_empty();
+        self.drag = None;
+        if alone && self.window_snap {
+            let pos = self
+                .view_by_id(id)
+                .and_then(|v| v.window.outer_position().ok());
+            if let Some(pos) = pos {
+                self.snap_secondary(id, pos);
             }
         }
     }

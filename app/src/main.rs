@@ -43,7 +43,7 @@ use main_window::{CANVAS_H, CANVAS_W, Hit};
 use skin::Skin;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::WindowEvent;
+use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::ModifiersState;
 use winit::window::WindowId;
@@ -187,6 +187,18 @@ struct Startup {
     /// Position (seconds) to resume the restored track at.
     position_secs: f64,
 }
+/// An in-progress OS window drag (Windows/macOS/X11 — Wayland can't position).
+struct Drag {
+    /// The window the OS is interactively moving.
+    id: WindowId,
+    /// Its outer position (physical px) when the drag started.
+    start: [i32; 2],
+    /// Other windows transitively docked to it at drag start, each with its own
+    /// start position — moved rigidly alongside the dragged window so a docked
+    /// stack drags "as one". Empty when the window was dragged alone.
+    group: Vec<(WindowId, [i32; 2])>,
+}
+
 struct App {
     skin: Skin,
     /// Path the current skin was loaded from (for saving + hot-swap).
@@ -290,10 +302,16 @@ struct App {
     init_pl_pos: Option<[i32; 2]>,
     init_prefs_pos: Option<[i32; 2]>,
     init_settings_pos: Option<[i32; 2]>,
-    /// Last seen main-window position (physical px), to move docked companions
-    /// with it. `None` until the first `Moved`. Docking only runs where the
-    /// platform allows positioning (not Wayland).
-    last_main_pos: Option<[i32; 2]>,
+    /// An armed-but-not-yet-started titlebar drag: `(window, press position in
+    /// physical px)`. Set on titlebar press; promoted to a real OS drag only
+    /// once the cursor moves past a threshold, so a double-click to shade never
+    /// enters the OS modal move loop. Positioning platforms only.
+    pending_drag: Option<(WindowId, [f64; 2])>,
+    /// An in-progress OS window drag. While set, the dragged window's docked
+    /// group is carried with it live (move-as-one); a lone window snaps to its
+    /// neighbours when the drag ends (winit synthesizes the button-up at
+    /// `WM_EXITSIZEMOVE`). See [`App::finish_drag`].
+    drag: Option<Drag>,
     /// Window layout last written by the periodic auto-save (see
     /// [`App::autosave_layout`]), so a force-kill/crash keeps the latest
     /// visibility + geometry; the exit-time save only covers clean quits.
@@ -393,7 +411,8 @@ impl App {
             init_pl_pos: s.pl_pos,
             init_prefs_pos: s.prefs_pos,
             init_settings_pos: s.settings_pos,
-            last_main_pos: None,
+            pending_drag: None,
+            drag: None,
             // Seed the auto-save baseline from the just-loaded config so the
             // first idle tick doesn't rewrite an unchanged layout. `saved_pl_size`
             // mirrors the clamped `pl_size` above.
@@ -861,11 +880,39 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
-        // Window moved (drag): run magnetic docking. The per-window handlers
-        // don't use Moved, so this consumes it.
-        if let WindowEvent::Moved(pos) = &event {
-            self.handle_dock_move(id, *pos);
+        // Files dropped from the OS file manager are added to the playlist,
+        // whichever window they land on (one event per file/dir).
+        if let WindowEvent::DroppedFile(path) = &event {
+            self.append_tracks(collect_tracks(std::slice::from_ref(path)));
             return;
+        }
+        // Titlebar drag lifecycle (positioning platforms). A titlebar press is
+        // *armed*, then promoted to a real OS drag once the cursor moves past a
+        // threshold (so a double-click to shade never enters the modal loop).
+        // While dragging, the dragged window's docked group is carried with it
+        // live (`Moved`); a lone window snaps to its neighbours on the button-up
+        // winit synthesizes at drag-end. We never reposition the *dragged*
+        // window — the OS modal loop owns it; doing so would fight it (Windows).
+        if let WindowEvent::CursorMoved { position, .. } = &event
+            && self.promote_pending_drag(id, *position)
+        {
+            return;
+        }
+        if let WindowEvent::Moved(pos) = &event {
+            if self.drag.as_ref().is_some_and(|d| d.id == id) {
+                self.move_group_live(*pos);
+            }
+            return;
+        }
+        if let WindowEvent::MouseInput {
+            state: ElementState::Released,
+            button: MouseButton::Left,
+            ..
+        } = &event
+        {
+            self.pending_drag = None;
+            self.finish_drag(id);
+            // Fall through so the window's own Released handling still runs.
         }
         if self.main.as_ref().is_some_and(|v| v.window.id() == id) {
             self.main_event(event_loop, event);
