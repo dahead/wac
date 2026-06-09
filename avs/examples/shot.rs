@@ -25,6 +25,34 @@ fn synthetic_frame(t: f64) -> VisData {
     d
 }
 
+/// A code-built preset exercising Superscope + Dynamic Movement + trails, to
+/// visually validate the warp engine (the `demo` arg).
+fn demo_preset() -> avs::effect::EffectList {
+    use avs::effects::{DynamicMovement, FadeOut, Superscope};
+    let mut list = avs::effect::EffectList::new();
+    list.push(Box::new(FadeOut { amount: 8, target: 0 }));
+    // a circular scope modulated by the waveform
+    list.push(Box::new(
+        Superscope::from_config(
+            "r=i*6.283; d=0.5+v*0.3; x=cos(r)*d; y=sin(r)*d; red=0.2; green=0.8; blue=1; drawmode=1",
+            "", "", "n=180",
+            vec![],
+            2,
+            1,
+        )
+        .unwrap(),
+    ));
+    // slow rotate + zoom-in warp -> spiral trails
+    list.push(Box::new(
+        DynamicMovement::from_config(
+            "r=r+0.03; d=d*0.985", "", "", "",
+            true, false, 24, 24, false, false, false,
+        )
+        .unwrap(),
+    ));
+    list
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let out = args.next().unwrap_or_else(|| "avs-shot.png".into());
@@ -33,11 +61,13 @@ fn main() {
 
     let (w, h) = (512usize, 384usize);
     let mut engine = AvsEngine::new(w, h);
-    if let Some(path) = preset {
-        match avs::preset::load_file(std::path::Path::new(&path)) {
+    match preset.as_deref() {
+        Some("demo") => engine.set_preset(demo_preset()),
+        Some(path) => match avs::preset::load_file(std::path::Path::new(path)) {
             Ok(list) => engine.set_preset(list),
             Err(e) => eprintln!("preset load failed ({e}); using default"),
-        }
+        },
+        None => {}
     }
 
     let dt = 1.0 / 30.0;

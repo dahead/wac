@@ -1,23 +1,41 @@
 //! `.avs` binary preset loader.
 //!
-//! Format (Nullsoft AVS 0.2): the 24-byte signature, then the root effect
-//! list's children written back-to-back to EOF. Each component is
-//! `i32 id` (`-2`/`0xfffffffe` ⇒ a 32-byte APE id string follows, otherwise a
-//! builtin index), `i32 size`, then `size` bytes of component-specific config.
-//! Unknown components are skipped (their `size` bytes consumed) so partially
-//! supported presets still load.
+//! Format (Nullsoft AVS 0.2): the 24-byte signature, then the **root effect
+//! list**'s saved config — a 1-byte `mode` (optionally extended when bit `0x80`
+//! is set), optional extended-APE fields, then its child components written
+//! back-to-back. Each component is `i32 id`, then — if `id >= DLLRENDERBASE` —
+//! a 32-byte APE id string, then `i32 size` and `size` bytes of config.
 //!
-//! NOTE: per-component config byte layouts are being ported from each
-//! `r_*.cpp`. Components whose config isn't parsed yet are constructed with
-//! sensible defaults (or skipped), which is why this degrades gracefully.
+//! Builtin ids `0..=45` map to effects (the `initfx()` registration order from
+//! `rlib.cpp`). The nestable **Effect List** is the built-in APE
+//! `"AVS 2.8+ Effect List APE"`, whose config is itself a render-list (recursion).
+//! Unknown/unsupported components are skipped (their `size` bytes consumed).
+//!
+//! Config byte-layouts are ported from each `r_*.cpp`'s `load_config`. Confirmed
+//! so far: Superscope, Dynamic Movement, Movement. Effects whose layout isn't
+//! ported yet are built with defaults (config ignored) rather than misparsed.
 
 use std::path::Path;
 
 use crate::effect::{Effect, EffectList};
-use crate::effects::Superscope;
+use crate::effects::{
+    Blur, Brightness, ClearScreen, Comment, DynamicMovement, FadeOut, Invert, Mirror, Movement,
+    Superscope,
+};
+use crate::framebuffer::rgb;
 
 /// The 0.2 preset signature (`"Nullsoft AVS Preset 0.2"` + `0x1A`).
 pub const SIGNATURE: &[u8] = b"Nullsoft AVS Preset 0.2\x1a";
+
+/// Component ids at or above this are APE (DLL / built-in-APE) effects, with a
+/// 32-byte id string following the id.
+const DLLRENDERBASE: i32 = 16384;
+
+/// The built-in APE id for the nestable Effect List.
+const LIST_APE_ID: &str = "AVS 2.8+ Effect List APE";
+
+/// Movement's "custom EEL" effect index.
+const TRANS_CUSTOM: i32 = 32767;
 
 struct Reader<'a> {
     b: &'a [u8],
@@ -30,6 +48,13 @@ impl<'a> Reader<'a> {
     }
     fn remaining(&self) -> usize {
         self.b.len().saturating_sub(self.pos)
+    }
+    fn u8(&mut self) -> Option<u8> {
+        let v = self.b.get(self.pos).copied();
+        if v.is_some() {
+            self.pos += 1;
+        }
+        v
     }
     fn i32(&mut self) -> Option<i32> {
         if self.remaining() < 4 {
@@ -47,6 +72,24 @@ impl<'a> Reader<'a> {
         self.pos += n;
         Some(s)
     }
+    /// AVS `load_string`: a 4-byte length then that many bytes (NUL-terminated).
+    fn string(&mut self) -> String {
+        let len = self.i32().unwrap_or(0).max(0) as usize;
+        let bytes = self.take(len).unwrap_or(&[]);
+        cstr(bytes)
+    }
+}
+
+/// Bytes up to the first NUL, lossy UTF-8.
+fn cstr(bytes: &[u8]) -> String {
+    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    String::from_utf8_lossy(&bytes[..end]).into_owned()
+}
+
+/// Convert an AVS/Win32 colour (`0x00BBGGRR`) to our `0x00RRGGBB`.
+fn avs_color(c: i32) -> u32 {
+    let c = c as u32;
+    rgb((c & 0xff) as u8, ((c >> 8) & 0xff) as u8, ((c >> 16) & 0xff) as u8)
 }
 
 /// Load + parse a `.avs` file into a runnable effect list.
@@ -60,48 +103,173 @@ pub fn parse(bytes: &[u8]) -> Result<EffectList, String> {
     if !bytes.starts_with(SIGNATURE) {
         return Err("not a Nullsoft AVS 0.2 preset (bad signature)".into());
     }
-    let mut r = Reader::new(&bytes[SIGNATURE.len()..]);
+    let body = &bytes[SIGNATURE.len()..];
+
+    // The root is a render list: a mode byte (+ optional extension) then children.
+    let mut r = Reader::new(body);
+    read_list_header(&mut r);
+    let list = parse_children(&mut r);
+    if !list.effects.is_empty() {
+        return Ok(list);
+    }
+    // Fallback: a few writers omit the root header — retry as a bare child stream.
+    let mut r2 = Reader::new(body);
+    let list2 = parse_children(&mut r2);
+    if list2.effects.is_empty() {
+        return Err("no supported components in preset".into());
+    }
+    Ok(list2)
+}
+
+/// Read an effect list's header (mode byte, optional `0x80`-extended mode).
+fn read_list_header(r: &mut Reader) {
+    let Some(mode) = r.u8() else { return };
+    if mode & 0x80 != 0 {
+        // extended mode: a following i32 is OR'd into mode (we don't use it yet)
+        r.i32();
+    }
+    // Extended-APE list fields (inblend/outblend/buffers/invert/beat) only exist
+    // when `get_extended_datasize() > 0`, which builtin lists don't set — skip.
+}
+
+/// Read components until the buffer is exhausted, into an effect list.
+fn parse_children(r: &mut Reader) -> EffectList {
     let mut list = EffectList::new();
-    let mut parsed_any = false;
     while r.remaining() >= 8 {
-        let id = match r.i32() {
-            Some(v) => v,
-            None => break,
-        };
-        // APE / DLL component: a 32-byte id string follows the marker.
-        let _ape_id = if id == -2 {
-            r.take(32).map(|s| String::from_utf8_lossy(s).to_string())
+        let Some(id) = r.i32() else { break };
+        let ape_id = if id >= DLLRENDERBASE {
+            match r.take(32) {
+                Some(s) => Some(cstr(s)),
+                None => break,
+            }
         } else {
             None
         };
-        let size = match r.i32() {
-            Some(v) if v >= 0 => v as usize,
-            _ => break,
-        };
-        let Some(cfg) = r.take(size) else { break };
-        if let Some(effect) = build_builtin(id, cfg) {
-            list.push(effect);
-            parsed_any = true;
+        let Some(size) = r.i32() else { break };
+        if size < 0 {
+            break;
         }
-        // else: unknown/unsupported component — already skipped via take(size).
+        let Some(cfg) = r.take(size as usize) else { break };
+
+        if let Some(ape) = ape_id {
+            if ape == LIST_APE_ID {
+                // Nested Effect List: its config is itself a render list.
+                let mut nr = Reader::new(cfg);
+                read_list_header(&mut nr);
+                let child = parse_children(&mut nr);
+                list.push(Box::new(child));
+            }
+            // else: unknown APE — skipped.
+        } else if let Some(effect) = build_builtin(id, cfg) {
+            list.push(effect);
+        }
     }
-    if !parsed_any {
-        return Err("no supported components in preset".into());
-    }
-    Ok(list)
+    list
 }
 
-/// Map a builtin component id to an effect. Returns `None` for ids not yet
-/// supported (the caller skips them).
-///
-/// TODO: complete the canonical AVS builtin id table and per-component config
-/// parsing. For now a small known set is mapped; everything else is skipped.
-fn build_builtin(id: i32, _cfg: &[u8]) -> Option<Box<dyn Effect>> {
+/// Map a builtin component id (`initfx` order) + its config to an effect.
+/// Returns `None` for ids not yet supported (the caller skips them).
+fn build_builtin(id: i32, cfg: &[u8]) -> Option<Box<dyn Effect>> {
     match id {
-        // Superscope's builtin index in AVS 2.81 is 36; until configs are
-        // parsed we substitute the default scope so the preset shows something.
-        36 => Some(Box::new(Superscope::default_scope())),
+        3 => Some(Box::new(FadeOut::default())),
+        6 => Some(Box::new(Blur)),
+        15 => Some(parse_movement(cfg)),
+        21 => Some(Box::new(Comment)),
+        22 => Some(Box::new(Brightness::uniform(1.0))),
+        25 => Some(Box::new(ClearScreen::new(0, true, false))),
+        26 => Some(Box::new(Mirror)),
+        36 => parse_superscope(cfg).map(|s| Box::new(s) as Box<dyn Effect>),
+        37 => Some(Box::new(Invert)),
+        43 => parse_dmove(cfg).map(|d| Box::new(d) as Box<dyn Effect>),
         _ => None,
+    }
+}
+
+/// Read the 4 EEL code blocks shared by Superscope / Dynamic Movement
+/// (`point, frame, beat, init`), handling both the length-prefixed (flag `1`)
+/// and the legacy fixed 4×256-byte layouts.
+fn read_four_strings(r: &mut Reader) -> [String; 4] {
+    let flag = r.u8().unwrap_or(0);
+    if flag == 1 {
+        [r.string(), r.string(), r.string(), r.string()]
+    } else if let Some(block) = r.take(1024) {
+        [
+            cstr(&block[0..256]),
+            cstr(&block[256..512]),
+            cstr(&block[512..768]),
+            cstr(&block[768..1024]),
+        ]
+    } else {
+        [String::new(), String::new(), String::new(), String::new()]
+    }
+}
+
+fn parse_superscope(cfg: &[u8]) -> Option<Superscope> {
+    let mut r = Reader::new(cfg);
+    let [point, frame, beat, init] = read_four_strings(&mut r);
+    let which_ch = r.i32().unwrap_or(2);
+    let num_colors = r.i32().unwrap_or(0).clamp(0, 16) as usize;
+    let mut colors = Vec::with_capacity(num_colors);
+    for _ in 0..num_colors {
+        match r.i32() {
+            Some(c) => colors.push(avs_color(c)),
+            None => break,
+        }
+    }
+    let mode = r.i32().unwrap_or(0);
+    Superscope::from_config(&point, &frame, &beat, &init, colors, which_ch, mode).ok()
+}
+
+fn parse_dmove(cfg: &[u8]) -> Option<DynamicMovement> {
+    let mut r = Reader::new(cfg);
+    let [point, frame, beat, init] = read_four_strings(&mut r);
+    let subpixel = r.i32().unwrap_or(0) != 0;
+    let rect = r.i32().unwrap_or(0) != 0;
+    let xres = r.i32().unwrap_or(16).max(2) as usize;
+    let yres = r.i32().unwrap_or(16).max(2) as usize;
+    let blend = r.i32().unwrap_or(0) != 0;
+    let wrap = r.i32().unwrap_or(0) != 0;
+    let _buffern = r.i32().unwrap_or(0);
+    let nomove = r.i32().unwrap_or(0) != 0;
+    DynamicMovement::from_config(
+        &point, &frame, &beat, &init, subpixel, rect, xres, yres, blend, wrap, nomove,
+    )
+    .ok()
+}
+
+fn parse_movement(cfg: &[u8]) -> Box<dyn Effect> {
+    let mut r = Reader::new(cfg);
+    let effect = r.i32().unwrap_or(0);
+    if effect == TRANS_CUSTOM {
+        // Optional "!rect " prefix forces rectangular coords.
+        let mut rect_prefix = false;
+        if r.b[r.pos..].starts_with(b"!rect ") {
+            r.pos += 6;
+            rect_prefix = true;
+        }
+        let flag = r.u8().unwrap_or(0);
+        let code = if flag == 1 {
+            r.string()
+        } else {
+            // legacy: up to 256 bytes, NUL-terminated
+            let take = r.remaining().min(256);
+            cstr(r.take(take).unwrap_or(&[]))
+        };
+        let _blend = r.i32().unwrap_or(0);
+        let _sourcemapped = r.i32().unwrap_or(0);
+        let rectangular = r.i32().unwrap_or(0) != 0;
+        let subpixel = r.i32().unwrap_or(1) != 0;
+        let wrap = r.i32().unwrap_or(0) != 0;
+        Box::new(Movement::custom(
+            &code,
+            rect_prefix || rectangular,
+            wrap,
+            subpixel,
+            _blend != 0,
+        ))
+    } else {
+        // Built-in Movement preset — not modelled yet; identity pass-through.
+        Box::new(Movement::builtin_identity())
     }
 }
 
@@ -109,21 +277,98 @@ fn build_builtin(id: i32, _cfg: &[u8]) -> Option<Box<dyn Effect>> {
 mod tests {
     use super::*;
 
+    fn ss_cfg(point: &str) -> Vec<u8> {
+        // flag=1, then 4 length-prefixed strings, which_ch, num_colors=1, 1 color, mode
+        let mut v = vec![1u8];
+        for s in [point, "", "", ""] {
+            let b = s.as_bytes();
+            v.extend_from_slice(&((b.len() as i32 + 1).to_le_bytes()));
+            v.extend_from_slice(b);
+            v.push(0);
+        }
+        v.extend_from_slice(&2i32.to_le_bytes()); // which_ch
+        v.extend_from_slice(&1i32.to_le_bytes()); // num_colors
+        v.extend_from_slice(&0x00FF_FFFFi32.to_le_bytes()); // color
+        v.extend_from_slice(&1i32.to_le_bytes()); // mode
+        v
+    }
+
+    fn preset_with(id: i32, cfg: &[u8]) -> Vec<u8> {
+        let mut v = SIGNATURE.to_vec();
+        v.push(0); // root list mode byte
+        v.extend_from_slice(&id.to_le_bytes());
+        v.extend_from_slice(&(cfg.len() as i32).to_le_bytes());
+        v.extend_from_slice(cfg);
+        v
+    }
+
     #[test]
     fn rejects_bad_signature() {
         assert!(parse(b"not avs").is_err());
     }
 
     #[test]
-    fn accepts_signature_and_skips_unknown() {
-        // signature + one unknown component (id 999, size 4, 4 bytes) + a superscope
+    fn parses_superscope_component() {
+        let cfg = ss_cfg("x=i*2-1; y=v");
+        let bytes = preset_with(36, &cfg);
+        let list = parse(&bytes).expect("parse");
+        assert_eq!(list.effects.len(), 1);
+        assert_eq!(list.effects[0].name(), "Superscope");
+    }
+
+    #[test]
+    fn skips_unknown_keeps_known() {
+        // unknown id 999 then a superscope
+        let cfg = ss_cfg("x=0; y=0");
         let mut v = SIGNATURE.to_vec();
+        v.push(0);
         v.extend_from_slice(&999i32.to_le_bytes());
         v.extend_from_slice(&4i32.to_le_bytes());
         v.extend_from_slice(&[0, 0, 0, 0]);
         v.extend_from_slice(&36i32.to_le_bytes());
-        v.extend_from_slice(&0i32.to_le_bytes());
+        v.extend_from_slice(&(cfg.len() as i32).to_le_bytes());
+        v.extend_from_slice(&cfg);
         let list = parse(&v).expect("parse");
         assert_eq!(list.effects.len(), 1, "unknown skipped, superscope kept");
+    }
+
+    #[test]
+    fn parsed_superscope_renders() {
+        let cfg = ss_cfg("d=i*2-1; x=d; y=v; red=1; green=1; blue=1; drawmode=1");
+        let list = parse(&preset_with(36, &cfg)).expect("parse");
+        let mut e = crate::AvsEngine::new(128, 96);
+        e.set_preset(list);
+        let mut d = vis_api::VisData::default();
+        for (i, s) in d.waveform[0].iter_mut().enumerate() {
+            *s = (128.0 + (i as f64 * 0.3).sin() * 90.0) as u8;
+        }
+        d.waveform[1] = d.waveform[0];
+        for _ in 0..5 {
+            e.render(&d, 1.0 / 30.0);
+        }
+        let lit = e.fb.current.iter().filter(|&&p| p != 0).count();
+        assert!(lit > 0, "parsed superscope should draw");
+    }
+
+    #[test]
+    fn nested_effect_list_recurses() {
+        let cfg = ss_cfg("x=0;y=0");
+        // inner list config: mode byte + one superscope component
+        let mut inner = vec![0u8];
+        inner.extend_from_slice(&36i32.to_le_bytes());
+        inner.extend_from_slice(&(cfg.len() as i32).to_le_bytes());
+        inner.extend_from_slice(&cfg);
+        // outer component: APE id (>=DLLRENDERBASE) + 32-byte LIST id + size + inner
+        let mut v = SIGNATURE.to_vec();
+        v.push(0);
+        v.extend_from_slice(&DLLRENDERBASE.to_le_bytes());
+        let mut ape = [0u8; 32];
+        ape[..LIST_APE_ID.len()].copy_from_slice(LIST_APE_ID.as_bytes());
+        v.extend_from_slice(&ape);
+        v.extend_from_slice(&(inner.len() as i32).to_le_bytes());
+        v.extend_from_slice(&inner);
+        let list = parse(&v).expect("parse");
+        assert_eq!(list.effects.len(), 1);
+        assert_eq!(list.effects[0].name(), "Effect List");
     }
 }

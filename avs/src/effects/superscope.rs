@@ -1,6 +1,7 @@
 //! Superscope (`r_sscope`) — the flagship EEL-driven render effect. Runs
 //! `init`/`frame`/`beat` once per frame and `point` once per scope point,
-//! plotting the resulting `(x, y)` with the script-chosen colour.
+//! plotting the resulting `(x, y)` with the script-chosen colour (or the
+//! cycling palette when the script leaves `red`/`green`/`blue` alone).
 
 use vis_api::{VIS_POINTS, VisData};
 
@@ -16,7 +17,6 @@ pub struct Superscope {
     beat: Program,
     point: Program,
     init_done: bool,
-    // bound variable registers
     v_n: VarRef,
     v_b: VarRef,
     v_x: VarRef,
@@ -31,6 +31,13 @@ pub struct Superscope {
     v_skip: VarRef,
     v_drawmode: VarRef,
     blend: Blend,
+    /// Cycling palette (already `0x00RRGGBB`); empty ⇒ white.
+    colors: Vec<u32>,
+    color_pos: f64,
+    /// Source select from the AVS `which_ch` field.
+    which_ch: i32,
+    /// Default draw mode when the script doesn't set `drawmode` (lines vs dots).
+    default_lines: bool,
 }
 
 impl std::fmt::Debug for Superscope {
@@ -40,8 +47,8 @@ impl std::fmt::Debug for Superscope {
 }
 
 impl Superscope {
-    /// Build from the four code blocks. Errors if any block fails to compile.
-    pub fn new(init: &str, frame: &str, beat: &str, point: &str) -> Result<Self, String> {
+    /// Build from the four code blocks (point/frame/beat/init).
+    pub fn new(point: &str, frame: &str, beat: &str, init: &str) -> Result<Self, String> {
         let mut ctx = Context::new();
         // Pre-register the documented variables so they share registers across blocks.
         let v_n = ctx.var("n");
@@ -57,8 +64,6 @@ impl Superscope {
         let v_blue = ctx.var("blue");
         let v_skip = ctx.var("skip");
         let v_drawmode = ctx.var("drawmode");
-        // `linesize` and `t` are usable in scripts but the engine doesn't read
-        // them back, so we register them without keeping handles.
         ctx.var("linesize");
         ctx.var("t");
         let init = ctx.compile(init)?;
@@ -86,20 +91,86 @@ impl Superscope {
             v_skip,
             v_drawmode,
             blend: Blend::Additive,
+            colors: vec![0x00FF_FFFF],
+            color_pos: 0.0,
+            which_ch: 2,
+            default_lines: true,
         })
+    }
+
+    /// Build from a parsed `.avs` Superscope config.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_config(
+        point: &str,
+        frame: &str,
+        beat: &str,
+        init: &str,
+        colors: Vec<u32>,
+        which_ch: i32,
+        mode: i32,
+    ) -> Result<Self, String> {
+        let mut s = Self::new(point, frame, beat, init)?;
+        if !colors.is_empty() {
+            s.colors = colors;
+        }
+        s.which_ch = which_ch;
+        // mode bit 1 selects lines; bit 0 dot. (AVS draws lines by default.)
+        s.default_lines = mode != 0;
+        Ok(s)
     }
 
     /// A reasonable default scope (the classic spiral waveform) for when no
     /// preset is loaded.
     pub fn default_scope() -> Self {
         Self::new(
-            "n=256",
+            "d=i+v*0.2; r=t+i*12.566; x=cos(r)*d; y=sin(r)*d; red=1; green=0.6; blue=0.2; drawmode=1",
             "t=t-0.05",
             "",
-            "d=i+v*0.2; r=t+i*12.566; x=cos(r)*d; y=sin(r)*d; red=1; green=0.6; blue=0.2; drawmode=1",
+            "n=256",
         )
         .expect("default scope compiles")
     }
+
+    /// Current palette colour, cycling over the list (~one colour/64 frames).
+    fn palette_color(&mut self) -> u32 {
+        if self.colors.len() < 2 {
+            return *self.colors.first().unwrap_or(&0x00FF_FFFF);
+        }
+        let n = self.colors.len();
+        let span = 64.0;
+        self.color_pos = (self.color_pos + 1.0) % (span * n as f64);
+        let f = self.color_pos / span;
+        let i = f as usize % n;
+        let j = (i + 1) % n;
+        let t = f.fract();
+        lerp_rgb(self.colors[i], self.colors[j], t)
+    }
+
+    /// Sample value `v` at point index for the configured source/channel.
+    fn source_value(&self, data: &VisData, si: usize) -> f64 {
+        let spectrum = (self.which_ch & 4) != 0;
+        let ch = (self.which_ch & 3) as usize;
+        let pick = |arr: &[[u8; VIS_POINTS]; 2]| -> f64 {
+            match ch {
+                0 => arr[0][si] as f64,
+                1 => arr[1][si] as f64,
+                _ => (arr[0][si] as f64 + arr[1][si] as f64) * 0.5,
+            }
+        };
+        if spectrum {
+            pick(&data.spectrum) / 255.0
+        } else {
+            (pick(&data.waveform) - 128.0) / 128.0
+        }
+    }
+}
+
+#[inline]
+fn lerp_rgb(a: u32, b: u32, t: f64) -> u32 {
+    let mix = |sa: u32, sb: u32| -> u8 { (sa as f64 + (sb as f64 - sa as f64) * t) as u8 };
+    let (ar, ag, ab) = ((a >> 16) & 255, (a >> 8) & 255, a & 255);
+    let (br, bg, bb) = ((b >> 16) & 255, (b >> 8) & 255, b & 255);
+    rgb(mix(ar, br), mix(ag, bg), mix(ab, bb))
 }
 
 #[inline]
@@ -128,15 +199,20 @@ impl Effect for Superscope {
             self.ctx.exec(&self.beat, data);
         }
 
-        let n = self.ctx.get(self.v_n).max(0.0) as usize;
-        let n = n.min(4096);
+        // Per-frame base colour from the palette; the point code may override.
+        let base = self.palette_color();
+        let (br, bg, bb) = ((base >> 16) & 255, (base >> 8) & 255, base & 255);
+        self.ctx.set(self.v_red, br as f64 / 255.0);
+        self.ctx.set(self.v_green, bg as f64 / 255.0);
+        self.ctx.set(self.v_blue, bb as f64 / 255.0);
+
+        let n = (self.ctx.get(self.v_n).max(0.0) as usize).min(4096);
+        self.ctx.set(self.v_drawmode, if self.default_lines { 1.0 } else { 0.0 });
         let mut prev: Option<(i32, i32)> = None;
         for k in 0..n {
             let i = if n > 1 { k as f64 / (n as f64 - 1.0) } else { 0.0 };
-            // Provide v = waveform value at this point (centre channel).
             let si = (i * (VIS_POINTS as f64 - 1.0)) as usize;
-            let v = ((data.waveform[0][si] as f64 + data.waveform[1][si] as f64) * 0.5 - 128.0)
-                / 128.0;
+            let v = self.source_value(data, si);
             self.ctx.set(self.v_i, i);
             self.ctx.set(self.v_v, v);
             self.ctx.exec(&self.point, data);
@@ -148,19 +224,14 @@ impl Effect for Superscope {
                 chan_u8(self.ctx.get(self.v_green)),
                 chan_u8(self.ctx.get(self.v_blue)),
             );
-            // map [-1,1] -> screen
             let px = ((x + 1.0) * 0.5 * (fb.w as f64 - 1.0)) as i32;
             let py = ((y + 1.0) * 0.5 * (fb.h as f64 - 1.0)) as i32;
             let lines = self.ctx.get(self.v_drawmode) > 0.0;
             let skip = self.ctx.get(self.v_skip) != 0.0;
             self.ctx.set(self.v_skip, 0.0);
             if !skip {
-                if lines {
-                    if let Some((qx, qy)) = prev {
-                        fb.line(qx, qy, px, py, color, self.blend);
-                    } else {
-                        fb.plot(px, py, color, self.blend);
-                    }
+                if lines && let Some((qx, qy)) = prev {
+                    fb.line(qx, qy, px, py, color, self.blend);
                 } else {
                     fb.plot(px, py, color, self.blend);
                 }
