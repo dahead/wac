@@ -5,7 +5,9 @@ use wgpu::util::DeviceExt;
 use crate::Sprite;
 use crate::WHITE;
 use crate::batch::{Uploader, begin_clear_pass, build_quads};
-use crate::gpu::{request_device, create_bind_group_layout, create_pipeline, create_sampler};
+use crate::gpu::{
+    create_bind_group_layout, create_pipeline, create_sampler, instance_descriptor, request_device,
+};
 
 /// Render `sprites` headlessly into a `canvas_w × canvas_h` RGBA8 image.
 ///
@@ -47,7 +49,7 @@ async fn capture_async(
     textures: &[(&str, &[u8], u32, u32)],
     sprites: &[Sprite<'_>],
 ) -> Vec<u8> {
-    let instance = wgpu::Instance::default();
+    let instance = wgpu::Instance::new(instance_descriptor());
     let adapter = instance
         .request_adapter(&wgpu::RequestAdapterOptions::default())
         .await
