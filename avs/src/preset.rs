@@ -19,8 +19,9 @@ use std::path::Path;
 
 use crate::effect::{Effect, EffectList};
 use crate::effects::{
-    Blur, Brightness, ClearScreen, ColorModifier, Comment, DynamicMovement, FadeOut, Grain, Invert,
-    Mirror, Mosaic, Movement, Superscope,
+    BassSpin, Blur, Brightness, ClearScreen, ColorModifier, Comment, DotGrid, DotPlane,
+    DynamicMovement, FadeOut, Grain, Invert, Mirror, Mosaic, Movement, OscRing, OscStar, Starfield,
+    Superscope, Timescope,
 };
 use crate::framebuffer::rgb;
 
@@ -171,18 +172,25 @@ fn parse_children(r: &mut Reader) -> EffectList {
 /// Returns `None` for ids not yet supported (the caller skips them).
 fn build_builtin(id: i32, cfg: &[u8]) -> Option<Box<dyn Effect>> {
     match id {
+        1 => Some(Box::new(DotPlane::default())),
+        2 => Some(Box::new(OscStar::default())),
         3 => Some(Box::new(FadeOut::default())),
         5 => Some(Box::new(ClearScreen::new(0, false, true))), // NF Clear (on-beat)
         6 => Some(Box::new(Blur)),
+        7 => Some(Box::new(BassSpin::default())),
+        14 => Some(Box::new(OscRing)),
         15 => Some(parse_movement(cfg)),
+        17 => Some(Box::new(DotGrid::default())),
         21 => Some(Box::new(Comment)),
         22 => Some(Box::new(Brightness::uniform(1.0))),
         24 => Some(Box::new(Grain::default())),
         25 => Some(Box::new(ClearScreen::new(0, true, false))),
         26 => Some(Box::new(Mirror)),
+        27 => Some(Box::new(Starfield::default())),
         30 => Some(Box::new(Mosaic::default())),
         36 => parse_superscope(cfg).map(|s| Box::new(s) as Box<dyn Effect>),
         37 => Some(Box::new(Invert)),
+        39 => Some(Box::new(Timescope::default())),
         43 => parse_dmove(cfg).map(|d| Box::new(d) as Box<dyn Effect>),
         45 => parse_dcolormod(cfg).map(|c| Box::new(c) as Box<dyn Effect>),
         _ => None,

@@ -3,9 +3,11 @@
 
 mod color;
 mod movement;
+mod render;
 mod superscope;
 pub use color::{ColorModifier, Grain, Mosaic};
 pub use movement::{DynamicMovement, Movement};
+pub use render::{BassSpin, DotGrid, DotPlane, OscRing, OscStar, Starfield, Timescope};
 pub use superscope::Superscope;
 
 use crate::effect::{Effect, Frame, RenderOut};

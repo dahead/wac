@@ -25,11 +25,30 @@ fn synthetic_frame(t: f64) -> VisData {
     d
 }
 
-/// A code-built preset exercising Superscope + Dynamic Movement + trails, to
-/// visually validate the warp engine (the `demo` arg).
-fn demo_preset() -> avs::effect::EffectList {
-    use avs::effects::{DynamicMovement, FadeOut, Superscope};
+/// Code-built demo presets for visual validation. `demo` = Superscope + Dynamic
+/// Movement + trails; `demo-stars` = Starfield + Dot Plane; `demo-osc` = Osc
+/// Star/Ring + Bass Spin.
+fn demo_preset(which: &str) -> avs::effect::EffectList {
+    use avs::effects::{
+        BassSpin, DotPlane, DynamicMovement, FadeOut, OscRing, OscStar, Starfield, Superscope,
+    };
     let mut list = avs::effect::EffectList::new();
+    match which {
+        "demo-stars" => {
+            list.push(Box::new(FadeOut { amount: 20, target: 0 }));
+            list.push(Box::new(Starfield::default()));
+            list.push(Box::new(DotPlane::default()));
+            return list;
+        }
+        "demo-osc" => {
+            list.push(Box::new(FadeOut { amount: 16, target: 0 }));
+            list.push(Box::new(BassSpin::default()));
+            list.push(Box::new(OscStar::default()));
+            list.push(Box::new(OscRing));
+            return list;
+        }
+        _ => {}
+    }
     list.push(Box::new(FadeOut { amount: 8, target: 0 }));
     // a circular scope modulated by the waveform
     list.push(Box::new(
@@ -62,7 +81,7 @@ fn main() {
     let (w, h) = (512usize, 384usize);
     let mut engine = AvsEngine::new(w, h);
     match preset.as_deref() {
-        Some("demo") => engine.set_preset(demo_preset()),
+        Some(name) if name.starts_with("demo") => engine.set_preset(demo_preset(name)),
         Some(path) => match avs::preset::load_file(std::path::Path::new(path)) {
             Ok(list) => engine.set_preset(list),
             Err(e) => eprintln!("preset load failed ({e}); using default"),
