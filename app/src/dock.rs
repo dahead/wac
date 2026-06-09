@@ -1,13 +1,19 @@
 //! Magnetic window docking geometry (Winamp-style edge snapping).
 //!
 //! Pure, platform-independent math: given a window being moved and the other
-//! open windows as anchors, compute the snapped position. The actual
-//! `set_outer_position` wiring lives in `main.rs` and only runs on platforms
-//! that allow absolute positioning (Windows / macOS / Linux-X11 — **not**
-//! Wayland, which forbids client-set positions).
+//! open windows as anchors, compute the snapped position. The `set_outer_position`
+//! wiring lives in `app_windows.rs` (`finish_drag` and friends) and only runs on
+//! platforms that allow absolute positioning (Windows / macOS / Linux-X11 —
+//! **not** Wayland, which forbids client-set positions).
 //!
-//! Snapping is per-axis and idempotent: snapping an already-aligned window
-//! returns the same position, so applying the result can't start an event loop.
+//! The **dragged** window is never repositioned during the drag — on Windows
+//! the interactive move runs in the OS modal loop, and moving that window
+//! mid-loop fights it (it sticks / can't be pulled off a snap). Its docked
+//! *companions* are a different matter: they aren't in the modal loop, so they
+//! follow the drag live (`move_group_live`). Magnetic snapping of a window
+//! dragged alone is applied once when the drag *ends*. Snapping is per-axis and
+//! idempotent — snapping an already-aligned window returns the same position —
+//! so applying the result can't start a feedback loop.
 
 /// A window rectangle in physical pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

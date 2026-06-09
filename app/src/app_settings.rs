@@ -241,9 +241,9 @@ impl App {
                     Some(action) => self.apply_setting(action, event_loop),
                     None => {
                         if y < 16.0
-                            && let Some(v) = &self.settings
+                            && let Some(id) = self.settings.as_ref().map(|v| v.window.id())
                         {
-                            let _ = v.window.drag_window();
+                            self.arm_titlebar_drag(id);
                         }
                     }
                 }

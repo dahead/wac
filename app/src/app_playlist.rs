@@ -381,8 +381,8 @@ impl App {
                             if let Some(id) = self.pl.as_ref().map(|v| v.window.id()) {
                                 if self.is_double_title_click(id) {
                                     self.toggle_pl_shade();
-                                } else if let Some(v) = &self.pl {
-                                    let _ = v.window.drag_window();
+                                } else {
+                                    self.arm_titlebar_drag(id);
                                 }
                             }
                         }
@@ -429,8 +429,8 @@ impl App {
                         if let Some(id) = self.pl.as_ref().map(|v| v.window.id()) {
                             if self.is_double_title_click(id) {
                                 self.toggle_pl_shade();
-                            } else if let Some(v) = &self.pl {
-                                let _ = v.window.drag_window();
+                            } else {
+                                self.arm_titlebar_drag(id);
                             }
                         }
                     }

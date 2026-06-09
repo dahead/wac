@@ -591,8 +591,8 @@ impl App {
                             if self.is_double_title_click(id) {
                                 self.toggle_shade();
                                 self.redraw_main();
-                            } else if let Some(v) = &self.main {
-                                let _ = v.window.drag_window();
+                            } else {
+                                self.arm_titlebar_drag(id);
                             }
                         }
                     }
