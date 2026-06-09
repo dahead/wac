@@ -329,3 +329,218 @@ impl Effect for DotGrid {
         RenderOut::NoSwap
     }
 }
+
+// --- Simple Spectrum (id 0) ------------------------------------------------
+
+#[derive(Debug, Default)]
+pub struct SimpleSpectrum;
+
+impl Effect for SimpleSpectrum {
+    fn name(&self) -> &str {
+        "Spectrum"
+    }
+    fn render(&mut self, f: &Frame, fb: &mut Framebuffer) -> RenderOut {
+        let (w, h) = (fb.w, fb.h);
+        for x in 0..w {
+            let si = x * VIS_POINTS / w;
+            let mag = f.data.spectrum[0][si] as usize * h / 256;
+            for y in (h - mag.min(h))..h {
+                let t = (h - y) as u32 * 255 / h.max(1) as u32;
+                fb.current[y * w + x] = rgb(t as u8, (255 - t) as u8, 200);
+            }
+        }
+        RenderOut::NoSwap
+    }
+}
+
+// --- Interferences (id 41) -------------------------------------------------
+
+/// Several rotating, additively-blended copies of the image around the centre.
+#[derive(Debug)]
+pub struct Interferences {
+    angle: f64,
+    points: usize,
+    distance: f64,
+}
+
+impl Default for Interferences {
+    fn default() -> Self {
+        Self { angle: 0.0, points: 3, distance: 8.0 }
+    }
+}
+
+impl Effect for Interferences {
+    fn name(&self) -> &str {
+        "Interferences"
+    }
+    fn render(&mut self, _f: &Frame, fb: &mut Framebuffer) -> RenderOut {
+        let (w, h) = (fb.w, fb.h);
+        self.angle += 0.04;
+        let src = fb.current.clone();
+        for c in 0..self.points {
+            let a = self.angle + c as f64 * std::f64::consts::TAU / self.points as f64;
+            let dx = (a.cos() * self.distance) as i32;
+            let dy = (a.sin() * self.distance) as i32;
+            for y in 0..h {
+                for x in 0..w {
+                    let sx = x as i32 + dx;
+                    let sy = y as i32 + dy;
+                    if sx >= 0 && sy >= 0 && sx < w as i32 && sy < h as i32 {
+                        let i = y * w + x;
+                        fb.current[i] =
+                            crate::blend::blend_pixel(Blend::Additive, fb.current[i], src[sy as usize * w + sx as usize]);
+                    }
+                }
+            }
+        }
+        RenderOut::NoSwap
+    }
+}
+
+// --- Rotating Stars (id 13) ------------------------------------------------
+
+#[derive(Debug, Default)]
+pub struct RotatingStars {
+    angle: f64,
+}
+
+impl Effect for RotatingStars {
+    fn name(&self) -> &str {
+        "Rotating Stars"
+    }
+    fn render(&mut self, f: &Frame, fb: &mut Framebuffer) -> RenderOut {
+        let (w, h) = (fb.w as f64, fb.h as f64);
+        let (cx, cy) = (w * 0.5, h * 0.5);
+        self.angle += 0.03;
+        let rad = w.min(h) * 0.3 * (0.6 + bass(f.data));
+        // 5-point star: connect every 2nd vertex
+        let mut pts = [(0.0, 0.0); 5];
+        for (k, p) in pts.iter_mut().enumerate() {
+            let a = self.angle + k as f64 * std::f64::consts::TAU / 5.0;
+            *p = (cx + a.cos() * rad, cy + a.sin() * rad);
+        }
+        for k in 0..5 {
+            let (x0, y0) = pts[k];
+            let (x1, y1) = pts[(k + 2) % 5];
+            fb.line(x0 as i32, y0 as i32, x1 as i32, y1 as i32, rgb(255, 255, 160), Blend::Additive);
+        }
+        RenderOut::NoSwap
+    }
+}
+
+// --- Moving Particle (id 8) ------------------------------------------------
+
+#[derive(Debug)]
+pub struct MovingParticle {
+    x: f64,
+    y: f64,
+    vx: f64,
+    vy: f64,
+}
+
+impl Default for MovingParticle {
+    fn default() -> Self {
+        Self { x: 0.5, y: 0.5, vx: 0.013, vy: 0.009 }
+    }
+}
+
+impl Effect for MovingParticle {
+    fn name(&self) -> &str {
+        "Moving Particle"
+    }
+    fn render(&mut self, f: &Frame, fb: &mut Framebuffer) -> RenderOut {
+        self.x += self.vx;
+        self.y += self.vy;
+        if self.x < 0.0 || self.x > 1.0 {
+            self.vx = -self.vx;
+            self.x = self.x.clamp(0.0, 1.0);
+        }
+        if self.y < 0.0 || self.y > 1.0 {
+            self.vy = -self.vy;
+            self.y = self.y.clamp(0.0, 1.0);
+        }
+        let (w, h) = (fb.w as f64, fb.h as f64);
+        let r = (3.0 + bass(f.data) * 24.0) as i32;
+        let (px, py) = ((self.x * w) as i32, (self.y * h) as i32);
+        for dy in -r..=r {
+            for dx in -r..=r {
+                if dx * dx + dy * dy <= r * r {
+                    fb.plot(px + dx, py + dy, rgb(255, 220, 120), Blend::Additive);
+                }
+            }
+        }
+        RenderOut::NoSwap
+    }
+}
+
+// --- Dot Fountain (id 19) --------------------------------------------------
+
+struct Particle {
+    x: f64,
+    y: f64,
+    z: f64,
+    vx: f64,
+    vy: f64,
+    vz: f64,
+    life: f64,
+}
+
+pub struct DotFountain {
+    parts: Vec<Particle>,
+    rng: Rng,
+}
+
+impl std::fmt::Debug for DotFountain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DotFountain").finish_non_exhaustive()
+    }
+}
+
+impl Default for DotFountain {
+    fn default() -> Self {
+        Self { parts: Vec::new(), rng: Rng(0x2468_ace0) }
+    }
+}
+
+impl Effect for DotFountain {
+    fn name(&self) -> &str {
+        "Dot Fountain"
+    }
+    fn render(&mut self, f: &Frame, fb: &mut Framebuffer) -> RenderOut {
+        let b = bass(f.data);
+        // emit a burst proportional to bass
+        let emit = (b * 30.0) as usize;
+        for _ in 0..emit {
+            let a = self.rng.unit() * std::f64::consts::TAU;
+            let sp = 0.02 + self.rng.unit() * 0.04 + b * 0.05;
+            self.parts.push(Particle {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                vx: a.cos() * sp,
+                vy: -(0.08 + b * 0.08),
+                vz: a.sin() * sp,
+                life: 1.0,
+            });
+        }
+        let (w, h) = (fb.w as f64, fb.h as f64);
+        let (cx, cy) = (w * 0.5, h * 0.7);
+        self.parts.retain_mut(|p| {
+            p.vy += 0.004; // gravity
+            p.x += p.vx;
+            p.y += p.vy;
+            p.z += p.vz;
+            p.life -= 0.012;
+            let persp = 1.0 / (1.5 + p.z);
+            let sx = cx + p.x * w * persp;
+            let sy = cy + p.y * h * persp;
+            let l = (p.life.clamp(0.0, 1.0) * 255.0) as u8;
+            fb.plot(sx as i32, sy as i32, rgb(l, (l as u16 * 2 / 3) as u8, 255), Blend::Additive);
+            p.life > 0.0 && p.y < 1.0
+        });
+        if self.parts.len() > 8000 {
+            self.parts.drain(0..self.parts.len() - 8000);
+        }
+        RenderOut::NoSwap
+    }
+}

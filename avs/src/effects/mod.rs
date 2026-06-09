@@ -4,16 +4,36 @@
 mod color;
 mod movement;
 mod render;
+mod sim;
 mod superscope;
 mod trans;
 pub use color::{ColorModifier, Grain, Mosaic};
 pub use movement::{DynamicMovement, Movement};
-pub use render::{BassSpin, DotGrid, DotPlane, OscRing, OscStar, Starfield, Timescope};
+pub use render::{
+    BassSpin, DotFountain, DotGrid, DotPlane, Interferences, MovingParticle, OscRing, OscStar,
+    RotatingStars, SimpleSpectrum, Starfield, Timescope,
+};
+pub use sim::{Bump, Water};
 pub use superscope::Superscope;
 pub use trans::{
     BlitterFB, ChannelShift, ColorClip, ColorFade, ColorReduction, DynamicShift, FastBright,
     Interleave, Multiplier, OneTone, RotoBlitter, Scatter,
 };
+
+/// A recognised-but-unrendered component (assets/engine-state effects we don't
+/// model yet: Picture, AVI, SVP, Text, Buffer Save, Custom BPM, Set Render
+/// Mode). Keeps the preset structure intact while doing nothing.
+#[derive(Debug)]
+pub struct Nop(pub &'static str);
+
+impl Effect for Nop {
+    fn name(&self) -> &str {
+        self.0
+    }
+    fn render(&mut self, _f: &Frame, _fb: &mut Framebuffer) -> RenderOut {
+        RenderOut::NoSwap
+    }
+}
 
 use crate::effect::{Effect, Frame, RenderOut};
 use crate::framebuffer::{Framebuffer, rgb, unrgb};
