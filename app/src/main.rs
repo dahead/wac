@@ -1225,9 +1225,20 @@ fn main() {
             None => (Vec::new(), None, false, 0.0),
         }
     } else {
-        let t = collect_tracks(&config.tracks.iter().map(PathBuf::from).collect::<Vec<_>>());
-        let cur = config.current.filter(|&i| i < t.len());
-        (t, cur, false, config.position_secs)
+        let mut t = collect_tracks(&config.tracks.iter().map(PathBuf::from).collect::<Vec<_>>());
+        let mut cur = config.current.filter(|&i| i < t.len());
+        let mut pos = config.position_secs;
+        // Empty saved playlist: fall back to the bundled demo so there's always
+        // something to play (quick testing), same as a first run.
+        if t.is_empty()
+            && let Some(demo) = find_demo()
+        {
+            tracing::info!(path = %demo.display(), "empty playlist: queued bundled demo track");
+            t = collect_tracks(&[demo]);
+            cur = (!t.is_empty()).then_some(0);
+            pos = 0.0;
+        }
+        (t, cur, false, pos)
     };
 
     let event_loop = EventLoop::<UserEvent>::with_user_event()
