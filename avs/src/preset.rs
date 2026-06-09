@@ -19,8 +19,8 @@ use std::path::Path;
 
 use crate::effect::{Effect, EffectList};
 use crate::effects::{
-    Blur, Brightness, ClearScreen, Comment, DynamicMovement, FadeOut, Invert, Mirror, Movement,
-    Superscope,
+    Blur, Brightness, ClearScreen, ColorModifier, Comment, DynamicMovement, FadeOut, Grain, Invert,
+    Mirror, Mosaic, Movement, Superscope,
 };
 use crate::framebuffer::rgb;
 
@@ -172,15 +172,19 @@ fn parse_children(r: &mut Reader) -> EffectList {
 fn build_builtin(id: i32, cfg: &[u8]) -> Option<Box<dyn Effect>> {
     match id {
         3 => Some(Box::new(FadeOut::default())),
+        5 => Some(Box::new(ClearScreen::new(0, false, true))), // NF Clear (on-beat)
         6 => Some(Box::new(Blur)),
         15 => Some(parse_movement(cfg)),
         21 => Some(Box::new(Comment)),
         22 => Some(Box::new(Brightness::uniform(1.0))),
+        24 => Some(Box::new(Grain::default())),
         25 => Some(Box::new(ClearScreen::new(0, true, false))),
         26 => Some(Box::new(Mirror)),
+        30 => Some(Box::new(Mosaic::default())),
         36 => parse_superscope(cfg).map(|s| Box::new(s) as Box<dyn Effect>),
         37 => Some(Box::new(Invert)),
         43 => parse_dmove(cfg).map(|d| Box::new(d) as Box<dyn Effect>),
+        45 => parse_dcolormod(cfg).map(|c| Box::new(c) as Box<dyn Effect>),
         _ => None,
     }
 }
@@ -235,6 +239,13 @@ fn parse_dmove(cfg: &[u8]) -> Option<DynamicMovement> {
         &point, &frame, &beat, &init, subpixel, rect, xres, yres, blend, wrap, nomove,
     )
     .ok()
+}
+
+fn parse_dcolormod(cfg: &[u8]) -> Option<ColorModifier> {
+    let mut r = Reader::new(cfg);
+    let [level, frame, beat, init] = read_four_strings(&mut r);
+    let recompute = r.i32().unwrap_or(1) != 0;
+    ColorModifier::from_config(&level, &frame, &beat, &init, recompute).ok()
 }
 
 fn parse_movement(cfg: &[u8]) -> Box<dyn Effect> {
