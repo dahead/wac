@@ -19,10 +19,11 @@ use std::path::Path;
 
 use crate::effect::{Effect, EffectList};
 use crate::effects::{
-    BassSpin, BlitterFB, Blur, Brightness, ChannelShift, ClearScreen, ColorClip, ColorFade,
-    ColorModifier, ColorReduction, Comment, DotGrid, DotPlane, DynamicMovement, DynamicShift,
-    FadeOut, FastBright, Grain, Interleave, Invert, Mirror, Mosaic, Movement, Multiplier, OneTone,
-    OscRing, OscStar, RotoBlitter, Scatter, Starfield, Superscope, Timescope,
+    BassSpin, BlitterFB, Blur, Brightness, Bump, ChannelShift, ClearScreen, ColorClip, ColorFade,
+    ColorModifier, ColorReduction, Comment, DotFountain, DotGrid, DotPlane, DynamicMovement,
+    DynamicShift, FadeOut, FastBright, Grain, Interferences, Interleave, Invert, Mirror, Mosaic,
+    Movement, MovingParticle, Multiplier, Nop, OneTone, OscRing, OscStar, RotatingStars,
+    RotoBlitter, Scatter, SimpleSpectrum, Starfield, Superscope, Timescope, Water,
 };
 use crate::framebuffer::rgb;
 
@@ -175,6 +176,7 @@ fn parse_children(r: &mut Reader) -> EffectList {
 /// Returns `None` for ids not yet supported (the caller skips them).
 fn build_builtin(id: i32, cfg: &[u8]) -> Option<Box<dyn Effect>> {
     match id {
+        0 => Some(Box::new(SimpleSpectrum)),
         1 => Some(Box::new(DotPlane::default())),
         2 => Some(Box::new(OscStar::default())),
         3 => Some(Box::new(FadeOut::default())),
@@ -182,13 +184,19 @@ fn build_builtin(id: i32, cfg: &[u8]) -> Option<Box<dyn Effect>> {
         5 => Some(Box::new(ClearScreen::new(0, false, true))), // NF Clear (on-beat)
         6 => Some(Box::new(Blur)),
         7 => Some(Box::new(BassSpin::default())),
+        8 => Some(Box::new(MovingParticle::default())),
         9 => Some(Box::new(RotoBlitter::default())),
+        10 => Some(Box::new(Nop("SVP"))),
         11 => Some(Box::new(ColorFade)),
         12 => Some(Box::new(ColorClip::default())),
+        13 => Some(Box::new(RotatingStars::default())),
         14 => Some(Box::new(OscRing)),
         15 => Some(parse_movement(cfg)),
         16 => Some(Box::new(Scatter::default())),
         17 => Some(Box::new(DotGrid::default())),
+        18 => Some(Box::new(Nop("Buffer Save"))),
+        19 => Some(Box::new(DotFountain::default())),
+        20 => Some(Box::new(Water::default())),
         21 => Some(Box::new(Comment)),
         22 => Some(Box::new(Brightness::uniform(1.0))),
         23 => Some(Box::new(Interleave::default())),
@@ -196,11 +204,20 @@ fn build_builtin(id: i32, cfg: &[u8]) -> Option<Box<dyn Effect>> {
         25 => Some(Box::new(ClearScreen::new(0, true, false))),
         26 => Some(Box::new(Mirror)),
         27 => Some(Box::new(Starfield::default())),
+        28 => Some(Box::new(Nop("Text"))),
+        29 => Some(Box::new(Bump::default())),
         30 => Some(Box::new(Mosaic::default())),
+        31 => Some(Box::new(Water::default())),
+        32 => Some(Box::new(Nop("AVI"))),
+        33 => Some(Box::new(Nop("Custom BPM"))),
+        34 => Some(Box::new(Nop("Picture"))),
+        35 => Some(Box::new(Nop("Dynamic Distance Modifier"))),
         36 => parse_superscope(cfg).map(|s| Box::new(s) as Box<dyn Effect>),
         37 => Some(Box::new(Invert)),
         38 => Some(Box::new(OneTone::default())),
         39 => Some(Box::new(Timescope::default())),
+        40 => Some(Box::new(Nop("Set Render Mode"))),
+        41 => Some(Box::new(Interferences::default())),
         42 => parse_dshift(cfg).map(|d| Box::new(d) as Box<dyn Effect>),
         43 => parse_dmove(cfg).map(|d| Box::new(d) as Box<dyn Effect>),
         44 => Some(Box::new(FastBright::default())),

@@ -30,10 +30,17 @@ fn synthetic_frame(t: f64) -> VisData {
 /// Star/Ring + Bass Spin.
 fn demo_preset(which: &str) -> avs::effect::EffectList {
     use avs::effects::{
-        BassSpin, DotPlane, DynamicMovement, FadeOut, OscRing, OscStar, Starfield, Superscope,
+        BassSpin, DotFountain, DotPlane, DynamicMovement, FadeOut, OscRing, OscStar, Starfield,
+        Superscope, Water,
     };
     let mut list = avs::effect::EffectList::new();
     match which {
+        "demo-fountain" => {
+            list.push(Box::new(FadeOut { amount: 14, target: 0 }));
+            list.push(Box::new(DotFountain::default()));
+            list.push(Box::new(Water::default()));
+            return list;
+        }
         "demo-stars" => {
             list.push(Box::new(FadeOut { amount: 20, target: 0 }));
             list.push(Box::new(Starfield::default()));
