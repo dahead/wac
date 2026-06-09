@@ -289,6 +289,20 @@ impl AudioEngine {
         out
     }
 
+    /// Copy the most recent `n` output samples per channel `(left, right)` —
+    /// for visualization plugins that want a true stereo waveform/spectrum.
+    pub fn peek_stereo(&self, n: usize) -> (Vec<f32>, Vec<f32>) {
+        let mut l = Vec::with_capacity(n);
+        let mut r = Vec::with_capacity(n);
+        self.shared.viz.lock().unwrap().latest_stereo(n, &mut l, &mut r);
+        (l, r)
+    }
+
+    /// The output sample rate (Hz), for the visualization `VisData`.
+    pub fn output_sample_rate(&self) -> u32 {
+        self.shared.out_rate
+    }
+
     /// The DSP plugin chain: `(name, enabled)` per plugin, in order.
     pub fn dsp_plugins(&self) -> Vec<(String, bool)> {
         self.shared.dsp_list.lock().unwrap().clone()

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["app", "skin", "render", "audio", "dsp", "examples/tremolo"]
+members = ["app", "skin", "render", "audio", "dsp", "vis-api", "avs", "examples/tremolo"]
 
 [workspace.package]
 edition = "2024"
@@ -17,9 +17,16 @@ skin = { path = "skin" }
 render = { path = "render" }
 audio = { path = "audio" }
 dsp = { path = "dsp" }
+vis-api = { path = "vis-api" }
+avs = { path = "avs" }
 # shared third-party
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# vis plugin boundary + AVS rendering (raw-window-handle pinned to winit 0.30's)
+raw-window-handle = "0.6.2"
+softbuffer = "0.4"
+libloading = "0.9.0"
+byteorder = "1"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "warn"

@@ -1,0 +1,128 @@
+//! The host↔visualization-plugin boundary, modelled on Winamp's `winampVisModule`.
+//!
+//! wac (the host) does all audio decode/output and, each frame, fills a
+//! [`VisData`] (Winamp's `visData` shape: spectrum + waveform, two channels,
+//! 576 points each) and calls the active plugin's [`VisPlugin::render`]. The
+//! plugin **owns its own window and does all its own rendering** — exactly like
+//! the original AVS, which rendered a CPU framebuffer and blitted it itself.
+//! The host owns the winit window (a single event loop is mandatory per-OS) and
+//! hands the plugin the window's raw handles in [`VisPlugin::init`]; the plugin
+//! presents pixels into it (e.g. via `softbuffer`).
+//!
+//! Like the `dsp` plugin boundary, plugins are cdylibs loaded with `libloading`.
+//! The C entry point [`export_vis_plugin!`] generates returns a
+//! `*mut Box<dyn VisPlugin>`; the `Box<dyn VisPlugin>` vtable and the
+//! `raw-window-handle` enums are **not** a stable ABI, so a plugin must be built
+//! against this exact `vis-api` crate, `raw-window-handle` version, and Rust
+//! toolchain (same coupling caveat as `dsp`).
+
+use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
+
+/// Number of points per channel in each of the spectrum/waveform arrays —
+/// Winamp's fixed `visData` width.
+pub const VIS_POINTS: usize = 576;
+
+/// One frame of audio data handed from the host to the plugin. Mirrors Winamp's
+/// `winampVisModule` spectrum/waveform buffers: bytes `0..=255`, with `128` the
+/// zero line for the waveform. `#[repr(C)]` so it is a plain POD across the
+/// dynamic-library boundary.
+#[repr(C)]
+#[derive(Clone)]
+pub struct VisData {
+    /// FFT magnitude per channel (`[left, right]`), `0..=255`.
+    pub spectrum: [[u8; VIS_POINTS]; 2],
+    /// Raw waveform per channel (`[left, right]`), `0..=255`, `128` = silence.
+    pub waveform: [[u8; VIS_POINTS]; 2],
+    /// Source sample rate in Hz.
+    pub sample_rate: u32,
+    /// Number of channels actually carrying data (1 = mono duplicated, 2 = stereo).
+    pub channels: u8,
+}
+
+impl Default for VisData {
+    fn default() -> Self {
+        Self {
+            spectrum: [[0; VIS_POINTS]; 2],
+            waveform: [[128; VIS_POINTS]; 2],
+            sample_rate: 44_100,
+            channels: 2,
+        }
+    }
+}
+
+impl std::fmt::Debug for VisData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VisData")
+            .field("sample_rate", &self.sample_rate)
+            .field("channels", &self.channels)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A visualization plugin. The host drives the lifecycle:
+/// `init` once (with the window handles), `resize` on window resize, `render`
+/// every frame, and `quit` before the window is destroyed.
+///
+/// Always called from the host's main/UI thread (the one running the winit
+/// event loop and presenting pixels), so this is **not** `Send` — it may hold
+/// window-bound, thread-affine state like a `softbuffer` surface.
+///
+/// # Window-handle validity
+/// The [`RawWindowHandle`]/[`RawDisplayHandle`] passed to [`init`](Self::init)
+/// are only valid while the host's window lives. The host guarantees the window
+/// outlives the plugin and calls [`quit`](Self::quit) (so the plugin can drop
+/// any surface holding the handles) **before** destroying the window.
+pub trait VisPlugin {
+    /// Human-readable name for the plugin list UI.
+    fn name(&self) -> &str;
+
+    /// Called once after the host creates the window. `width`/`height` are the
+    /// drawable size in physical pixels.
+    fn init(
+        &mut self,
+        window: RawWindowHandle,
+        display: RawDisplayHandle,
+        width: u32,
+        height: u32,
+    );
+
+    /// The window's drawable size changed (physical pixels).
+    fn resize(&mut self, width: u32, height: u32);
+
+    /// Render one frame from `data` and present it to the window.
+    fn render(&mut self, data: &VisData);
+
+    /// List loadable presets (e.g. `.avs` files the plugin found). Default: none.
+    fn presets(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Load the preset named by [`presets`](Self::presets) (or a path). Returns
+    /// whether it loaded. Default: no-op.
+    fn load_preset(&mut self, _name: &str) -> bool {
+        false
+    }
+
+    /// Open the plugin's own config UI (Winamp's "Config" button). Default: none.
+    fn config(&mut self) {}
+
+    /// Called before the host destroys the window. Drop any window-bound state.
+    fn quit(&mut self) {}
+}
+
+/// Export a [`VisPlugin`] from a cdylib as a wac-loadable visualization plugin.
+///
+/// `$ctor` is an expression evaluating to a value implementing [`VisPlugin`].
+/// Generates the `wac_vis_create` C entry point the host's loader expects
+/// (mirrors `dsp`'s `export_plugin!`).
+#[macro_export]
+macro_rules! export_vis_plugin {
+    ($ctor:expr) => {
+        /// C-ABI entry point: returns a `*mut Box<dyn VisPlugin>` for the host.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn wac_vis_create() -> *mut ::core::ffi::c_void {
+            let plugin: ::std::boxed::Box<dyn $crate::VisPlugin> = ::std::boxed::Box::new($ctor);
+            ::std::boxed::Box::into_raw(::std::boxed::Box::new(plugin)) as *mut ::core::ffi::c_void
+        }
+    };
+}

@@ -18,7 +18,7 @@ mod thread;
 mod viz;
 
 pub use eq::{BANDS as EQ_BANDS, FREQS as EQ_FREQS, GAIN_DB_RANGE as EQ_GAIN_DB_RANGE};
-pub use viz::Analyzer;
+pub use viz::{Analyzer, VisAnalyzer};
 
 pub use decode::{DecodeError, DecodeStats, TrackMeta, duration_secs, probe, read_meta};
 pub use dsp::Param;

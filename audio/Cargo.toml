@@ -19,3 +19,4 @@ rustfft = "6.4.1"
 symphonia = { version = "0.6.0", default-features = false, features = ["all", "opt-simd"] }
 thiserror = "2.0.18"
 tracing.workspace = true
+vis-api.workspace = true

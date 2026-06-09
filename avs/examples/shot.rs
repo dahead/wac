@@ -1,0 +1,59 @@
+//! Headless AVS render: drive the engine with a synthetic audio frame for N
+//! frames and write the final framebuffer to a PNG. The AVS analog of wac's
+//! `--shot`, so visuals are checkable without a window or audio device.
+//!
+//! Usage: `cargo run -p avs --example shot -- [out.png] [frames] [preset.avs]`
+
+use std::f64::consts::PI;
+
+use avs::AvsEngine;
+use vis_api::{VIS_POINTS, VisData};
+
+fn synthetic_frame(t: f64) -> VisData {
+    let mut d = VisData::default();
+    for ch in 0..2 {
+        for (i, s) in d.waveform[ch].iter_mut().enumerate() {
+            let v = ((i as f64 / VIS_POINTS as f64) * PI * 6.0 + t).sin()
+                * (0.6 + 0.4 * (t * 2.0).sin());
+            *s = (128.0 + v * 110.0).clamp(0.0, 255.0) as u8;
+        }
+        for (i, s) in d.spectrum[ch].iter_mut().enumerate() {
+            let f = (-(i as f64) / 60.0).exp();
+            *s = (f * 220.0 * (0.5 + 0.5 * (t * 3.0).sin())).clamp(0.0, 255.0) as u8;
+        }
+    }
+    d
+}
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let out = args.next().unwrap_or_else(|| "avs-shot.png".into());
+    let frames: u64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(120);
+    let preset = args.next();
+
+    let (w, h) = (512usize, 384usize);
+    let mut engine = AvsEngine::new(w, h);
+    if let Some(path) = preset {
+        match avs::preset::load_file(std::path::Path::new(&path)) {
+            Ok(list) => engine.set_preset(list),
+            Err(e) => eprintln!("preset load failed ({e}); using default"),
+        }
+    }
+
+    let dt = 1.0 / 30.0;
+    let mut last: Vec<u32> = Vec::new();
+    for f in 0..frames {
+        let data = synthetic_frame(f as f64 * dt);
+        last = engine.render(&data, dt).to_vec();
+    }
+
+    // 0x00RRGGBB -> RGBA8
+    let mut rgba = Vec::with_capacity(w * h * 4);
+    for p in &last {
+        rgba.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8, 255]);
+    }
+    image::save_buffer(&out, &rgba, w as u32, h as u32, image::ColorType::Rgba8)
+        .expect("write png");
+    let lit = last.iter().filter(|&&p| p != 0).count();
+    println!("wrote {out} ({w}x{h}, {frames} frames, {lit} lit pixels)");
+}
