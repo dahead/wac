@@ -5,10 +5,15 @@ mod color;
 mod movement;
 mod render;
 mod superscope;
+mod trans;
 pub use color::{ColorModifier, Grain, Mosaic};
 pub use movement::{DynamicMovement, Movement};
 pub use render::{BassSpin, DotGrid, DotPlane, OscRing, OscStar, Starfield, Timescope};
 pub use superscope::Superscope;
+pub use trans::{
+    BlitterFB, ChannelShift, ColorClip, ColorFade, ColorReduction, DynamicShift, FastBright,
+    Interleave, Multiplier, OneTone, RotoBlitter, Scatter,
+};
 
 use crate::effect::{Effect, Frame, RenderOut};
 use crate::framebuffer::{Framebuffer, rgb, unrgb};

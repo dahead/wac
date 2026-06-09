@@ -19,9 +19,10 @@ use std::path::Path;
 
 use crate::effect::{Effect, EffectList};
 use crate::effects::{
-    BassSpin, Blur, Brightness, ClearScreen, ColorModifier, Comment, DotGrid, DotPlane,
-    DynamicMovement, FadeOut, Grain, Invert, Mirror, Mosaic, Movement, OscRing, OscStar, Starfield,
-    Superscope, Timescope,
+    BassSpin, BlitterFB, Blur, Brightness, ChannelShift, ClearScreen, ColorClip, ColorFade,
+    ColorModifier, ColorReduction, Comment, DotGrid, DotPlane, DynamicMovement, DynamicShift,
+    FadeOut, FastBright, Grain, Interleave, Invert, Mirror, Mosaic, Movement, Multiplier, OneTone,
+    OscRing, OscStar, RotoBlitter, Scatter, Starfield, Superscope, Timescope,
 };
 use crate::framebuffer::rgb;
 
@@ -159,6 +160,8 @@ fn parse_children(r: &mut Reader) -> EffectList {
                 read_list_header(&mut nr);
                 let child = parse_children(&mut nr);
                 list.push(Box::new(child));
+            } else if let Some(effect) = build_ape(&ape, cfg) {
+                list.push(effect);
             }
             // else: unknown APE — skipped.
         } else if let Some(effect) = build_builtin(id, cfg) {
@@ -175,14 +178,20 @@ fn build_builtin(id: i32, cfg: &[u8]) -> Option<Box<dyn Effect>> {
         1 => Some(Box::new(DotPlane::default())),
         2 => Some(Box::new(OscStar::default())),
         3 => Some(Box::new(FadeOut::default())),
+        4 => Some(Box::new(BlitterFB::default())),
         5 => Some(Box::new(ClearScreen::new(0, false, true))), // NF Clear (on-beat)
         6 => Some(Box::new(Blur)),
         7 => Some(Box::new(BassSpin::default())),
+        9 => Some(Box::new(RotoBlitter::default())),
+        11 => Some(Box::new(ColorFade)),
+        12 => Some(Box::new(ColorClip::default())),
         14 => Some(Box::new(OscRing)),
         15 => Some(parse_movement(cfg)),
+        16 => Some(Box::new(Scatter::default())),
         17 => Some(Box::new(DotGrid::default())),
         21 => Some(Box::new(Comment)),
         22 => Some(Box::new(Brightness::uniform(1.0))),
+        23 => Some(Box::new(Interleave::default())),
         24 => Some(Box::new(Grain::default())),
         25 => Some(Box::new(ClearScreen::new(0, true, false))),
         26 => Some(Box::new(Mirror)),
@@ -190,11 +199,37 @@ fn build_builtin(id: i32, cfg: &[u8]) -> Option<Box<dyn Effect>> {
         30 => Some(Box::new(Mosaic::default())),
         36 => parse_superscope(cfg).map(|s| Box::new(s) as Box<dyn Effect>),
         37 => Some(Box::new(Invert)),
+        38 => Some(Box::new(OneTone::default())),
         39 => Some(Box::new(Timescope::default())),
+        42 => parse_dshift(cfg).map(|d| Box::new(d) as Box<dyn Effect>),
         43 => parse_dmove(cfg).map(|d| Box::new(d) as Box<dyn Effect>),
+        44 => Some(Box::new(FastBright::default())),
         45 => parse_dcolormod(cfg).map(|c| Box::new(c) as Box<dyn Effect>),
         _ => None,
     }
+}
+
+/// Map a built-in APE (matched by its id string) + config to an effect.
+fn build_ape(ape: &str, cfg: &[u8]) -> Option<Box<dyn Effect>> {
+    let lower = ape.to_ascii_lowercase();
+    let lead = || -> Option<u8> {
+        Some(i32::from_le_bytes(cfg.get(0..4)?.try_into().ok()?) as u8)
+    };
+    if lower.contains("channel shift") {
+        Some(Box::new(ChannelShift { mode: lead().unwrap_or(3) }))
+    } else if lower.contains("multiplier") {
+        Some(Box::new(Multiplier { mode: lead().unwrap_or(2) }))
+    } else if lower.contains("color reduction") {
+        Some(Box::new(ColorReduction { bits: lead().map(|b| b.clamp(1, 8)).unwrap_or(4) }))
+    } else {
+        None
+    }
+}
+
+fn parse_dshift(cfg: &[u8]) -> Option<DynamicShift> {
+    let mut r = Reader::new(cfg);
+    let [_point, frame, beat, init] = read_four_strings(&mut r);
+    DynamicShift::from_config(&frame, &init, &beat, false).ok()
 }
 
 /// Read the 4 EEL code blocks shared by Superscope / Dynamic Movement
