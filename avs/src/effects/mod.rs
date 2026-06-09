@@ -1,7 +1,9 @@
 //! Built-in AVS effects. One type per `r_*.cpp` component; the preset loader
 //! ([`crate::preset`]) maps builtin component ids to these.
 
+mod movement;
 mod superscope;
+pub use movement::{DynamicMovement, Movement};
 pub use superscope::Superscope;
 
 use crate::effect::{Effect, Frame, RenderOut};
