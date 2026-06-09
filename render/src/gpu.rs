@@ -58,7 +58,7 @@ impl Gpu {
                 .expect("create wgpu surface");
             return (gpu.clone(), surface);
         }
-        let instance = wgpu::Instance::default();
+        let instance = wgpu::Instance::new(instance_descriptor());
         let surface = instance
             .create_surface(target)
             .expect("create wgpu surface");
@@ -107,6 +107,25 @@ impl Gpu {
             })
             .clone()
     }
+}
+
+/// Build the wgpu instance descriptor. On **Windows** we force the **DX12**
+/// backend: wgpu's default there often selects Vulkan, whose Windows swapchain
+/// path stalls for seconds on the operations this app does constantly — surface
+/// reconfigure (every window resize), first present after a window is shown, and
+/// surface teardown (closing a window). DX12 is the native, well-supported
+/// Windows backend and doesn't exhibit those stalls. `WGPU_BACKEND` still
+/// overrides at runtime (e.g. `WGPU_BACKEND=vulkan`) for debugging. Other
+/// platforms keep wgpu's default (Vulkan on Linux, Metal on macOS).
+pub(crate) fn instance_descriptor() -> wgpu::InstanceDescriptor {
+    #[allow(unused_mut)]
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    #[cfg(target_os = "windows")]
+    {
+        desc.backends = wgpu::Backends::DX12;
+    }
+    // Honor WGPU_BACKEND / WGPU_* overrides on top of the platform default.
+    desc.with_env()
 }
 
 // --- shared GPU helpers -----------------------------------------------------
