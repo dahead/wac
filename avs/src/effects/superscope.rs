@@ -119,8 +119,9 @@ impl Superscope {
         Ok(s)
     }
 
-    /// A reasonable default scope (the classic spiral waveform) for when no
-    /// preset is loaded.
+    /// A reasonable default scope (the classic spiral waveform). Time-driven, so
+    /// it spins even on silence — kept for tests; the idle default now uses
+    /// [`audio_oscilloscope`](Self::audio_oscilloscope).
     pub fn default_scope() -> Self {
         Self::new(
             "d=i+v*0.2; r=t+i*12.566; x=cos(r)*d; y=sin(r)*d; red=1; green=0.6; blue=0.2; drawmode=1",
@@ -129,6 +130,22 @@ impl Superscope {
             "n=256",
         )
         .expect("default scope compiles")
+    }
+
+    /// The idle-default scope: a centre-channel waveform line that is flat when
+    /// silent and only animates with the signal (no time-driven motion). Pairs
+    /// with a FadeOut for trails in [`crate::engine::AvsEngine::default_preset`].
+    pub fn audio_oscilloscope() -> Self {
+        Self::from_config(
+            "x=i*2-1; y=v*0.7",
+            "",
+            "",
+            "n=512",
+            vec![0x0040_FF60, 0x0000_C0FF],
+            2, // centre waveform
+            1, // lines
+        )
+        .expect("audio oscilloscope compiles")
     }
 
     /// Current palette colour, cycling over the list (~one colour/64 frames).
@@ -207,10 +224,15 @@ impl Effect for Superscope {
         self.ctx.set(self.v_blue, bb as f64 / 255.0);
 
         let n = (self.ctx.get(self.v_n).max(0.0) as usize).min(4096);
-        self.ctx.set(self.v_drawmode, if self.default_lines { 1.0 } else { 0.0 });
+        self.ctx
+            .set(self.v_drawmode, if self.default_lines { 1.0 } else { 0.0 });
         let mut prev: Option<(i32, i32)> = None;
         for k in 0..n {
-            let i = if n > 1 { k as f64 / (n as f64 - 1.0) } else { 0.0 };
+            let i = if n > 1 {
+                k as f64 / (n as f64 - 1.0)
+            } else {
+                0.0
+            };
             let si = (i * (VIS_POINTS as f64 - 1.0)) as usize;
             let v = self.source_value(data, si);
             self.ctx.set(self.v_i, i);

@@ -79,8 +79,8 @@ pub(crate) struct Shared {
     pub(crate) total_bits: AtomicU64,
     /// Decoded, resampled, interleaved samples awaiting output.
     pub(crate) buffer: std::sync::Mutex<VecDeque<f32>>,
-    /// Mono tap of recently-output samples, for the visualizer.
-    pub(crate) viz: std::sync::Mutex<viz::VizRing>,
+    /// Lock-free stereo tap of recently-output samples, for the visualizer.
+    pub(crate) viz: viz::VizRing,
     pub(crate) out_rate: u32,
     pub(crate) out_channels: usize,
 
@@ -128,7 +128,7 @@ impl Shared {
             advance_count: AtomicU64::new(0),
             total_bits: AtomicU64::new(0),
             buffer: std::sync::Mutex::new(VecDeque::new()),
-            viz: std::sync::Mutex::new(viz::VizRing::new()),
+            viz: viz::VizRing::new(),
             out_rate,
             out_channels,
             eq_enabled: AtomicBool::new(false),

@@ -6,3 +6,8 @@
 # Skins are copyrighted by their authors and not redistributed here.
 # Fetch the public defaults with scripts/fetch-skins.sh (see skins/README.md).
 /skins/*.wsz
+
+# Third-party AVS presets for local testing only (from visbot/vis_avs), fetched
+# by scripts/fetch-avs-presets.*. Not bundled, not deployed. The committed
+# in-house presets live in avs/presets/ and are NOT ignored.
+/avs/presets-test/

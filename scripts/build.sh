@@ -29,5 +29,13 @@ cargo build $flag --workspace
 
 echo
 echo "built:"
-echo "  binary:  target/$profile/wac"
-echo "  plugin:  target/$profile/libwac_plugin_tremolo.so"
+echo "  binary:      target/$profile/wac"
+echo "  dsp plugin:  target/$profile/libwac_plugin_tremolo.so"
+echo "  vis plugin:  target/$profile/libavs.so"
+echo
+echo "To load the visualizer, copy libavs.so into ~/.config/wac/vis/:"
+echo "  mkdir -p ~/.config/wac/vis && cp target/$profile/libavs.so ~/.config/wac/vis/"
+echo
+echo "AVS presets live in avs/presets/ (committed). They self-seed into"
+echo "~/.config/wac/vis/avs/presets/ on first run; regenerate them after editing"
+echo "avs/src/builtin_presets.rs with:  cargo run -p avs --example gen_presets"

@@ -37,5 +37,14 @@ if ($LASTEXITCODE -ne 0) { Write-Error "cargo build failed ($LASTEXITCODE)" }
 
 Write-Host ''
 Write-Host 'built:'
-Write-Host "  binary:  target\$profile\wac.exe"
-Write-Host "  plugin:  target\$profile\wac_plugin_tremolo.dll"
+Write-Host "  binary:      target\$profile\wac.exe"
+Write-Host "  dsp plugin:  target\$profile\wac_plugin_tremolo.dll"
+Write-Host "  vis plugin:  target\$profile\avs.dll"
+Write-Host ''
+Write-Host 'To load the visualizer, copy avs.dll into %APPDATA%\wac\vis\:'
+Write-Host "  Copy-Item target\$profile\avs.dll `"`$env:APPDATA\wac\vis\`""
+Write-Host ''
+Write-Host 'AVS presets live in avs\presets\ (committed). They self-seed into'
+Write-Host '%APPDATA%\wac\vis\avs\presets\ on first run; regenerate them after'
+Write-Host 'editing avs\src\builtin_presets.rs with:'
+Write-Host '  cargo run -p avs --example gen_presets'

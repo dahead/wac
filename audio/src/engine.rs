@@ -285,7 +285,7 @@ impl AudioEngine {
     /// Copy the most recent `n` mono output samples (for the visualizer).
     pub fn peek_samples(&self, n: usize) -> Vec<f32> {
         let mut out = Vec::with_capacity(n);
-        self.shared.viz.lock().unwrap().latest(n, &mut out);
+        self.shared.viz.latest(n, &mut out);
         out
     }
 
@@ -294,7 +294,7 @@ impl AudioEngine {
     pub fn peek_stereo(&self, n: usize) -> (Vec<f32>, Vec<f32>) {
         let mut l = Vec::with_capacity(n);
         let mut r = Vec::with_capacity(n);
-        self.shared.viz.lock().unwrap().latest_stereo(n, &mut l, &mut r);
+        self.shared.viz.latest_stereo(n, &mut l, &mut r);
         (l, r)
     }
 

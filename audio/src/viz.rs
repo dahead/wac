@@ -7,6 +7,7 @@
 
 use std::f32::consts::PI;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
@@ -14,39 +15,56 @@ use rustfft::{Fft, FftPlanner};
 /// Capacity (mono samples) of the visualizer tap ring.
 pub(crate) const VIZ_RING: usize = 4096;
 
-/// A fixed-size stereo ring buffer of recently-output samples. Keeps left and
-/// right separately so the visualizer can present a true stereo waveform/
-/// spectrum (the AVS `visData` shape) while still offering a mono mix for wac's
-/// own embedded visualizer.
+/// A fixed-size stereo ring of recently-output samples, **lock-free** so the
+/// realtime output callback (sole producer) can write it without ever blocking
+/// — or being blocked by — the UI thread (sole consumer) reading it at the
+/// frame rate. A Mutex here caused either audio dropouts (callback blocks on
+/// the UI) or a dead tap (callback skips via `try_lock`); a lock-free ring
+/// avoids both. Cells are `f32` bits in `AtomicU32` (Relaxed) — a torn read
+/// during a wrap is visually irrelevant for a visualizer.
+///
+/// Keeps left and right separately so the visualizer can present a true stereo
+/// waveform/spectrum (the AVS `visData` shape) while still offering a mono mix
+/// for wac's own embedded visualizer.
 pub(crate) struct VizRing {
-    bufl: Vec<f32>,
-    bufr: Vec<f32>,
-    pos: usize,
+    bufl: Box<[AtomicU32]>,
+    bufr: Box<[AtomicU32]>,
+    /// Next write index. Only the producer advances it.
+    pos: AtomicUsize,
 }
 
 impl VizRing {
     pub fn new() -> Self {
+        let mk = || (0..VIZ_RING).map(|_| AtomicU32::new(0)).collect::<Box<[_]>>();
         Self {
-            bufl: vec![0.0; VIZ_RING],
-            bufr: vec![0.0; VIZ_RING],
-            pos: 0,
+            bufl: mk(),
+            bufr: mk(),
+            pos: AtomicUsize::new(0),
         }
     }
 
-    /// Push one stereo frame (mono sources pass the same value for both).
-    pub fn push(&mut self, l: f32, r: f32) {
-        self.bufl[self.pos] = l;
-        self.bufr[self.pos] = r;
-        self.pos = (self.pos + 1) % VIZ_RING;
+    /// Push one stereo frame (mono sources pass the same value for both). Takes
+    /// `&self`: the realtime producer writes lock-free.
+    pub fn push(&self, l: f32, r: f32) {
+        let p = self.pos.load(Ordering::Relaxed);
+        self.bufl[p].store(l.to_bits(), Ordering::Relaxed);
+        self.bufr[p].store(r.to_bits(), Ordering::Relaxed);
+        self.pos.store((p + 1) % VIZ_RING, Ordering::Relaxed);
+    }
+
+    #[inline]
+    fn read_at(buf: &[AtomicU32], idx: usize) -> f32 {
+        f32::from_bits(buf[idx].load(Ordering::Relaxed))
     }
 
     /// Copy the most recent `n` samples as a mono mix (chronological order).
     pub fn latest(&self, n: usize, out: &mut Vec<f32>) {
         out.clear();
         let n = n.min(VIZ_RING);
+        let pos = self.pos.load(Ordering::Relaxed);
         for i in 0..n {
-            let idx = (self.pos + VIZ_RING - n + i) % VIZ_RING;
-            out.push((self.bufl[idx] + self.bufr[idx]) * 0.5);
+            let idx = (pos + VIZ_RING - n + i) % VIZ_RING;
+            out.push((Self::read_at(&self.bufl, idx) + Self::read_at(&self.bufr, idx)) * 0.5);
         }
     }
 
@@ -55,10 +73,11 @@ impl VizRing {
         left.clear();
         right.clear();
         let n = n.min(VIZ_RING);
+        let pos = self.pos.load(Ordering::Relaxed);
         for i in 0..n {
-            let idx = (self.pos + VIZ_RING - n + i) % VIZ_RING;
-            left.push(self.bufl[idx]);
-            right.push(self.bufr[idx]);
+            let idx = (pos + VIZ_RING - n + i) % VIZ_RING;
+            left.push(Self::read_at(&self.bufl, idx));
+            right.push(Self::read_at(&self.bufr, idx));
         }
     }
 }

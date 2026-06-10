@@ -7,7 +7,9 @@
 # Honors:
 #   PREFIX        install prefix              (default: ~/.local)
 #   PROFILE       release|debug               (default: release)
-#   NO_PLUGIN=1   skip installing the example plugin
+#   NO_PLUGIN=1   skip installing the example DSP plugin
+#   NO_VIS=1      skip installing the AVS visualizer plugin
+#   NO_PRESETS=1  skip installing the bundled AVS presets
 set -euo pipefail
 
 cd "$(dirname "$(readlink -f "$0")")/.."
@@ -19,9 +21,12 @@ bin_dir="$PREFIX/bin"
 data_dir="$PREFIX/share/wac"
 apps_dir="$PREFIX/share/applications"
 plugin_dir="${XDG_CONFIG_HOME:-$HOME/.config}/wac/plugins"
+vis_dir="${XDG_CONFIG_HOME:-$HOME/.config}/wac/vis"
+presets_dir="$vis_dir/avs/presets"
 
 binary="target/$PROFILE/wac"
 plugin="target/$PROFILE/libwac_plugin_tremolo.so"
+vis="target/$PROFILE/libavs.so"
 
 [[ -x "$binary" ]] || {
     echo "error: $binary not found — run scripts/build.sh first" >&2
@@ -65,6 +70,18 @@ if [[ "${NO_PLUGIN:-}" != "1" && -f "$plugin" ]]; then
     install -Dm755 "$plugin" "$plugin_dir/libwac_plugin_tremolo.so"
 fi
 
+# AVS visualizer plugin (optional) — into the vis-plugin dir the app loads from.
+if [[ "${NO_VIS:-}" != "1" && -f "$vis" ]]; then
+    install -Dm755 "$vis" "$vis_dir/libavs.so"
+fi
+
+# Bundled AVS presets (optional). The app self-seeds these on first run too;
+# installing them up front means they're present even before the first launch.
+if [[ "${NO_PRESETS:-}" != "1" ]] && compgen -G 'avs/presets/*.avs' >/dev/null; then
+    install -d "$presets_dir"
+    install -Dm644 avs/presets/*.avs -t "$presets_dir"
+fi
+
 # Refresh the application database (best-effort).
 command -v update-desktop-database >/dev/null && \
     update-desktop-database "$apps_dir" 2>/dev/null || true
@@ -75,6 +92,9 @@ echo "  $bin_dir/wac"
 echo "  $data_dir/skins/ (${#public_skins[@]} skins)"
 echo "  $apps_dir/wac.desktop"
 [[ "${NO_PLUGIN:-}" != "1" && -f "$plugin" ]] && echo "  $plugin_dir/libwac_plugin_tremolo.so"
+[[ "${NO_VIS:-}" != "1" && -f "$vis" ]] && echo "  $vis_dir/libavs.so"
+[[ "${NO_PRESETS:-}" != "1" ]] && compgen -G 'avs/presets/*.avs' >/dev/null && \
+    echo "  $presets_dir/ (AVS presets)"
 echo
 case ":$PATH:" in
     *":$bin_dir:"*) ;;

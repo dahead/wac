@@ -158,6 +158,11 @@ fn viz_mode_from_u8(n: u8) -> main_window::VizMode {
         _ => main_window::VizMode::Spectrum,
     }
 }
+
+/// The AVS window title for a loaded preset filename (drops the `.avs` suffix).
+fn vis_title(name: &str) -> String {
+    format!("AVS — {}", name.strip_suffix(".avs").unwrap_or(name))
+}
 /// Initial state handed to [`App::new`] (from CLI + saved config).
 struct Startup {
     skin: Skin,
@@ -167,6 +172,8 @@ struct Startup {
     current: Option<usize>,
     auto_play: bool,
     viz_mode: main_window::VizMode,
+    /// Last-used AVS preset filename, reloaded when the vis window opens.
+    vis_preset: Option<String>,
     shuffle: bool,
     repeat: bool,
     balance: f32,
@@ -335,6 +342,13 @@ struct App {
     /// The visualization-plugin window (created on demand). Not a `View`: the
     /// plugin owns its rendering (e.g. via softbuffer), not wac's wgpu.
     vis_window: Option<Arc<Window>>,
+    /// Next scheduled AVS frame time, so the vis window redraws at a fixed cap
+    /// (~30 fps) instead of free-running — `request_redraw` every loop iteration
+    /// posts an immediate repaint, and softbuffer's present (unlike wgpu's
+    /// vsync) doesn't throttle, so without this it spins at ~1000 fps.
+    vis_next_frame: Instant,
+    /// Last-used AVS preset filename, persisted across launches.
+    vis_preset: Option<String>,
     /// Builds the Winamp-shaped `VisData` fed to the active vis plugin.
     vis_analyzer: audio::VisAnalyzer,
 }
@@ -442,6 +456,8 @@ impl App {
             hotkeys: hotkeys::Hotkeys::new(),
             vis_host,
             vis_window: None,
+            vis_next_frame: Instant::now(),
+            vis_preset: s.vis_preset,
             vis_analyzer: audio::VisAnalyzer::new(),
         }
     }
@@ -498,11 +514,20 @@ impl App {
         match (window.window_handle(), window.display_handle()) {
             (Ok(wh), Ok(dh)) => {
                 let (raw_w, raw_d) = (wh.as_raw(), dh.as_raw());
+                let want = self.vis_preset.clone();
                 if let Some(p) = self.vis_host.active_mut() {
                     p.init(raw_w, raw_d, size.width.max(1), size.height.max(1));
-                    // Auto-load the first available preset, if any.
-                    if let Some(first) = p.presets().first().cloned() {
-                        p.load_preset(&first);
+                    // Restore the last-used preset if still present, else the first.
+                    let list = p.presets();
+                    let pick = want
+                        .filter(|n| list.contains(n))
+                        .or_else(|| list.first().cloned());
+                    if let Some(name) = &pick {
+                        p.load_preset(name);
+                    }
+                    if let Some(name) = p.current_preset() {
+                        window.set_title(&vis_title(&name));
+                        self.vis_preset = Some(name);
                     }
                 }
             }
@@ -531,6 +556,25 @@ impl App {
         let data = self.vis_analyzer.build(&left, &right, rate, 2);
         if let Some(p) = self.vis_host.active_mut() {
             p.render(&data);
+        }
+    }
+
+    /// Forward a preset/picker input to the active vis plugin, then sync the
+    /// window title + persisted preset name and request a redraw.
+    fn vis_input(&mut self, ev: vis_api::VisInput) {
+        let mut current = None;
+        if let Some(p) = self.vis_host.active_mut() {
+            p.input(ev);
+            current = p.current_preset();
+        }
+        if let Some(name) = current {
+            if let Some(w) = &self.vis_window {
+                w.set_title(&vis_title(&name));
+            }
+            self.vis_preset = Some(name);
+        }
+        if let Some(w) = &self.vis_window {
+            w.request_redraw();
         }
     }
 
@@ -644,6 +688,7 @@ impl App {
                 .as_ref()
                 .map_or(0.2, AudioEngine::fade_out_pause_secs),
             viz_mode,
+            vis_preset: self.vis_preset.clone(),
             shuffle: self.shuffle,
             repeat: self.repeat,
             pl_width: self.pl_size.0,
@@ -889,6 +934,20 @@ impl App {
     }
 }
 impl ApplicationHandler<UserEvent> for App {
+    /// Tear the visualization plugin down before the windows are destroyed. The
+    /// plugin's softbuffer surface borrows the vis window's raw handle, so it
+    /// must be dropped (via `quit`) while the window is still alive — otherwise
+    /// dropping it during `App` teardown touches a destroyed window (a Windows
+    /// `STATUS_ACCESS_VIOLATION` on exit).
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        if self.vis_window.is_some() {
+            if let Some(p) = self.vis_host.active_mut() {
+                p.quit();
+            }
+            self.vis_window = None;
+        }
+    }
+
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
         // A second launch forwarded files (or a bare focus ping) to us.
         let UserEvent::Open(paths) = event;
@@ -908,7 +967,12 @@ impl ApplicationHandler<UserEvent> for App {
         // first run the config defaults reproduce Winamp's startup layout:
         // EQ + playlist shown, the DSP plugins and settings panels hidden.
         if self.init_show_eq {
-            self.eq = Some(View::new(event_loop, &self.skin, "wac — equalizer", ui_scale));
+            self.eq = Some(View::new(
+                event_loop,
+                &self.skin,
+                "wac — equalizer",
+                ui_scale,
+            ));
         }
         if self.init_show_pl {
             self.pl = Some(self.new_pl_view(event_loop));
@@ -972,6 +1036,8 @@ impl ApplicationHandler<UserEvent> for App {
         // The visualization-plugin window is self-contained: the plugin owns its
         // rendering, so we only route frame/resize/close to it.
         if self.vis_window.as_ref().is_some_and(|w| w.id() == id) {
+            use vis_api::VisInput;
+            use winit::keyboard::{Key, NamedKey};
             match event {
                 WindowEvent::RedrawRequested => self.render_vis(),
                 WindowEvent::Resized(sz) => {
@@ -984,6 +1050,37 @@ impl ApplicationHandler<UserEvent> for App {
                         p.quit();
                     }
                     self.vis_window = None;
+                }
+                // Preset switching + picker navigation (Winamp-style hotkeys).
+                WindowEvent::KeyboardInput { event, .. }
+                    if event.state == ElementState::Pressed =>
+                {
+                    let picker = self.vis_host.active_mut().is_some_and(|p| p.picker_open());
+                    match event.logical_key {
+                        Key::Named(NamedKey::Tab) => self.vis_input(VisInput::TogglePicker),
+                        Key::Named(NamedKey::ArrowUp) => self.vis_input(VisInput::NavUp),
+                        Key::Named(NamedKey::ArrowDown) => self.vis_input(VisInput::NavDown),
+                        Key::Named(NamedKey::ArrowLeft) => self.vis_input(VisInput::Prev),
+                        Key::Named(NamedKey::ArrowRight) => self.vis_input(VisInput::Next),
+                        Key::Named(NamedKey::Enter) => self.vis_input(VisInput::Confirm),
+                        Key::Named(NamedKey::Escape) => {
+                            if picker {
+                                self.vis_input(VisInput::Cancel);
+                            } else {
+                                if let Some(p) = self.vis_host.active_mut() {
+                                    p.quit();
+                                }
+                                self.vis_window = None;
+                            }
+                        }
+                        Key::Character(ref c) => match c.as_str() {
+                            "r" | "R" => self.vis_input(VisInput::Random),
+                            "n" | "N" => self.vis_input(VisInput::Next),
+                            "p" | "P" => self.vis_input(VisInput::Prev),
+                            _ => {}
+                        },
+                        _ => {}
+                    }
                 }
                 _ => {}
             }
@@ -1106,17 +1203,23 @@ impl ApplicationHandler<UserEvent> for App {
                 v.request_redraw();
             }
             // Keep the shaded playlist's mini time readout advancing too.
-            if self.pl_shaded && let Some(v) = &self.pl {
+            if self.pl_shaded
+                && let Some(v) = &self.pl
+            {
                 v.request_redraw();
             }
         }
 
-        // Drive the visualization plugin at ~60 fps while its window is open (AVS
-        // animates continuously off its own time, independent of transport state).
+        // Drive the visualization plugin at a fixed ~30 fps while its window is
+        // open. Gate `request_redraw` on the schedule: calling it every iteration
+        // posts an immediate repaint that defeats the `WaitUntil`, free-running
+        // the softbuffer present to ~1000 fps and pegging a core.
         if let Some(w) = &self.vis_window {
-            w.request_redraw();
-            let tick = now + Duration::from_millis(16);
-            wake = Some(wake.map_or(tick, |x| x.min(tick)));
+            if now >= self.vis_next_frame {
+                w.request_redraw();
+                self.vis_next_frame = now + Duration::from_millis(33);
+            }
+            wake = Some(wake.map_or(self.vis_next_frame, |x| x.min(self.vis_next_frame)));
         }
 
         // Persist any window open/close/move/resize promptly, so a force-kill
@@ -1378,14 +1481,16 @@ fn main() {
         current,
         auto_play,
         viz_mode: viz_mode_from_u8(config.viz_mode),
+        vis_preset: config.vis_preset.clone(),
         shuffle: config.shuffle,
         repeat: config.repeat,
         balance: config.balance,
         eq_auto: config.eq_auto,
         // Unflatten the stored [preamp, band0..9] (length 11) into a tuple.
-        eq_default_preset: config.eq_default_preset.as_ref().and_then(|v| {
-            (v.len() >= 11).then(|| (v[0], std::array::from_fn(|i| v[i + 1])))
-        }),
+        eq_default_preset: config
+            .eq_default_preset
+            .as_ref()
+            .and_then(|v| (v.len() >= 11).then(|| (v[0], std::array::from_fn(|i| v[i + 1])))),
         pl_size: (config.pl_width, config.pl_height),
         double_size: config.double_size,
         always_on_top: config.always_on_top,
