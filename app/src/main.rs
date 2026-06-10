@@ -101,7 +101,7 @@ struct MainDisplayState {
 const REPEAT_DELAY: Duration = Duration::from_millis(350);
 const REPEAT_INTERVAL: Duration = Duration::from_millis(90);
 
-const DEFAULT_SKIN: &str = "skins/base-2.91.wsz";
+const DEFAULT_SKIN: &str = "skins/cyber.wsz";
 
 /// Actions invokable from a context menu.
 #[derive(Debug, Clone, Copy)]
@@ -377,9 +377,16 @@ impl App {
             }
         }
         let skin_paths = discover_skins(&s.skin_path);
-        // Load visualization plugins (e.g. AVS) from `<config>/vis/`.
+        // Load visualization plugins (e.g. AVS) from `<config>/vis/` and from a
+        // `vis/` folder next to the executable, so the portable release zip
+        // (which ships `vis/avs.dll` beside `wac.exe`) works with no setup.
         let mut vis_host = vis_host::VisHost::new();
         vis_host.load_dir(&config::config_dir().join("vis"));
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(dir) = exe.parent()
+        {
+            vis_host.load_dir(&dir.join("vis"));
+        }
         Self {
             skin: s.skin,
             skin_path: s.skin_path,

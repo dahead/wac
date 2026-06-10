@@ -1,8 +1,9 @@
 # WAC — Winamp Clone
 
-A Linux-native, Wayland-first audio player that loads classic **Winamp 2.x** `.wsz` skins and
-reproduces the original interface: the frameless skinned main window, the 10-band equalizer, the
-playlist editor, and the spectrum-analyzer visualizer.
+A cross-platform audio player (**Linux/Wayland, Windows, macOS**) that loads classic
+**Winamp 2.x** `.wsz` skins and reproduces the original interface: the frameless skinned main
+window, the 10-band equalizer, the playlist editor, the spectrum/oscilloscope visualizer, and a
+separate **AVS** effects-visualizer window.
 
 WAC reads the same `.wsz` skin files Winamp used. A large archive is available from the
 **[Winamp Skin Museum](https://skins.webamp.org/)**, and **[webamp.org](https://webamp.org/)** is a
@@ -24,6 +25,9 @@ browser-based reimplementation that serves as the reference for the skin format.
 - **10-band graphic equalizer** with a preamp and on/off bypass, at Winamp's frequency bands.
 - **Visualizer.** A spectrum analyzer and an oscilloscope, colored from the skin's palette. Click
   the display to cycle Spectrum → Scope → Off.
+- **AVS visualizer.** A separate Advanced Visualization Studio window with effect-based presets
+  (oscilloscope, spectrum, lissajous, spiral, vortex, tunnel — plus loadable `.avs` preset files).
+  Cycle presets with `←` / `→`, pick randomly with `r`, and open the scrollable picker with `Tab`.
 - **DSP effects.** ~16 built-in effects (gain, bass/treble, overdrive, bitcrusher, echo, chorus,
   flanger, phaser, reverb, compressor, limiter, noise gate, stereo widener, vocal remover, mono),
   plus loading of external `.so` plugins.
@@ -40,10 +44,11 @@ browser-based reimplementation that serves as the reference for the skin format.
 
 ## Requirements
 
-- A Linux desktop running **Wayland** (developed and run on Hyprland; other Wayland compositors
-  should work but aren't yet verified — see *Window management* below).
-- An audio output device (WAC plays through ALSA via the system's audio stack).
-- For building from source: a **stable Rust** toolchain (1.95+, edition 2024).
+- **Linux** desktop running **Wayland** (developed and run on Hyprland; other Wayland compositors
+  should work but aren't yet verified — see *Window management* below), **Windows** 10/11, or
+  **macOS**. Audio plays through ALSA (Linux), WASAPI (Windows), or CoreAudio (macOS).
+- For building from source: a **stable Rust** toolchain (1.95+, edition 2024). On Windows use the
+  **MSVC** toolchain — no ALSA/`pkg-config` needed there.
 
 ### Build dependencies (Linux)
 
@@ -82,12 +87,14 @@ make install
 
 ### Run without installing
 
-Skins aren't bundled in the repo — fetch the default ones first (one-time):
+WAC ships with two skins (`skins/cyber.wsz`, `skins/wac.wsz`), so just build and run:
 
 ```bash
-make fetch-skins    # or: scripts/fetch-skins.sh
 cargo run -p app
 ```
+
+For more skins, `make fetch-skins` (or `scripts/fetch-skins.sh`) downloads extra public defaults
+from the Winamp Skin Museum.
 
 ### Window management (Linux / tiling compositors)
 
@@ -117,11 +124,18 @@ root in PowerShell:
 
 ```powershell
 pwsh scripts/build.ps1      # release build -> target\release\wac.exe
-pwsh scripts/package.ps1    # zip exe + skins + plugin -> dist\wac-<ver>-x86_64-windows.zip
+pwsh scripts/package.ps1    # portable zip -> dist\wac-<ver>-x86_64-windows.zip
 ```
 
-Config lives in `%APPDATA%\wac\config.toml`; drop extra `.wsz` skins next to the exe
-and DSP plugin `.dll`s in `%APPDATA%\wac\plugins\`.
+The packaged zip is **run-in-place**: it contains `wac.exe`, the two bundled skins, `demo.mp3`,
+and the AVS plugin (`vis\avs.dll`, auto-loaded from beside the exe) with its presets. Unzip and
+double-click `wac.exe`. Config lives in `%APPDATA%\wac\config.toml`; drop extra `.wsz` skins in
+`skins\` and DSP plugin `.dll`s in `%APPDATA%\wac\plugins\`.
+
+### macOS
+
+Builds natively (audio via CoreAudio). `scripts/build.sh` / `scripts/package.sh` detect macOS and
+produce `dist/wac-<ver>-<arch>-macos.tar.gz`.
 
 ---
 
@@ -180,10 +194,10 @@ immediately. Without `--play`, the playlist from the previous session is restore
 
 ## Skins
 
-WAC reads the same `.wsz` skin files as Winamp. Skins are **not bundled in this repo** (they're
-copyrighted by their authors) — run `make fetch-skins` (or `scripts/fetch-skins.sh`) to download the
-two public defaults from the **[Winamp Skin Museum](https://skins.webamp.org/)**, where any skin can
-be downloaded as a `.wsz` file.
+WAC reads the same `.wsz` skin files as Winamp. It ships with two skins (`cyber.wsz` and
+`wac.wsz`); for more, run `make fetch-skins` (or `scripts/fetch-skins.sh`) to download public
+defaults from the **[Winamp Skin Museum](https://skins.webamp.org/)**, where any skin can be
+downloaded as a `.wsz` file.
 
 To use a downloaded skin, either:
 
@@ -233,8 +247,8 @@ plugins are loaded from `~/.config/wac/plugins/`.
 WAC is a v1 release. It plays MP3, FLAC, Ogg/Vorbis, MP4/AAC/ALAC, WAV and AIFF; modern `.wal`
 skins and streaming are out of scope for this release.
 
-For developer documentation, the codebase layout, and the development history, see
-[`CLAUDE.md`](CLAUDE.md) and [`ROADMAP.md`](ROADMAP.md).
+For developer documentation and the codebase layout, see [`CLAUDE.md`](CLAUDE.md); open tasks and
+backlog are in [`TASKS.md`](TASKS.md).
 
 ---
 
