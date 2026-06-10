@@ -367,7 +367,10 @@ impl Effect for BlitterFB {
                 let sy = cy + (y as f32 - cy) * inv;
                 let z = sample_nearest(&src, w, h, sx, sy, false);
                 let i = y * w + x;
-                fb.current[i] = blend_pixel(Blend::Maximum, src[i], z);
+                // 50/50 with the original (AVS's feedback blend), which reaches an
+                // equilibrium. `Maximum` here is monotonic and saturates the whole
+                // frame to white over a few seconds of feedback.
+                fb.current[i] = blend_pixel(Blend::FiftyFifty, src[i], z);
             }
         }
         RenderOut::NoSwap

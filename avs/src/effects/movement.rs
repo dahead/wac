@@ -4,8 +4,10 @@
 //! position; the source image is then resampled through that mesh (bilinear),
 //! producing zoom/rotate/ripple-style warps.
 //!
-//! The built-in (non-custom) Movement presets — the ~21 fixed formulas in the
-//! Movement dropdown — are not ported yet; those load as identity (no warp).
+//! The built-in (non-custom) Movement presets — the fixed formulas in the
+//! Movement dropdown — are ported in [`Movement::builtin`] (a table of EEL
+//! formulas run through the same mesh-warp); a few special non-EEL ones still
+//! load as identity.
 
 use crate::blend::Blend;
 use crate::eel::{Context, Program, VarRef};
@@ -246,8 +248,8 @@ impl Effect for DynamicMovement {
     }
 }
 
-/// Movement (`r_trans`) — only the custom-EEL mode is rendered (built-in presets
-/// load as identity for now).
+/// Movement (`r_trans`) — custom-EEL mode plus the built-in preset formulas
+/// (see [`Movement::builtin`]); unmodelled special effects render as identity.
 pub struct Movement(Option<MeshWarp>);
 
 impl std::fmt::Debug for Movement {
@@ -270,11 +272,57 @@ impl Movement {
         }
     }
 
-    /// A built-in Movement preset we don't model yet — renders as identity.
+    /// A built-in Movement preset that we render as identity (the few special,
+    /// non-EEL effects, or an out-of-range index).
     pub fn builtin_identity() -> Self {
         Self(None)
     }
+
+    /// A built-in Movement preset by its `r_trans` effect index. The built-ins
+    /// are fixed EEL formulas (polar `d`/`r` or rectangular `x`/`y`); we run them
+    /// through the same mesh-warp as custom Movement. A handful of special,
+    /// non-EEL effects (slight fuzzify, blocky partial out, quadrant, kaleida)
+    /// fall back to identity.
+    pub fn builtin(index: i32) -> Self {
+        match BUILTIN_MOVES.get(index as usize) {
+            Some(&(code, rect, wrap)) if !code.is_empty() => {
+                Self::custom(code, rect, wrap, true, false)
+            }
+            _ => Self::builtin_identity(),
+        }
+    }
 }
+
+/// The `r_trans` built-in Movement table, in AVS effect-index order:
+/// `(eel_code, rectangular, wrap)`. `$PI` is inlined and AVS's `sw`/`sh` (screen
+/// size in px) map to our `w`/`h`. Empty code = identity / special-cased.
+#[rustfmt::skip]
+const BUILTIN_MOVES: &[(&str, bool, bool)] = &[
+    ("", false, false),                                                                   // 0 none
+    ("", false, false),                                                                   // 1 slight fuzzify (special)
+    ("x=x+1.0/32.0", true, true),                                                         // 2 shift rotate left
+    ("r=r+(0.1-(0.2*d)); d=d*0.96", false, false),                                        // 3 big swirl out
+    ("d=d*(0.99*(1.0-sin(r-3.14159265*0.5)/32.0)); r=r+(0.03*sin(d*3.14159265*4))", false, false), // 4 medium swirl
+    ("d=d*(0.94+(cos((r-3.14159265*0.5)*32.0)*0.06))", false, false),                     // 5 sunburst inwards
+    ("d=d*(1.01+(cos((r-3.14159265*0.5)*4)*0.04)); r=r+(0.03*sin(d*3.14159265*4))", false, false), // 6 swirl to center
+    ("", false, false),                                                                   // 7 blocky partial out (special)
+    ("r=r+(0.1*sin(d*3.14159265*5))", false, false),                                      // 8 swirling both ways
+    ("t=sin(d*3.14159265); d=d-(8*t*t*t*t*t)/sqrt(w*w+h*h)", false, false),                // 9 bubbling outward
+    ("t=sin(d*3.14159265); d=d-(8*t*t*t*t*t)/sqrt(w*w+h*h); t=cos(d*3.14159265/2.0); r=r+0.1*t*t*t", false, false), // 10 bubbling+swirl
+    ("d=d*(0.95+(cos(((r-3.14159265*0.5)*5.0)-(3.14159265/2.50))*0.03))", false, false),  // 11 5 pointed distro
+    ("r=r+0.04; d=d*(0.96+cos(d*3.14159265)*0.05)", false, false),                        // 12 tunneling
+    ("t=cos(d*3.14159265); r=r+(0.07*t); d=d*(0.98+t*0.10)", false, false),               // 13 bleedin'
+    ("r=r+0.1-0.2*d; d=d*0.96", false, false),                                            // 14 shifted big swirl out
+    ("d=0.15", false, false),                                                             // 15 psychotic beaming outward
+    ("r=cos(r*3)", false, false),                                                         // 16 cosine radial 3-way
+    ("d=d*(1-((d-.35)*.5)); r=r+.1", false, false),                                       // 17 spinny tube
+    ("d=d*(1-(sin((r-3.14159265*0.5)*7)*0.03)); r=r+(cos(d*12)*0.03)", false, false),      // 18 radial swirlies
+    ("d=d*(1-(sin((r-3.14159265*0.5)*12)*0.05)); r=r+(cos(d*18)*0.05); d=d*(1-((d-.4)*.03)); r=r+((d-.4)*.13)", false, false), // 19 swill
+    ("x=x+(cos(y*3.14159265*4)*0.0125); y=y+(sin(x*3.14159265*4)*0.0125)", true, true),    // 20 gridley
+    ("x=x+(cos(abs(y)*3.14159265*4)*0.0125); y=y+(sin(abs(x)*3.14159265*4)*0.0125); x=x+cos(r)*0.05; y=y+sin(r)*0.05", true, true), // 21 grapevine
+    ("", true, true),                                                                     // 22 quadrant (special)
+    ("", true, true),                                                                     // 23 6-way kaleida (special)
+];
 
 impl Effect for Movement {
     fn name(&self) -> &str {
