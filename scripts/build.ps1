@@ -31,9 +31,16 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
 }
 
 Write-Host ">> building workspace ($profile)..."
-# Workspace build includes the cdylib example plugin.
+# Workspace build includes the cdylib example + vis plugins. cargo writes its
+# progress to stderr; under $ErrorActionPreference='Stop' that would be promoted
+# to a terminating error, so drop to 'Continue' for the build and gate on the
+# real exit code instead.
+$prevEAP = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
 if ($flag) { cargo build $flag --workspace } else { cargo build --workspace }
-if ($LASTEXITCODE -ne 0) { Write-Error "cargo build failed ($LASTEXITCODE)" }
+$code = $LASTEXITCODE
+$ErrorActionPreference = $prevEAP
+if ($code -ne 0) { Write-Error "cargo build failed ($code)" }
 
 Write-Host ''
 Write-Host 'built:'

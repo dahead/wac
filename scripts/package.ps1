@@ -42,35 +42,32 @@ if (Test-Path avs\presets) {
     New-Item -ItemType Directory -Force -Path "$stage\vis\avs\presets" | Out-Null
     Copy-Item avs\presets\*.avs "$stage\vis\avs\presets\"
 }
-# Only the public default skins (fetched on demand) - not the user's local skins.
-& "$PSScriptRoot\fetch-skins.ps1" -Dest "$stage\skins"
+# The two skins WAC ships with (cyber is the default; wac is the branded skin).
+foreach ($s in 'cyber.wsz', 'wac.wsz') {
+    if (Test-Path "skins\$s") { Copy-Item "skins\$s" "$stage\skins\" }
+    else { Write-Warning "skins\$s not found - release will be missing it" }
+}
 # Bundled demo track: loaded automatically on a fresh launch (empty playlist).
 if (Test-Path assets\demo.mp3) { Copy-Item assets\demo.mp3 $stage\ }
-if (Test-Path ROADMAP.md) { Copy-Item ROADMAP.md $stage\ }
-if (Test-Path README.md)  { Copy-Item README.md  $stage\ }
+if (Test-Path README.md) { Copy-Item README.md $stage\ }
 
 @"
 wac $version - Winamp clone (Windows build)
 
 Run in place (double-click wac.exe, or):
-  .\wac.exe skins\base-2.91.wsz
+  .\wac.exe skins\cyber.wsz
 
 On first launch (empty playlist) the bundled demo.mp3 is queued automatically —
 just press play to test audio + the visualizer. Play your own files with
   .\wac.exe --play "C:\path\to\song.mp3"
 
-For the visualizer (the AVS window, opened from the main window), copy the
-bundled vis plugin into place once:
-  Copy-Item vis\avs.dll "`$env:APPDATA\wac\vis\"
-(create the folder first if needed: New-Item -ItemType Directory -Force "`$env:APPDATA\wac\vis")
+The AVS visualizer plugin in vis\ is auto-loaded from beside wac.exe — just open
+the AVS window from the main window. In it: <- -> cycle presets, r = random,
+Tab = picker, Enter = load. Presets self-seed into %APPDATA%\wac\vis\avs\presets\.
 
-The bundled AVS presets in vis\avs\presets\ are seeded automatically on first
-run; to install them up front: Copy-Item vis\avs\presets\*.avs "`$env:APPDATA\wac\vis\avs\presets\".
-In the AVS window: <- -> cycle presets, r = random, Tab = picker, Enter = load.
-
-Config is stored in %APPDATA%\wac\config.toml. Drop extra .wsz skins in
-skins\, DSP plugin .dll files in %APPDATA%\wac\plugins\, vis plugin .dll files
-in %APPDATA%\wac\vis\, and AVS presets (.avs) in %APPDATA%\wac\vis\avs\presets\.
+Config is stored in %APPDATA%\wac\config.toml. Drop extra .wsz skins in skins\,
+DSP plugin .dll files in %APPDATA%\wac\plugins\, and AVS presets (.avs) in
+%APPDATA%\wac\vis\avs\presets\.
 "@ | Set-Content -Encoding UTF8 "$stage\INSTALL.txt"
 
 $zip = "dist\$name.zip"
