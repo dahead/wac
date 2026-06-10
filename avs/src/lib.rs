@@ -10,14 +10,18 @@
 
 pub mod beat;
 pub mod blend;
+pub mod builder;
+pub mod builtin_presets;
 mod draw;
 pub mod eel;
 pub mod effect;
 pub mod effects;
 pub mod engine;
+pub mod font;
 pub mod framebuffer;
 pub mod plugin;
 pub mod preset;
+pub mod seed;
 
 pub use engine::AvsEngine;
 pub use plugin::AvsPlugin;

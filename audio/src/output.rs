@@ -132,7 +132,6 @@ where
         let target = shared.master_target();
         let step = shared.master_step();
         let mut buf = shared.buffer.lock().unwrap();
-        let mut viz = shared.viz.lock().unwrap();
         let mut frame_l = 0.0f32;
         let mut frame_r = 0.0f32;
         let mut ch_i = 0usize;
@@ -162,7 +161,8 @@ where
                     }
                     ch_i += 1;
                     if ch_i == channels {
-                        viz.push(frame_l, frame_r);
+                        // Lock-free tap write — never blocks the realtime thread.
+                        shared.viz.push(frame_l, frame_r);
                         frame_l = 0.0;
                         frame_r = 0.0;
                         ch_i = 0;
@@ -178,7 +178,6 @@ where
                 None => break, // underrun
             }
         }
-        drop(viz);
         drop(buf);
         shared.set_master_gain(mg);
         let frames = (written / channels) as u64;

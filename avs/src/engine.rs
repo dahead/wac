@@ -7,7 +7,7 @@ use vis_api::VisData;
 
 use crate::beat::BeatDetector;
 use crate::effect::{Effect, EffectList, Frame};
-use crate::effects::{ClearScreen, FadeOut, Superscope};
+use crate::effects::{FadeOut, Superscope};
 use crate::framebuffer::Framebuffer;
 
 #[derive(Debug)]
@@ -31,12 +31,15 @@ impl AvsEngine {
         }
     }
 
-    /// The fallback shown when no `.avs` preset is loaded.
+    /// The fallback shown when no `.avs` preset is loaded: an audio-reactive
+    /// oscilloscope (flat on silence) with trails — not the old time-driven spin.
     pub fn default_preset() -> EffectList {
         let mut list = EffectList::new();
-        list.push(Box::new(ClearScreen::new(0, false, false)));
-        list.push(Box::new(FadeOut { amount: 12, target: 0 }));
-        list.push(Box::new(Superscope::default_scope()));
+        list.push(Box::new(FadeOut {
+            amount: 16,
+            target: 0,
+        }));
+        list.push(Box::new(Superscope::audio_oscilloscope()));
         list
     }
 

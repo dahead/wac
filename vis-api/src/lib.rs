@@ -22,6 +22,32 @@ use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 /// Winamp's fixed `visData` width.
 pub const VIS_POINTS: usize = 576;
 
+/// A user-input event the host forwards to the active plugin (from keyboard
+/// shortcuts on the vis window). The plugin interprets each contextually — e.g.
+/// `NavUp`/`NavDown` move the picker selection when the picker is open, while
+/// `Next`/`Prev` always cycle the loaded preset. Crossing the plugin boundary,
+/// so a plain `#[repr(C)]` enum.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VisInput {
+    /// Load the next preset (wrapping).
+    Next,
+    /// Load the previous preset (wrapping).
+    Prev,
+    /// Load a random preset.
+    Random,
+    /// Show/hide the on-screen preset picker.
+    TogglePicker,
+    /// Move the picker selection up (or no-op if the picker is closed).
+    NavUp,
+    /// Move the picker selection down (or no-op if the picker is closed).
+    NavDown,
+    /// Confirm the picker selection (load it and close the picker).
+    Confirm,
+    /// Dismiss the picker without changing the preset.
+    Cancel,
+}
+
 /// One frame of audio data handed from the host to the plugin. Mirrors Winamp's
 /// `winampVisModule` spectrum/waveform buffers: bytes `0..=255`, with `128` the
 /// zero line for the waveform. `#[repr(C)]` so it is a plain POD across the
@@ -78,13 +104,7 @@ pub trait VisPlugin {
 
     /// Called once after the host creates the window. `width`/`height` are the
     /// drawable size in physical pixels.
-    fn init(
-        &mut self,
-        window: RawWindowHandle,
-        display: RawDisplayHandle,
-        width: u32,
-        height: u32,
-    );
+    fn init(&mut self, window: RawWindowHandle, display: RawDisplayHandle, width: u32, height: u32);
 
     /// The window's drawable size changed (physical pixels).
     fn resize(&mut self, width: u32, height: u32);
@@ -101,6 +121,23 @@ pub trait VisPlugin {
     /// whether it loaded. Default: no-op.
     fn load_preset(&mut self, _name: &str) -> bool {
         false
+    }
+
+    /// Handle a user-input event (preset cycling / picker navigation). The
+    /// plugin decides what each event means in its current state. Default: none.
+    fn input(&mut self, _ev: VisInput) {}
+
+    /// Whether the on-screen picker overlay is currently open. The host uses
+    /// this to route `Esc` (close picker first, else close the window). Default:
+    /// always closed.
+    fn picker_open(&self) -> bool {
+        false
+    }
+
+    /// Name of the currently loaded preset, if any (for the window title and
+    /// host-side persistence). Default: none.
+    fn current_preset(&self) -> Option<String> {
+        None
     }
 
     /// Open the plugin's own config UI (Winamp's "Config" button). Default: none.

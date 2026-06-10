@@ -12,10 +12,10 @@ use raw_window_handle::{
     RawWindowHandle, WindowHandle,
 };
 use softbuffer::{Context, Surface};
-use vis_api::{VisData, VisPlugin};
+use vis_api::{VisData, VisInput, VisPlugin};
 
 use crate::engine::AvsEngine;
-use crate::preset;
+use crate::{font, preset, seed};
 
 /// Owns a [`RawWindowHandle`] and hands out borrowed [`WindowHandle`]s. Valid
 /// only while the host's window lives — guaranteed by the [`VisPlugin`] contract.
@@ -43,6 +43,16 @@ pub struct AvsPlugin {
     surface: Option<Surface<DispWrap, WinWrap>>,
     _context: Option<Context<DispWrap>>,
     presets_dir: PathBuf,
+    /// Sorted `.avs` filenames found in `presets_dir` (refreshed on `init`).
+    preset_names: Vec<String>,
+    /// Index into `preset_names` of the loaded preset, if any.
+    current: Option<usize>,
+    /// Whether the on-screen picker overlay is showing.
+    picker_open: bool,
+    /// Highlighted row in the picker.
+    picker_sel: usize,
+    /// xorshift64 state for `Random` (seeded from wall-clock on `init`).
+    rng: u64,
     w: u32,
     h: u32,
     last: Instant,
@@ -70,10 +80,75 @@ impl AvsPlugin {
             surface: None,
             _context: None,
             presets_dir: default_presets_dir(),
+            preset_names: Vec::new(),
+            current: None,
+            picker_open: false,
+            picker_sel: 0,
+            rng: 0x9E37_79B9_7F4A_7C15,
             w: 1,
             h: 1,
             last: Instant::now(),
         }
+    }
+
+    /// Re-scan `presets_dir` for `.avs` files into `preset_names` (sorted).
+    fn refresh_presets(&mut self) {
+        let mut names = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(&self.presets_dir) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("avs"))
+                    && let Some(name) = p.file_name().and_then(|n| n.to_str())
+                {
+                    names.push(name.to_string());
+                }
+            }
+        }
+        names.sort();
+        self.preset_names = names;
+    }
+
+    /// Load the preset at `preset_names[i]`, updating `current`.
+    fn load_index(&mut self, i: usize) {
+        let Some(name) = self.preset_names.get(i).cloned() else {
+            return;
+        };
+        let path = self.presets_dir.join(&name);
+        match preset::load_file(&path) {
+            Ok(list) => {
+                self.engine.set_preset(list);
+                self.current = Some(i);
+            }
+            Err(e) => tracing::warn!("avs: failed to load preset {name}: {e}"),
+        }
+    }
+
+    /// Move the loaded preset by `delta` (wrapping).
+    fn cycle(&mut self, delta: isize) {
+        let n = self.preset_names.len();
+        if n == 0 {
+            return;
+        }
+        let cur = self.current.unwrap_or(0) as isize;
+        let next = (cur + delta).rem_euclid(n as isize) as usize;
+        self.load_index(next);
+    }
+
+    /// Load a random preset (different from the current one when possible).
+    fn random(&mut self) {
+        let n = self.preset_names.len();
+        if n == 0 {
+            return;
+        }
+        // xorshift64
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        let mut idx = (self.rng % n as u64) as usize;
+        if n > 1 && Some(idx) == self.current {
+            idx = (idx + 1) % n;
+        }
+        self.load_index(idx);
     }
 }
 
@@ -106,20 +181,25 @@ impl VisPlugin for AvsPlugin {
         self.w = width.max(1);
         self.h = height.max(1);
         self.engine.resize(self.w as usize, self.h as usize);
+        // Seed the bundled presets on first run, then scan the directory.
+        seed::seed_dir(&self.presets_dir);
+        self.refresh_presets();
+        // Perturb the RNG with wall-clock so `Random` differs between sessions.
+        if let Ok(d) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+            self.rng ^= d.as_nanos() as u64 | 1;
+        }
         match Context::new(DispWrap(display)) {
-            Ok(ctx) => {
-                match Surface::new(&ctx, WinWrap(window)) {
-                    Ok(mut surf) => {
-                        let _ = surf.resize(
-                            NonZeroU32::new(self.w).unwrap(),
-                            NonZeroU32::new(self.h).unwrap(),
-                        );
-                        self.surface = Some(surf);
-                        self._context = Some(ctx);
-                    }
-                    Err(e) => tracing::error!("avs: softbuffer surface: {e}"),
+            Ok(ctx) => match Surface::new(&ctx, WinWrap(window)) {
+                Ok(mut surf) => {
+                    let _ = surf.resize(
+                        NonZeroU32::new(self.w).unwrap(),
+                        NonZeroU32::new(self.h).unwrap(),
+                    );
+                    self.surface = Some(surf);
+                    self._context = Some(ctx);
                 }
-            }
+                Err(e) => tracing::error!("avs: softbuffer surface: {e}"),
+            },
             Err(e) => tracing::error!("avs: softbuffer context: {e}"),
         }
         self.last = Instant::now();
@@ -147,24 +227,22 @@ impl VisPlugin for AvsPlugin {
         {
             let n = buf.len().min(pixels.len());
             buf[..n].copy_from_slice(&pixels[..n]);
+            if self.picker_open {
+                draw_picker(
+                    &mut buf,
+                    self.w as usize,
+                    self.h as usize,
+                    &self.preset_names,
+                    self.picker_sel,
+                    self.current,
+                );
+            }
             let _ = buf.present();
         }
     }
 
     fn presets(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        if let Ok(rd) = std::fs::read_dir(&self.presets_dir) {
-            for e in rd.flatten() {
-                let p = e.path();
-                if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("avs"))
-                    && let Some(name) = p.file_name().and_then(|n| n.to_str())
-                {
-                    out.push(name.to_string());
-                }
-            }
-        }
-        out.sort();
-        out
+        self.preset_names.clone()
     }
 
     fn load_preset(&mut self, name: &str) -> bool {
@@ -172,6 +250,7 @@ impl VisPlugin for AvsPlugin {
         match preset::load_file(&path) {
             Ok(list) => {
                 self.engine.set_preset(list);
+                self.current = self.preset_names.iter().position(|n| n == name);
                 true
             }
             Err(e) => {
@@ -181,10 +260,142 @@ impl VisPlugin for AvsPlugin {
         }
     }
 
+    fn input(&mut self, ev: VisInput) {
+        let n = self.preset_names.len();
+        match ev {
+            VisInput::Next => self.cycle(1),
+            VisInput::Prev => self.cycle(-1),
+            VisInput::Random => self.random(),
+            VisInput::TogglePicker => {
+                self.picker_open = !self.picker_open;
+                if self.picker_open {
+                    self.picker_sel = self.current.unwrap_or(0).min(n.saturating_sub(1));
+                }
+            }
+            VisInput::NavUp if self.picker_open && n > 0 => {
+                self.picker_sel = (self.picker_sel + n - 1) % n;
+            }
+            VisInput::NavDown if self.picker_open && n > 0 => {
+                self.picker_sel = (self.picker_sel + 1) % n;
+            }
+            VisInput::Confirm if self.picker_open => {
+                self.load_index(self.picker_sel);
+                self.picker_open = false;
+            }
+            VisInput::Cancel => self.picker_open = false,
+            _ => {}
+        }
+    }
+
+    fn picker_open(&self) -> bool {
+        self.picker_open
+    }
+
+    fn current_preset(&self) -> Option<String> {
+        self.current.and_then(|i| self.preset_names.get(i).cloned())
+    }
+
     fn quit(&mut self) {
         // Drop the surface (and its borrowed window handle) before the host
         // destroys the window.
         self.surface = None;
         self._context = None;
+    }
+}
+
+/// Scale each channel of a `0x00RRGGBB` pixel by `factor` in `0.0..=1.0`.
+fn dim(p: u32, factor: f32) -> u32 {
+    let r = ((p >> 16 & 0xff) as f32 * factor) as u32;
+    let g = ((p >> 8 & 0xff) as f32 * factor) as u32;
+    let b = ((p & 0xff) as f32 * factor) as u32;
+    (r << 16) | (g << 8) | b
+}
+
+/// Fill an axis-aligned rectangle (clipped to the buffer) with `color`.
+#[allow(clippy::too_many_arguments)]
+fn fill_rect(buf: &mut [u32], w: usize, h: usize, x: i32, y: i32, rw: i32, rh: i32, color: u32) {
+    for yy in y.max(0)..(y + rh).min(h as i32) {
+        for xx in x.max(0)..(x + rw).min(w as i32) {
+            buf[yy as usize * w + xx as usize] = color;
+        }
+    }
+}
+
+/// Draw the preset-picker overlay over the rendered frame: dim the background,
+/// then list the preset names with the highlighted (`sel`) row and a marker on
+/// the currently loaded (`current`) preset.
+fn draw_picker(
+    buf: &mut [u32],
+    w: usize,
+    h: usize,
+    names: &[String],
+    sel: usize,
+    current: Option<usize>,
+) {
+    // Dim the live frame so the text reads clearly.
+    for p in buf.iter_mut() {
+        *p = dim(*p, 0.30);
+    }
+
+    let scale = 2usize;
+    let row_h = (font::GLYPH_H * scale + 6) as i32;
+    let pad = 14i32;
+    let x0 = pad;
+    let mut y = pad;
+
+    font::draw_text(buf, w, h, x0, y, "PRESETS", 0x00FF_FFFF, scale);
+    font::draw_text(
+        buf,
+        w,
+        h,
+        x0,
+        y + row_h,
+        "up/down select  enter load  <- -> cycle  tab close",
+        0x0080_8080,
+        1,
+    );
+    y += row_h + row_h;
+
+    if names.is_empty() {
+        font::draw_text(buf, w, h, x0, y, "(no presets found)", 0x00C0_C0C0, scale);
+        return;
+    }
+
+    // Window the list so `sel` stays visible if it ever exceeds the height.
+    let visible = (((h as i32 - y) / row_h).max(1)) as usize;
+    let first = sel.saturating_sub(visible.saturating_sub(1) / 2);
+    let first = first.min(names.len().saturating_sub(visible));
+
+    for (row, (i, name)) in names
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(visible)
+        .enumerate()
+    {
+        let ry = y + row as i32 * row_h;
+        if i == sel {
+            fill_rect(
+                buf,
+                w,
+                h,
+                x0 - 6,
+                ry - 3,
+                (w as i32 - 2 * x0 + 12).max(0),
+                row_h,
+                0x0028_3848,
+            );
+        }
+        let label = name.strip_suffix(".avs").unwrap_or(name);
+        let loaded = Some(i) == current;
+        let prefix = if loaded { "> " } else { "  " };
+        let color = if i == sel {
+            0x00FF_FFFF
+        } else if loaded {
+            0x0060_FF90
+        } else {
+            0x00B0_B0B0
+        };
+        font::draw_text(buf, w, h, x0, ry, &format!("{prefix}{label}"), color, scale);
     }
 }

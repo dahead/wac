@@ -27,8 +27,14 @@ use crate::effects::{
 };
 use crate::framebuffer::rgb;
 
-/// The 0.2 preset signature (`"Nullsoft AVS Preset 0.2"` + `0x1A`).
+/// The 0.2 preset signature (`"Nullsoft AVS Preset 0.2"` + `0x1A`). What the
+/// writer emits.
 pub const SIGNATURE: &[u8] = b"Nullsoft AVS Preset 0.2\x1a";
+
+/// The older 0.1 signature. The component framing (`id`, `size`, config) is the
+/// same as 0.2, so the reader accepts both — many classic real-world presets
+/// (e.g. the Winamp/visbot preset packs) are 0.1.
+pub const SIGNATURE_01: &[u8] = b"Nullsoft AVS Preset 0.1\x1a";
 
 /// Component ids at or above this are APE (DLL / built-in-APE) effects, with a
 /// 32-byte id string following the id.
@@ -103,10 +109,13 @@ pub fn load_file(path: &Path) -> Result<EffectList, String> {
 
 /// Parse `.avs` bytes into the root effect list.
 pub fn parse(bytes: &[u8]) -> Result<EffectList, String> {
-    if !bytes.starts_with(SIGNATURE) {
-        return Err("not a Nullsoft AVS 0.2 preset (bad signature)".into());
-    }
-    let body = &bytes[SIGNATURE.len()..];
+    let body = if let Some(b) = bytes.strip_prefix(SIGNATURE) {
+        b
+    } else if let Some(b) = bytes.strip_prefix(SIGNATURE_01) {
+        b
+    } else {
+        return Err("not a Nullsoft AVS preset (bad signature)".into());
+    };
 
     // The root is a render list: a mode byte (+ optional extension) then children.
     let mut r = Reader::new(body);

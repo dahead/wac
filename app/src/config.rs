@@ -55,6 +55,9 @@ pub struct Config {
     pub fade_out_pause_secs: f64,
     /// Visualizer mode: 0 = spectrum, 1 = scope, 2 = off.
     pub viz_mode: u8,
+    /// Last-used AVS preset filename (e.g. `04-spiral-beat.avs`), reloaded when
+    /// the visualization window opens. `None` = load the first available.
+    pub vis_preset: Option<String>,
     pub shuffle: bool,
     pub repeat: bool,
     /// Playlist window size in skin pixels (≥ 275×116).
@@ -119,6 +122,7 @@ impl Default for Config {
             fade_out_stop_secs: 1.0,
             fade_out_pause_secs: 0.2,
             viz_mode: 0,
+            vis_preset: None,
             shuffle: false,
             repeat: false,
             pl_width: 275.0,
@@ -227,6 +231,7 @@ mod tests {
             fade_out_stop_secs: 1.5,
             fade_out_pause_secs: 0.1,
             viz_mode: 1,
+            vis_preset: Some("04-spiral-beat.avs".into()),
             shuffle: true,
             repeat: false,
             pl_width: 275.0,

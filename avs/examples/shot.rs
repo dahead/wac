@@ -36,19 +36,28 @@ fn demo_preset(which: &str) -> avs::effect::EffectList {
     let mut list = avs::effect::EffectList::new();
     match which {
         "demo-fountain" => {
-            list.push(Box::new(FadeOut { amount: 14, target: 0 }));
+            list.push(Box::new(FadeOut {
+                amount: 14,
+                target: 0,
+            }));
             list.push(Box::new(DotFountain::default()));
             list.push(Box::new(Water::default()));
             return list;
         }
         "demo-stars" => {
-            list.push(Box::new(FadeOut { amount: 20, target: 0 }));
+            list.push(Box::new(FadeOut {
+                amount: 20,
+                target: 0,
+            }));
             list.push(Box::new(Starfield::default()));
             list.push(Box::new(DotPlane::default()));
             return list;
         }
         "demo-osc" => {
-            list.push(Box::new(FadeOut { amount: 16, target: 0 }));
+            list.push(Box::new(FadeOut {
+                amount: 16,
+                target: 0,
+            }));
             list.push(Box::new(BassSpin::default()));
             list.push(Box::new(OscStar::default()));
             list.push(Box::new(OscRing));
@@ -56,7 +65,10 @@ fn demo_preset(which: &str) -> avs::effect::EffectList {
         }
         _ => {}
     }
-    list.push(Box::new(FadeOut { amount: 8, target: 0 }));
+    list.push(Box::new(FadeOut {
+        amount: 8,
+        target: 0,
+    }));
     // a circular scope modulated by the waveform
     list.push(Box::new(
         Superscope::from_config(
@@ -71,8 +83,17 @@ fn demo_preset(which: &str) -> avs::effect::EffectList {
     // slow rotate + zoom-in warp -> spiral trails
     list.push(Box::new(
         DynamicMovement::from_config(
-            "r=r+0.03; d=d*0.985", "", "", "",
-            true, false, 24, 24, false, false, false,
+            "r=r+0.03; d=d*0.985",
+            "",
+            "",
+            "",
+            true,
+            false,
+            24,
+            24,
+            false,
+            false,
+            false,
         )
         .unwrap(),
     ));
@@ -101,6 +122,19 @@ fn main() {
     for f in 0..frames {
         let data = synthetic_frame(f as f64 * dt);
         last = engine.render(&data, dt).to_vec();
+    }
+
+    // `picker` mode: overlay a mock preset picker to eyeball the embedded font.
+    if preset.as_deref() == Some("picker") {
+        for p in last.iter_mut() {
+            let dimv = |c: u32| ((c & 0xff) as f32 * 0.30) as u32;
+            *p = (dimv(*p >> 16) << 16) | (dimv(*p >> 8) << 8) | dimv(*p);
+        }
+        avs::font::draw_text(&mut last, w, h, 14, 14, "PRESETS", 0x00FF_FFFF, 2);
+        for (i, (name, _)) in avs::builtin_presets::presets().iter().enumerate() {
+            let color = if i == 2 { 0x00FF_FFFF } else { 0x00B0_B0B0 };
+            avs::font::draw_text(&mut last, w, h, 14, 60 + i as i32 * 24, name, color, 2);
+        }
     }
 
     // 0x00RRGGBB -> RGBA8
