@@ -5,7 +5,6 @@
 
 use vis_api::{VIS_POINTS, VisData};
 
-use crate::blend::Blend;
 use crate::eel::{Context, Program, VarRef};
 use crate::effect::{Effect, Frame, RenderOut};
 use crate::framebuffer::{Framebuffer, rgb};
@@ -30,7 +29,6 @@ pub struct Superscope {
     v_blue: VarRef,
     v_skip: VarRef,
     v_drawmode: VarRef,
-    blend: Blend,
     /// Cycling palette (already `0x00RRGGBB`); empty ⇒ white.
     colors: Vec<u32>,
     color_pos: f64,
@@ -90,7 +88,6 @@ impl Superscope {
             v_blue,
             v_skip,
             v_drawmode,
-            blend: Blend::Additive,
             colors: vec![0x00FF_FFFF],
             color_pos: 0.0,
             which_ch: 2,
@@ -226,6 +223,9 @@ impl Effect for Superscope {
         let n = (self.ctx.get(self.v_n).max(0.0) as usize).min(4096);
         self.ctx
             .set(self.v_drawmode, if self.default_lines { 1.0 } else { 0.0 });
+        // Draw with the global render mode (set by Set Render Mode this frame),
+        // which defaults to Additive — the scope's historical blend.
+        let blend = fb.blend_mode;
         let mut prev: Option<(i32, i32)> = None;
         for k in 0..n {
             let i = if n > 1 {
@@ -253,9 +253,9 @@ impl Effect for Superscope {
             self.ctx.set(self.v_skip, 0.0);
             if !skip {
                 if lines && let Some((qx, qy)) = prev {
-                    fb.line(qx, qy, px, py, color, self.blend);
+                    fb.line(qx, qy, px, py, color, blend);
                 } else {
-                    fb.plot(px, py, color, self.blend);
+                    fb.plot(px, py, color, blend);
                 }
             }
             prev = Some((px, py));

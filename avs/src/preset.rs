@@ -23,8 +23,9 @@ use crate::effects::{
     ColorModifier, ColorReduction, Comment, DotFountain, DotGrid, DotPlane, DynamicMovement,
     DynamicShift, FadeOut, FastBright, Grain, Interferences, Interleave, Invert, Mirror, Mosaic,
     Movement, MovingParticle, Multiplier, Nop, OneTone, OscRing, OscStar, RotatingStars,
-    RotoBlitter, Scatter, SimpleSpectrum, Starfield, Superscope, Timescope, Water,
+    RotoBlitter, Scatter, SetRenderMode, SimpleSpectrum, Starfield, Superscope, Timescope, Water,
 };
+use crate::blend::Blend;
 use crate::framebuffer::rgb;
 
 /// The 0.2 preset signature (`"Nullsoft AVS Preset 0.2"` + `0x1A`). What the
@@ -225,7 +226,7 @@ fn build_builtin(id: i32, cfg: &[u8]) -> Option<Box<dyn Effect>> {
         37 => Some(Box::new(Invert)),
         38 => Some(Box::new(OneTone::default())),
         39 => Some(Box::new(Timescope::default())),
-        40 => Some(Box::new(Nop("Set Render Mode"))),
+        40 => Some(Box::new(parse_set_render_mode(cfg))),
         41 => Some(Box::new(Interferences::default())),
         42 => parse_dshift(cfg).map(|d| Box::new(d) as Box<dyn Effect>),
         43 => parse_dmove(cfg).map(|d| Box::new(d) as Box<dyn Effect>),
@@ -259,13 +260,23 @@ fn parse_dshift(cfg: &[u8]) -> Option<DynamicShift> {
 }
 
 /// Read the 4 EEL code blocks shared by Superscope / Dynamic Movement
-/// (`point, frame, beat, init`), handling both the length-prefixed (flag `1`)
-/// and the legacy fixed 4×256-byte layouts.
+/// (`point, frame, beat, init`).
+///
+/// Three layouts: AVS 0.2 length-prefixed (a `1` flag then 4 length-prefixed
+/// strings), AVS 0.2 legacy (a `0` flag then 4×256-byte blocks), and AVS 0.1
+/// (**no** flag byte — the 4×256-byte blocks start immediately). EEL code never
+/// begins with `0x00`/`0x01`, so the leading byte disambiguates: `1` = prefixed,
+/// `0` = consume the 0.2 legacy flag, anything else = 0.1 (code starts here).
 fn read_four_strings(r: &mut Reader) -> [String; 4] {
-    let flag = r.u8().unwrap_or(0);
-    if flag == 1 {
-        [r.string(), r.string(), r.string(), r.string()]
-    } else if let Some(block) = r.take(1024) {
+    let lead = r.b.get(r.pos).copied().unwrap_or(0);
+    if lead == 1 {
+        r.pos += 1; // 0.2 length-prefixed flag
+        return [r.string(), r.string(), r.string(), r.string()];
+    }
+    if lead == 0 {
+        r.pos += 1; // 0.2 legacy flag (0.1 has no flag byte)
+    }
+    if let Some(block) = r.take(1024) {
         [
             cstr(&block[0..256]),
             cstr(&block[256..512]),
@@ -310,6 +321,24 @@ fn parse_dmove(cfg: &[u8]) -> Option<DynamicMovement> {
     .ok()
 }
 
+/// Set Render Mode config: a single i32 whose low byte is the AVS blend index.
+fn parse_set_render_mode(cfg: &[u8]) -> SetRenderMode {
+    let mut r = Reader::new(cfg);
+    let mode = r.i32().unwrap_or(1);
+    let blend = match mode & 0xff {
+        0 => Blend::Replace,
+        2 => Blend::Maximum,
+        3 => Blend::FiftyFifty,
+        4 => Blend::Sub1,
+        5 => Blend::Sub2,
+        6 => Blend::Multiply,
+        7 => Blend::Adjustable(128),
+        8 => Blend::Xor,
+        _ => Blend::Additive, // 1 (additive) and anything unknown
+    };
+    SetRenderMode { blend }
+}
+
 fn parse_dcolormod(cfg: &[u8]) -> Option<ColorModifier> {
     let mut r = Reader::new(cfg);
     let [level, frame, beat, init] = read_four_strings(&mut r);
@@ -327,11 +356,18 @@ fn parse_movement(cfg: &[u8]) -> Box<dyn Effect> {
             r.pos += 6;
             rect_prefix = true;
         }
-        let flag = r.u8().unwrap_or(0);
-        let code = if flag == 1 {
+        // Same flag disambiguation as `read_four_strings`: `1` = length-prefixed
+        // (0.2), `0` = consume the 0.2 legacy flag, anything else = 0.1 (the EEL
+        // code starts immediately, with no flag byte).
+        let lead = r.b.get(r.pos).copied().unwrap_or(0);
+        let code = if lead == 1 {
+            r.pos += 1;
             r.string()
         } else {
-            // legacy: up to 256 bytes, NUL-terminated
+            if lead == 0 {
+                r.pos += 1;
+            }
+            // up to 256 bytes, NUL-terminated
             let take = r.remaining().min(256);
             cstr(r.take(take).unwrap_or(&[]))
         };
@@ -348,8 +384,8 @@ fn parse_movement(cfg: &[u8]) -> Box<dyn Effect> {
             _blend != 0,
         ))
     } else {
-        // Built-in Movement preset — not modelled yet; identity pass-through.
-        Box::new(Movement::builtin_identity())
+        // Built-in Movement preset: a fixed formula selected by `effect` index.
+        Box::new(Movement::builtin(effect))
     }
 }
 

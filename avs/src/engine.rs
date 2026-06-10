@@ -60,6 +60,9 @@ impl AvsEngine {
     pub fn render(&mut self, data: &VisData, dt: f64) -> &[u32] {
         let is_beat = self.beat.update(data);
         self.time += dt;
+        // AVS's global line-blend ("render mode") defaults each frame; a Set
+        // Render Mode effect in the list overrides it for following draw effects.
+        self.fb.blend_mode = crate::blend::Blend::Additive;
         let f = Frame {
             data,
             is_beat,

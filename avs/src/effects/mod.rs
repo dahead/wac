@@ -38,6 +38,23 @@ impl Effect for Nop {
 use crate::effect::{Effect, Frame, RenderOut};
 use crate::framebuffer::{Framebuffer, rgb, unrgb};
 
+/// `r_setrendermode` — set the global line/point blend mode for the draw effects
+/// that follow it in the list this frame. Draws nothing itself.
+#[derive(Debug)]
+pub struct SetRenderMode {
+    pub blend: crate::blend::Blend,
+}
+
+impl Effect for SetRenderMode {
+    fn name(&self) -> &str {
+        "Set Render Mode"
+    }
+    fn render(&mut self, _f: &Frame, fb: &mut Framebuffer) -> RenderOut {
+        fb.blend_mode = self.blend;
+        RenderOut::NoSwap
+    }
+}
+
 /// `r_clear` — clear the framebuffer. `every_frame` clears each frame; otherwise
 /// only the first (and on beat if `on_beat`).
 #[derive(Debug)]

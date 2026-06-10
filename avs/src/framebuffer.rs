@@ -27,6 +27,10 @@ pub struct Framebuffer {
     pub current: Vec<u32>,
     /// Scratch buffer for transforms; contents undefined between effects.
     pub fbout: Vec<u32>,
+    /// Current line/point blend mode for draw effects (AVS's global "render
+    /// mode", set by the Set Render Mode effect). Reset to the default each frame
+    /// by the engine; draw effects (e.g. Superscope) plot with it.
+    pub blend_mode: crate::blend::Blend,
 }
 
 impl Framebuffer {
@@ -37,6 +41,7 @@ impl Framebuffer {
             h: h.max(1),
             current: vec![0; n],
             fbout: vec![0; n],
+            blend_mode: crate::blend::Blend::Additive,
         }
     }
 
