@@ -787,8 +787,10 @@ fn push_marquee(
     let period_chars = title.chars().count() + gap.chars().count();
     let period_px = period_chars as f32 * adv;
     let off = offset_px.rem_euclid(period_px);
-    let looped: String = format!("{title}{gap}{title}{gap}");
-    for (i, ch) in looped.chars().enumerate() {
+    // Two chained "title<gap>" passes — no per-frame String allocation (this
+    // runs every repaint while a long title scrolls).
+    let cycle = || title.chars().chain(gap.chars());
+    for (i, ch) in cycle().chain(cycle()).enumerate() {
         let x = x0 + i as f32 * adv - off;
         // Hard-clip at glyph boundaries to the title area.
         if x < x0 - adv || x >= x0 + w {

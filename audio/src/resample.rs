@@ -33,6 +33,12 @@ pub struct Resampler {
     out_buf: Vec<Vec<f32>>,
     /// Scratch: input mapped to `out_channels` (interleaved).
     mapped: Vec<f32>,
+    /// `out_rate / in_rate`, for sizing the flush.
+    ratio: f64,
+    /// Real (non-padding) input frames accepted so far.
+    in_frames: u64,
+    /// Output frames emitted so far.
+    out_frames: u64,
 }
 
 impl Resampler {
@@ -68,6 +74,9 @@ impl Resampler {
             in_buf: vec![Vec::new(); ch],
             out_buf: vec![vec![0.0; out_block]; ch],
             mapped: Vec::new(),
+            ratio: out_rate as f64 / in_rate as f64,
+            in_frames: 0,
+            out_frames: 0,
         }
     }
 
@@ -90,8 +99,43 @@ impl Resampler {
                 self.in_buf[c].push(self.mapped[f * ch + c]);
             }
         }
+        self.in_frames += frames as u64;
 
-        // Run full CHUNK-frame blocks while we have enough buffered input.
+        self.run_blocks(out);
+    }
+
+    /// Flush the stream at end-of-input: pad the buffered sub-block tail and
+    /// the sinc filter's group delay with silence, run it through, and trim the
+    /// output to exactly `in_frames × ratio` total frames. Without this, up to
+    /// ~23 ms went missing at every track end — audible as a tiny gap in
+    /// otherwise gapless playback. Terminal: feed no more input afterwards.
+    /// No-op in same-rate passthrough mode (which holds no state).
+    pub fn flush(&mut self, out: &mut Vec<f32>) {
+        if self.inner.is_none() {
+            return;
+        }
+        // Pad with at least one full block of silence — comfortably more than
+        // the filter delay (sinc_len/2 input frames) — rounded up to whole
+        // blocks (SincFixedIn only accepts full CHUNK-frame input). Excess
+        // output past the expected total is trimmed below, so over-padding
+        // costs a little compute but never appends audible silence.
+        let padded = (self.in_buf[0].len() + CHUNK).div_ceil(CHUNK) * CHUNK;
+        for buf in &mut self.in_buf {
+            buf.resize(padded, 0.0);
+        }
+        let start = out.len();
+        let before = self.out_frames;
+        self.run_blocks(out);
+        let expected = (self.in_frames as f64 * self.ratio).round() as u64;
+        let want = expected.saturating_sub(before) as usize;
+        out.truncate(start + want * self.out_channels);
+        self.out_frames = self.out_frames.min(expected);
+    }
+
+    /// Run full CHUNK-frame blocks while enough input is buffered, appending
+    /// re-interleaved output frames to `out`.
+    fn run_blocks(&mut self, out: &mut Vec<f32>) {
+        let ch = self.out_channels;
         while self.in_buf[0].len() >= CHUNK {
             let written = {
                 let ins: Vec<&[f32]> = self.in_buf.iter().map(|b| &b[..CHUNK]).collect();
@@ -118,6 +162,7 @@ impl Resampler {
                     out.push(self.out_buf[c][f]);
                 }
             }
+            self.out_frames += written as u64;
         }
     }
 }
@@ -193,6 +238,39 @@ mod tests {
         assert!(out_frames > 0, "expected some output");
         // Roughly half the consumed input frames (minus filter latency).
         assert!(out_frames < 6000, "expected downsampling, got {out_frames} frames");
+    }
+
+    #[test]
+    fn flush_recovers_the_tail_and_matches_expected_length() {
+        // 44.1k→48k: feed a non-multiple of the 1024-frame block, then flush.
+        // Total output must be (input × ratio) frames — nothing dropped at EOF,
+        // and no trailing padding silence appended either.
+        let in_frames = 5000usize; // 4 full blocks + a 904-frame tail
+        let mut r = Resampler::new(44_100, 48_000, 1);
+        let input: Vec<f32> = (0..in_frames)
+            .map(|i| (2.0 * std::f32::consts::PI * 1000.0 * i as f32 / 44_100.0).sin())
+            .collect();
+        let mut out = Vec::new();
+        r.process(&input, 1, &mut out);
+        let before_flush = out.len();
+        r.flush(&mut out);
+        let expected = (in_frames as f64 * 48_000.0 / 44_100.0).round() as usize;
+        assert_eq!(out.len(), expected, "flush should complete the stream exactly");
+        // The flushed tail must contain real signal, not just silence.
+        let tail_peak = out[before_flush..]
+            .iter()
+            .fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(tail_peak > 0.5, "flushed tail should carry the sine, got peak {tail_peak}");
+    }
+
+    #[test]
+    fn flush_is_a_noop_for_passthrough() {
+        let mut r = Resampler::new(48_000, 48_000, 2);
+        let mut out = Vec::new();
+        r.process(&[0.1; 64], 2, &mut out);
+        let len = out.len();
+        r.flush(&mut out);
+        assert_eq!(out.len(), len);
     }
 
     #[test]

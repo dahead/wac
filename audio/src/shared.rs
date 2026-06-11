@@ -1,11 +1,93 @@
 use std::path::PathBuf;
-use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use crate::eq;
 use crate::viz;
 
 pub(crate) const RELAXED: Ordering = Ordering::Relaxed;
+
+/// Lock-free SPSC ring of `f32` samples bridging the decoder/controller thread
+/// (sole producer) and the realtime output callback (sole consumer). The old
+/// `Mutex<VecDeque>` here meant the realtime callback could block on the
+/// controller mid-`extend` (priority inversion → dropouts) — the same hazard
+/// [`viz::VizRing`] documents for the visualizer tap.
+///
+/// Cells are `f32` bits in `AtomicU32` (Relaxed), `head`/`tail` are monotonic
+/// counters masked into a power-of-two buffer. The consumer advances `head`
+/// with a CAS; the producer's [`PcmRing::clear`] jumps `head` to `tail`, which
+/// makes a racing consumer CAS fail so it discards what it copied (one callback
+/// of silence on a hard cut — exactly what stop/seek want).
+pub(crate) struct PcmRing {
+    buf: Box<[AtomicU32]>,
+    mask: usize,
+    /// Read position (monotonic). Advanced by the consumer via CAS; jumped
+    /// forward to `tail` by the producer on clear.
+    head: AtomicUsize,
+    /// Write position (monotonic). Only the producer advances it.
+    tail: AtomicUsize,
+}
+
+impl PcmRing {
+    pub(crate) fn new(capacity: usize) -> Self {
+        let cap = capacity.max(2).next_power_of_two();
+        Self {
+            buf: (0..cap).map(|_| AtomicU32::new(0)).collect(),
+            mask: cap - 1,
+            head: AtomicUsize::new(0),
+            tail: AtomicUsize::new(0),
+        }
+    }
+
+    /// Samples currently buffered. Callable from any thread.
+    pub(crate) fn len(&self) -> usize {
+        let t = self.tail.load(Ordering::Acquire);
+        let h = self.head.load(Ordering::Acquire);
+        t.wrapping_sub(h)
+    }
+
+    /// Producer: append samples, returning how many fit (overflow is dropped).
+    pub(crate) fn push(&self, src: &[f32]) -> usize {
+        let t = self.tail.load(Ordering::Relaxed);
+        let h = self.head.load(Ordering::Acquire);
+        let space = self.buf.len() - t.wrapping_sub(h);
+        let n = src.len().min(space);
+        for (i, &s) in src[..n].iter().enumerate() {
+            self.buf[t.wrapping_add(i) & self.mask].store(s.to_bits(), Ordering::Relaxed);
+        }
+        self.tail.store(t.wrapping_add(n), Ordering::Release);
+        n
+    }
+
+    /// Consumer: copy up to `dst.len()` samples into `dst`, returning the count.
+    /// Returns 0 when a concurrent [`PcmRing::clear`] invalidated the read (the
+    /// copied data may be stale, so the caller must not use it).
+    pub(crate) fn pop(&self, dst: &mut [f32]) -> usize {
+        let h = self.head.load(Ordering::Relaxed);
+        let t = self.tail.load(Ordering::Acquire);
+        let avail = t.wrapping_sub(h);
+        let n = dst.len().min(avail);
+        if n == 0 {
+            return 0;
+        }
+        for (i, d) in dst[..n].iter_mut().enumerate() {
+            *d = f32::from_bits(self.buf[h.wrapping_add(i) & self.mask].load(Ordering::Relaxed));
+        }
+        match self.head.compare_exchange(
+            h,
+            h.wrapping_add(n),
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => n,
+            Err(_) => 0,
+        }
+    }
+
+    /// Producer: discard everything buffered (a hard cut).
+    pub(crate) fn clear(&self) {
+        self.head.store(self.tail.load(Ordering::Relaxed), Ordering::Release);
+    }
+}
 
 /// Commands from the UI thread to the decoder thread.
 pub(crate) enum Command {
@@ -77,8 +159,9 @@ pub(crate) struct Shared {
     pub(crate) advance_count: AtomicU64,
     /// Current track duration in seconds, stored as `f64` bits.
     pub(crate) total_bits: AtomicU64,
-    /// Decoded, resampled, interleaved samples awaiting output.
-    pub(crate) buffer: std::sync::Mutex<VecDeque<f32>>,
+    /// Decoded, resampled, interleaved samples awaiting output (lock-free; the
+    /// realtime callback drains it without ever blocking on the controller).
+    pub(crate) buffer: PcmRing,
     /// Lock-free stereo tap of recently-output samples, for the visualizer.
     pub(crate) viz: viz::VizRing,
     pub(crate) out_rate: u32,
@@ -127,7 +210,9 @@ impl Shared {
             played_frames: AtomicU64::new(0),
             advance_count: AtomicU64::new(0),
             total_bits: AtomicU64::new(0),
-            buffer: std::sync::Mutex::new(VecDeque::new()),
+            // Sized for ~4 s at the output format: comfortably above the largest
+            // configurable buffer target (2 s) plus one production block.
+            buffer: PcmRing::new(out_rate as usize * out_channels * 4),
             viz: viz::VizRing::new(),
             out_rate,
             out_channels,
@@ -179,21 +264,86 @@ impl Shared {
     // these methods — conceptually the Output stage owns it. ---
 
     /// Append produced interleaved samples to the output buffer (drains `src`).
+    /// Only the controller thread may call this (single producer).
     pub(crate) fn push_output(&self, src: &mut Vec<f32>) {
-        self.buffer.lock().unwrap().extend(src.drain(..));
+        let n = self.buffer.push(src);
+        if n < src.len() {
+            // The controller paces production against `buffer_frames`, so this
+            // only fires if the target somehow exceeds the ring capacity.
+            tracing::warn!(dropped = src.len() - n, "output ring full; dropping samples");
+        }
+        src.clear();
     }
     /// Number of interleaved samples currently buffered for output.
     pub(crate) fn output_buffered(&self) -> usize {
-        self.buffer.lock().unwrap().len()
+        self.buffer.len()
     }
-    /// Discard all buffered output (a hard cut: Stop/Seek/hard Load).
+    /// Discard all buffered output (a hard cut: Stop/Seek/hard Load). Only the
+    /// controller thread may call this (it acts as the producer side).
     pub(crate) fn clear_output(&self) {
-        self.buffer.lock().unwrap().clear();
+        self.buffer.clear();
     }
     pub(crate) fn total_secs(&self) -> f64 {
         f64::from_bits(self.total_bits.load(RELAXED))
     }
     pub(crate) fn set_total_secs(&self, s: f64) {
         self.total_bits.store(s.to_bits(), RELAXED);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PcmRing;
+
+    #[test]
+    fn ring_roundtrips_in_order() {
+        let r = PcmRing::new(16);
+        let src: Vec<f32> = (0..10).map(|i| i as f32).collect();
+        assert_eq!(r.push(&src), 10);
+        assert_eq!(r.len(), 10);
+        let mut dst = [0.0f32; 6];
+        assert_eq!(r.pop(&mut dst), 6);
+        assert_eq!(dst, [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]);
+        let mut rest = [0.0f32; 8];
+        assert_eq!(r.pop(&mut rest), 4);
+        assert_eq!(&rest[..4], &[6.0, 7.0, 8.0, 9.0]);
+        assert_eq!(r.len(), 0);
+    }
+
+    #[test]
+    fn ring_wraps_across_the_capacity_boundary() {
+        let r = PcmRing::new(8);
+        let mut dst = [0.0f32; 8];
+        // Repeated push/pop cycles force head/tail past the wrap point.
+        for round in 0..10 {
+            let src: Vec<f32> = (0..5).map(|i| (round * 5 + i) as f32).collect();
+            assert_eq!(r.push(&src), 5);
+            assert_eq!(r.pop(&mut dst[..5]), 5);
+            assert_eq!(&dst[..5], &src[..]);
+        }
+    }
+
+    #[test]
+    fn ring_drops_overflow_instead_of_overwriting() {
+        let r = PcmRing::new(4); // rounds to capacity 4
+        assert_eq!(r.push(&[1.0, 2.0, 3.0]), 3);
+        assert_eq!(r.push(&[4.0, 5.0]), 1); // only one slot left
+        let mut dst = [0.0f32; 4];
+        assert_eq!(r.pop(&mut dst), 4);
+        assert_eq!(dst, [1.0, 2.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn clear_empties_the_ring() {
+        let r = PcmRing::new(8);
+        r.push(&[1.0, 2.0, 3.0]);
+        r.clear();
+        assert_eq!(r.len(), 0);
+        let mut dst = [0.0f32; 4];
+        assert_eq!(r.pop(&mut dst), 0);
+        // The ring keeps working after a clear.
+        r.push(&[7.0]);
+        assert_eq!(r.pop(&mut dst[..1]), 1);
+        assert_eq!(dst[0], 7.0);
     }
 }

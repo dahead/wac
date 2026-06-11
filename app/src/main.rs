@@ -351,6 +351,9 @@ struct App {
     vis_preset: Option<String>,
     /// Builds the Winamp-shaped `VisData` fed to the active vis plugin.
     vis_analyzer: audio::VisAnalyzer,
+    /// Background tag/duration reader; results are folded into the playlist
+    /// from `about_to_wait` (tracks are added instantly as filename stubs).
+    meta: tracks::MetaLoader,
 }
 
 impl App {
@@ -377,6 +380,12 @@ impl App {
             }
         }
         let skin_paths = discover_skins(&s.skin_path);
+        // Kick off background tag reads for the startup queue (CLI --play /
+        // restored playlist) — tracks arrive as filename stubs.
+        let mut meta = tracks::MetaLoader::new();
+        for t in &playlist.tracks {
+            meta.request(t.path.clone());
+        }
         // Load visualization plugins (e.g. AVS) from `<config>/vis/` and from a
         // `vis/` folder next to the executable, so the portable release zip
         // (which ships `vis/avs.dll` beside `wac.exe`) works with no setup.
@@ -466,6 +475,7 @@ impl App {
             vis_next_frame: Instant::now(),
             vis_preset: s.vis_preset,
             vis_analyzer: audio::VisAnalyzer::new(),
+            meta,
         }
     }
 
@@ -1147,6 +1157,34 @@ impl ApplicationHandler<UserEvent> for App {
             self.dispatch_hotkey(action, event_loop);
         }
 
+        // Fold in asynchronously-read tags/durations: tracks are added as
+        // filename stubs, then completed here as the meta-loader answers.
+        let metas = self.meta.poll();
+        if !metas.is_empty() {
+            for (path, m) in metas {
+                for t in self.playlist.tracks.iter_mut().filter(|t| t.path == path) {
+                    t.duration = m.duration;
+                    t.artist.clone_from(&m.artist);
+                    t.title_tag.clone_from(&m.title);
+                    t.album.clone_from(&m.album);
+                    t.title = tracks::format_title(
+                        tracks::title_format(),
+                        t.artist.as_deref(),
+                        t.title_tag.as_deref(),
+                        t.album.as_deref(),
+                        &t.path,
+                    );
+                }
+            }
+            if let Some(v) = &self.pl {
+                v.request_redraw();
+            }
+            // The main window's marquee shows the current track's title.
+            if let Some(v) = &self.main {
+                v.request_redraw();
+            }
+        }
+
         // Gapless: the decoder may have flowed into the pre-queued track. Sync the
         // playlist's current index and queue the following track.
         let ac = self.engine.as_ref().map_or(0, AudioEngine::advance_count);
@@ -1239,6 +1277,13 @@ impl ApplicationHandler<UserEvent> for App {
         // winit doesn't wake for global-hotkey events, so tick to poll them.
         if self.hotkeys.is_some() {
             let due = now + HOTKEY_POLL;
+            wake = Some(wake.map_or(due, |w| w.min(due)));
+        }
+
+        // While background tag reads are outstanding, tick to fold them in
+        // (the worker thread can't wake the winit loop directly).
+        if self.meta.pending() {
+            let due = now + Duration::from_millis(100);
             wake = Some(wake.map_or(due, |w| w.min(due)));
         }
 

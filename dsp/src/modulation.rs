@@ -82,15 +82,15 @@ impl DspPlugin for Echo {
         let ch_count = channels.max(1);
         let d = (self.secs * sample_rate as f32) as usize;
         self.delay.ensure(d, ch_count);
-        for (i, s) in samples.iter_mut().enumerate() {
-            let ch = (i % ch_count).min(MAX_CH - 1);
-            let delayed = self.delay.read(d, ch);
-            let dry = *s;
-            self.delay.write_sample(ch, dry + delayed * self.feedback);
-            if ch == ch_count - 1 {
-                self.delay.advance();
+        for frame in samples.chunks_exact_mut(ch_count) {
+            for (c, s) in frame.iter_mut().enumerate() {
+                let ch = c.min(MAX_CH - 1);
+                let delayed = self.delay.read(d, ch);
+                let dry = *s;
+                self.delay.write_sample(ch, dry + delayed * self.feedback);
+                *s = dry + self.mix * delayed;
             }
-            *s = dry + self.mix * delayed;
+            self.delay.advance();
         }
     }
 
@@ -138,21 +138,23 @@ impl DspPlugin for ModDelay {
         let depth = self.depth_ms / 1000.0 * fs;
         self.delay.ensure((base + depth) as usize, ch_count);
         let inc = TAU * self.rate_hz / fs;
-        for (i, s) in samples.iter_mut().enumerate() {
-            let ch = (i % ch_count).min(MAX_CH - 1);
+        for frame in samples.chunks_exact_mut(ch_count) {
+            // The LFO only moves per frame — one `sin` here instead of one per
+            // sample (each channel used to recompute the same value).
             let lfo = 0.5 + 0.5 * self.phase.sin();
             let d = base + depth * lfo;
-            let wet = self.delay.tap(d, ch);
-            let dry = *s;
-            self.delay.write_sample(ch, dry + wet * self.feedback);
-            if ch == ch_count - 1 {
-                self.delay.advance();
-                self.phase += inc;
-                if self.phase >= TAU {
-                    self.phase -= TAU;
-                }
+            for (c, s) in frame.iter_mut().enumerate() {
+                let ch = c.min(MAX_CH - 1);
+                let wet = self.delay.tap(d, ch);
+                let dry = *s;
+                self.delay.write_sample(ch, dry + wet * self.feedback);
+                *s = dry * (1.0 - self.mix) + wet * self.mix;
             }
-            *s = dry * (1.0 - self.mix) + wet * self.mix;
+            self.delay.advance();
+            self.phase += inc;
+            if self.phase >= TAU {
+                self.phase -= TAU;
+            }
         }
     }
 
@@ -259,27 +261,29 @@ impl DspPlugin for Phaser {
         let ch_count = channels.max(1);
         let fs = sample_rate as f32;
         let inc = TAU * self.rate_hz / fs;
-        for (i, s) in samples.iter_mut().enumerate() {
-            let ch = (i % ch_count).min(MAX_CH - 1);
+        for frame in samples.chunks_exact_mut(ch_count) {
+            // The sweep only moves per frame — hoist the `sin`/`tan` out of the
+            // channel loop (they used to run once per sample).
             let lfo = 0.5 + 0.5 * self.phase.sin();
             let f = self.base_hz + self.range_hz * lfo;
             let t = (PI * f / fs).tan();
             let a = (t - 1.0) / (t + 1.0);
-            let dry = *s;
-            let mut x = dry;
-            for stage in 0..PHASER_STAGES {
-                let y = a * x + self.x1[stage][ch] - a * self.y1[stage][ch];
-                self.x1[stage][ch] = x;
-                self.y1[stage][ch] = y;
-                x = y;
-            }
-            if ch == ch_count - 1 {
-                self.phase += inc;
-                if self.phase >= TAU {
-                    self.phase -= TAU;
+            for (c, s) in frame.iter_mut().enumerate() {
+                let ch = c.min(MAX_CH - 1);
+                let dry = *s;
+                let mut x = dry;
+                for stage in 0..PHASER_STAGES {
+                    let y = a * x + self.x1[stage][ch] - a * self.y1[stage][ch];
+                    self.x1[stage][ch] = x;
+                    self.y1[stage][ch] = y;
+                    x = y;
                 }
+                *s = dry * (1.0 - self.mix) + x * self.mix;
             }
-            *s = dry * (1.0 - self.mix) + x * self.mix;
+            self.phase += inc;
+            if self.phase >= TAU {
+                self.phase -= TAU;
+            }
         }
     }
 

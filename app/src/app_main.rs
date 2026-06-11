@@ -7,7 +7,7 @@ use winit::keyboard::{Key, NamedKey};
 use crate::main_window::{self, Action, CANVAS_H, CANVAS_W, Hit, TITLEBAR_H, Ui};
 use crate::menu;
 use crate::playlist_model::Track;
-use crate::tracks::{collect_tracks, track_from};
+use crate::tracks::{collect_tracks, track_stub};
 use crate::{App, MainDisplayState, MenuAction, WinKind};
 use crate::tracks::AUDIO_EXTS;
 
@@ -187,6 +187,7 @@ impl App {
         if new.is_empty() {
             return;
         }
+        self.request_meta(&new);
         let was_empty = self.playlist.tracks.is_empty();
         self.playlist.tracks.extend(new);
         if was_empty && !self.engine.as_ref().is_some_and(AudioEngine::is_playing) {
@@ -197,6 +198,15 @@ impl App {
         }
     }
 
+    /// Queue background tag/duration reads for tracks that still lack them.
+    pub(crate) fn request_meta(&mut self, tracks: &[Track]) {
+        for t in tracks {
+            if t.duration.is_none() {
+                self.meta.request(t.path.clone());
+            }
+        }
+    }
+
     /// Add `new` tracks honoring the enqueue-vs-play preference (the open/eject
     /// action): when enqueuing, append (and start playback if the queue was
     /// empty); otherwise replace the queue and play from the top.
@@ -204,6 +214,7 @@ impl App {
         if new.is_empty() {
             return;
         }
+        self.request_meta(&new);
         if self.enqueue_by_default {
             let was_empty = self.playlist.tracks.is_empty();
             self.playlist.tracks.extend(new);
@@ -270,7 +281,7 @@ impl App {
             Action::Eject => {
                 // Add files via a dialog (Winamp's eject opens the file picker).
                 if let Some(files) = rfd::FileDialog::new().pick_files() {
-                    let tracks: Vec<_> = files.into_iter().map(track_from).collect();
+                    let tracks: Vec<_> = files.into_iter().map(track_stub).collect();
                     self.add_tracks(tracks);
                 }
             }
@@ -718,7 +729,7 @@ impl App {
                     .add_filter("Audio files", AUDIO_EXTS)
                     .pick_files()
                 {
-                    let tracks: Vec<_> = files.into_iter().map(track_from).collect();
+                    let tracks: Vec<_> = files.into_iter().map(track_stub).collect();
                     self.append_tracks(tracks);
                 }
             }

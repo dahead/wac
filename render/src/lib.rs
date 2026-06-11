@@ -83,6 +83,15 @@ pub struct Renderer {
     scene: Option<SceneTarget>,
     /// Region coverage mask (texture view), or `None` for a rectangular window.
     region_mask: Option<wgpu::TextureView>,
+    /// Cached mask-pass bind group (scene + mask); rebuilt when either changes.
+    mask_bind: Option<wgpu::BindGroup>,
+    /// The constant fullscreen blit quad, uploaded once.
+    blit_vbuf: wgpu::Buffer,
+    /// Persistent sprite vertex buffer, grown as needed and refilled per frame
+    /// via `queue.write_buffer` (avoids a buffer allocation every frame).
+    sprite_vbuf: wgpu::Buffer,
+    /// Allocated size of `sprite_vbuf` in bytes.
+    sprite_vbuf_cap: u64,
 }
 
 impl std::fmt::Debug for Renderer {
@@ -155,6 +164,21 @@ impl Renderer {
         surface.configure(&gpu.device, &config);
 
         let pipelines = gpu.pipelines(format);
+        let blit = blit_quad();
+        let blit_vbuf = gpu
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("blit vertices"),
+                contents: bytemuck::cast_slice(&blit),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+        let sprite_vbuf_cap = 4096;
+        let sprite_vbuf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sprite vertices"),
+            size: sprite_vbuf_cap,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let mut this = Self {
             gpu,
             surface,
@@ -164,6 +188,10 @@ impl Renderer {
             canvas: (canvas_w, canvas_h),
             scene: None,
             region_mask: None,
+            mask_bind: None,
+            blit_vbuf,
+            sprite_vbuf,
+            sprite_vbuf_cap,
         };
         // Built-in 1×1 white pixel for tinted solid fills.
         this.upload_texture(WHITE, &[255, 255, 255, 255], 1, 1);
@@ -247,6 +275,7 @@ impl Renderer {
             // The view keeps the texture alive (wgpu refcounts resources).
             Some(texture.create_view(&wgpu::TextureViewDescriptor::default()))
         });
+        self.mask_bind = None; // rebuilt against the new mask on next render
     }
 
     /// Whether a region mask is currently applied.
@@ -306,6 +335,7 @@ impl Renderer {
             bind_group,
             size: (w, h),
         });
+        self.mask_bind = None; // bound the old scene view; rebuild
     }
 
     /// Draw one frame: sprites into the canvas-resolution scene target, then a
@@ -335,24 +365,45 @@ impl Renderer {
         let (verts, keys) = build_quads(sprites, (sw, sh), |k| {
             self.textures.get(k).map(|t| (t.width, t.height))
         });
-        let vbuf = self
-            .gpu
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        // Refill the persistent sprite vertex buffer (grow when it overflows)
+        // instead of allocating a fresh buffer every frame.
+        let vdata: &[u8] = bytemuck::cast_slice(&verts);
+        if vdata.len() as u64 > self.sprite_vbuf_cap {
+            self.sprite_vbuf_cap = (vdata.len() as u64).next_power_of_two();
+            self.sprite_vbuf = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("sprite vertices"),
-                contents: bytemuck::cast_slice(&verts),
-                usage: wgpu::BufferUsages::VERTEX,
+                size: self.sprite_vbuf_cap,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
             });
-        // Fullscreen blit quad (clip-space, full-texture uv, untinted).
-        let blit = blit_quad();
-        let blit_vbuf = self
-            .gpu
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("blit vertices"),
-                contents: bytemuck::cast_slice(&blit),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
+        }
+        if !vdata.is_empty() {
+            self.gpu.queue.write_buffer(&self.sprite_vbuf, 0, vdata);
+        }
+
+        // (Re)build the cached mask bind group if the mask or scene changed.
+        if self.mask_bind.is_none()
+            && let (Some(mask_view), Some(scene)) = (&self.region_mask, &self.scene)
+        {
+            self.mask_bind = Some(self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("mask blit bind group"),
+                layout: &self.gpu.mask_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&scene.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.gpu.sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(mask_view),
+                    },
+                ],
+            }));
+        }
 
         let scene = self.scene.as_ref().expect("scene created above");
         let mut encoder = self
@@ -362,46 +413,35 @@ impl Renderer {
                 label: Some("frame encoder"),
             });
         // Pass 1: sprites → scene (1:1, integer pixels — seam-free tiling).
+        // Consecutive sprites sharing a sheet are merged into one draw call
+        // (font glyphs and playlist rows otherwise cost a draw each).
         {
             let mut pass = begin_clear_pass(&mut encoder, &scene.view);
             pass.set_pipeline(&self.pipelines.sprite);
-            pass.set_vertex_buffer(0, vbuf.slice(..));
-            for (i, key) in keys.iter().enumerate() {
-                let Some(tex) = self.textures.get(*key) else {
-                    continue;
-                };
-                let base = (i * 6) as u32;
-                pass.set_bind_group(0, &tex.bind_group, &[]);
-                pass.draw(base..base + 6, 0..1);
+            pass.set_vertex_buffer(0, self.sprite_vbuf.slice(..));
+            let mut i = 0;
+            while i < keys.len() {
+                let key = keys[i];
+                let mut end = i + 1;
+                while end < keys.len() && keys[end] == key {
+                    end += 1;
+                }
+                if let Some(tex) = self.textures.get(key) {
+                    pass.set_bind_group(0, &tex.bind_group, &[]);
+                    pass.draw((i * 6) as u32..(end * 6) as u32, 0..1);
+                }
+                i = end;
             }
         }
         // Pass 2: scene → surface (one continuous texture, scaled to fit). With a
         // region mask, use the masking pipeline so out-of-shape pixels go clear.
         {
             let mut pass = begin_clear_pass(&mut encoder, &surf_view);
-            pass.set_vertex_buffer(0, blit_vbuf.slice(..));
-            match &self.region_mask {
-                Some(mask_view) => {
-                    let bind = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("mask blit bind group"),
-                        layout: &self.gpu.mask_layout,
-                        entries: &[
-                            wgpu::BindGroupEntry {
-                                binding: 0,
-                                resource: wgpu::BindingResource::TextureView(&scene.view),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 1,
-                                resource: wgpu::BindingResource::Sampler(&self.gpu.sampler),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 2,
-                                resource: wgpu::BindingResource::TextureView(mask_view),
-                            },
-                        ],
-                    });
+            pass.set_vertex_buffer(0, self.blit_vbuf.slice(..));
+            match &self.mask_bind {
+                Some(bind) => {
                     pass.set_pipeline(&self.pipelines.mask);
-                    pass.set_bind_group(0, &bind, &[]);
+                    pass.set_bind_group(0, bind, &[]);
                     pass.draw(0..6, 0..1);
                 }
                 None => {

@@ -40,6 +40,10 @@ pub struct Decoder {
     /// Smoothed instantaneous bitrate (kbps), updated per decoded packet. On VBR
     /// files this tracks the local rate instead of the constant file average.
     live_kbps: f32,
+    /// ReplayGain track/album gains in dB from the file's tags (`None` when
+    /// untagged) — read during open so playback needs no second probe pass.
+    pub rg_track_db: Option<f32>,
+    pub rg_album_db: Option<f32>,
     /// Reused interleaved decode scratch buffer.
     buf: Vec<f32>,
 }
@@ -47,7 +51,8 @@ pub struct Decoder {
 impl Decoder {
     /// Open and prepare a decoder for `path`.
     pub fn open(path: &Path) -> Result<Self, DecodeError> {
-        let (format, file_bytes) = open_format(path)?;
+        let (mut format, file_bytes) = open_format(path)?;
+        let (rg_track_db, rg_album_db) = replaygain_from(format.as_mut());
 
         let track = format
             .default_track(TrackType::Audio)
@@ -93,6 +98,8 @@ impl Decoder {
             total_secs,
             bitrate_kbps,
             live_kbps: bitrate_kbps as f32,
+            rg_track_db,
+            rg_album_db,
             buf: Vec::new(),
         })
     }
@@ -243,13 +250,12 @@ fn read_display_tags(
     (title, artist.or(album_artist), album)
 }
 
-/// Read the ReplayGain *track* and *album* gains (in dB) from `path`'s tags, if
-/// present (`REPLAYGAIN_TRACK_GAIN` / `REPLAYGAIN_ALBUM_GAIN`, e.g. "−6.48 dB").
-/// Each is `None` when its tag is absent.
-pub fn read_replaygain(path: &Path) -> (Option<f32>, Option<f32>) {
-    let Ok((mut format, _)) = open_format(path) else {
-        return (None, None);
-    };
+/// Read the ReplayGain *track* and *album* gains (in dB) from an opened
+/// format's tags, if present (`REPLAYGAIN_TRACK_GAIN` / `REPLAYGAIN_ALBUM_GAIN`,
+/// e.g. "−6.48 dB"). Each is `None` when its tag is absent. Called by
+/// [`Decoder::open`] on the reader it already holds, so loading a track only
+/// probes the file once.
+fn replaygain_from(format: &mut dyn FormatReader) -> (Option<f32>, Option<f32>) {
     let mut meta = format.metadata();
     let Some(rev) = meta.skip_to_latest() else {
         return (None, None);
