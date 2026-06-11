@@ -24,9 +24,10 @@ const Q: f32 = 1.41;
 #[derive(Clone, Copy)]
 struct Biquad {
     b0: f32,
-    b1: f32,
+    /// Shared `b1`/`a1` coefficient: for an RBJ peaking EQ both equal
+    /// `-2·cos(ω0)/a0`, so one field (and one multiply per sample) suffices.
+    b1a1: f32,
     b2: f32,
-    a1: f32,
     a2: f32,
 }
 
@@ -35,9 +36,8 @@ impl Biquad {
     fn unity() -> Self {
         Self {
             b0: 1.0,
-            b1: 0.0,
+            b1a1: 0.0,
             b2: 0.0,
-            a1: 0.0,
             a2: 0.0,
         }
     }
@@ -54,9 +54,8 @@ impl Biquad {
         let a0 = 1.0 + alpha / a;
         Self {
             b0: (1.0 + alpha * a) / a0,
-            b1: (-2.0 * cw) / a0,
+            b1a1: (-2.0 * cw) / a0,
             b2: (1.0 - alpha * a) / a0,
-            a1: (-2.0 * cw) / a0,
             a2: (1.0 - alpha / a) / a0,
         }
     }
@@ -64,7 +63,7 @@ impl Biquad {
     #[inline]
     fn process(&self, st: &mut State, x: f32) -> f32 {
         let y = self.b0 * x + st.z1;
-        st.z1 = self.b1 * x - self.a1 * y + st.z2;
+        st.z1 = self.b1a1 * (x - y) + st.z2;
         st.z2 = self.b2 * x - self.a2 * y;
         y
     }
@@ -131,14 +130,16 @@ impl Eq {
         if !self.enabled {
             return;
         }
-        let ch = self.channels;
-        for (i, s) in samples.iter_mut().enumerate() {
-            let c = i % ch;
-            let mut x = *s * self.preamp;
-            for b in 0..BANDS {
-                x = self.bands[b].process(&mut self.states[c][b], x);
+        // Frame-wise iteration: no per-sample `%` and no double indexing
+        // (`states[c][b]`) in the inner loop — this runs 10 biquads per sample.
+        for frame in samples.chunks_exact_mut(self.channels) {
+            for (s, states) in frame.iter_mut().zip(self.states.iter_mut()) {
+                let mut x = *s * self.preamp;
+                for (band, st) in self.bands.iter().zip(states.iter_mut()) {
+                    x = band.process(st, x);
+                }
+                *s = x;
             }
-            *s = x;
         }
     }
 }

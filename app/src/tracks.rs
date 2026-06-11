@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::mpsc;
 
 use crate::playlist_model::Track;
 
@@ -91,26 +92,75 @@ pub(crate) fn is_audio_path(path: &Path) -> bool {
         .is_some_and(|e| AUDIO_EXTS.iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 
-/// Turn a track path into a [`Track`], reading tags + duration from its header.
-/// The display title uses the active [`title_format`]; raw tags are retained on
-/// the `Track` so the title can be reformatted later without re-reading the file.
-pub(crate) fn track_from(path: PathBuf) -> Track {
-    let meta = audio::read_meta(&path);
-    let duration = meta.duration;
-    let title = format_title(
-        title_format(),
-        meta.artist.as_deref(),
-        meta.title.as_deref(),
-        meta.album.as_deref(),
-        &path,
-    );
+/// Build a [`Track`] from just its path: filename title, no tags or duration.
+/// No file I/O, so it's safe to call for thousands of files on the UI thread;
+/// the [`MetaLoader`] fills tags/duration in asynchronously afterwards.
+pub(crate) fn track_stub(path: PathBuf) -> Track {
+    // Every title format falls back to the filename when tags are absent.
+    let title = format_title(title_format(), None, None, None, &path);
     Track {
         path,
         title,
-        duration,
-        artist: meta.artist,
-        title_tag: meta.title,
-        album: meta.album,
+        duration: None,
+        artist: None,
+        title_tag: None,
+        album: None,
+    }
+}
+
+/// Background tag/duration reader. Probing a file header is fast but not free
+/// (open + container parse), so doing it synchronously while adding a large
+/// directory froze the UI. Tracks are now added as [`track_stub`]s and a worker
+/// thread reads the real tags; the app drains [`MetaLoader::poll`] from its
+/// event loop and fills the playlist entries in as answers arrive.
+pub(crate) struct MetaLoader {
+    jobs: mpsc::Sender<PathBuf>,
+    results: mpsc::Receiver<(PathBuf, audio::TrackMeta)>,
+    /// Requests not yet answered, so the event loop knows to keep polling.
+    pending: usize,
+}
+
+impl MetaLoader {
+    pub(crate) fn new() -> Self {
+        let (jobs, job_rx) = mpsc::channel::<PathBuf>();
+        let (res_tx, results) = mpsc::channel();
+        // The worker parks on the job channel and exits when the app (the only
+        // sender) drops it.
+        std::thread::Builder::new()
+            .name("meta-loader".into())
+            .spawn(move || {
+                for path in job_rx {
+                    let meta = audio::read_meta(&path);
+                    if res_tx.send((path, meta)).is_err() {
+                        return;
+                    }
+                }
+            })
+            .expect("spawn meta-loader thread");
+        Self {
+            jobs,
+            results,
+            pending: 0,
+        }
+    }
+
+    /// Queue `path` for tag/duration reading.
+    pub(crate) fn request(&mut self, path: PathBuf) {
+        if self.jobs.send(path).is_ok() {
+            self.pending += 1;
+        }
+    }
+
+    /// Whether requests are still outstanding (callers schedule a poll tick).
+    pub(crate) fn pending(&self) -> bool {
+        self.pending > 0
+    }
+
+    /// Drain finished probes (non-blocking).
+    pub(crate) fn poll(&mut self) -> Vec<(PathBuf, audio::TrackMeta)> {
+        let out: Vec<_> = self.results.try_iter().collect();
+        self.pending = self.pending.saturating_sub(out.len());
+        out
     }
 }
 
@@ -136,9 +186,9 @@ pub(crate) fn collect_tracks(paths: &[PathBuf]) -> Vec<Track> {
             let mut files = Vec::new();
             collect_audio_recursive(p, &mut files);
             files.sort();
-            out.extend(files.into_iter().map(track_from));
+            out.extend(files.into_iter().map(track_stub));
         } else {
-            out.push(track_from(p.clone()));
+            out.push(track_stub(p.clone()));
         }
     }
     out

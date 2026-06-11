@@ -203,14 +203,55 @@ pub struct Program(Node);
 // Context (symbol table + memory) and parser
 // ---------------------------------------------------------------------------
 
+/// Sparse `megabuf` memory: 64 K-slot pages allocated on first write, like the
+/// original ns-eel (128 pages × 65 536 = its 8 M-slot address space). A flat
+/// page-indexed lookup replaces the previous `HashMap<u32, f64>` — presets
+/// that hit `megabuf` from point code paid a hash per access, ×576 points
+/// ×30 fps.
+#[derive(Debug, Default)]
+struct MegaBuf {
+    pages: Vec<Option<Box<[f64; MegaBuf::PAGE]>>>,
+}
+
+impl MegaBuf {
+    const PAGE: usize = 1 << 16;
+    /// ns-eel's megabuf address space: 128 pages.
+    const MAX_PAGES: usize = 128;
+
+    #[inline]
+    fn get(&self, idx: u32) -> f64 {
+        let (page, slot) = (idx as usize / Self::PAGE, idx as usize % Self::PAGE);
+        match self.pages.get(page) {
+            Some(Some(p)) => p[slot],
+            _ => 0.0,
+        }
+    }
+
+    fn set(&mut self, idx: u32, v: f64) {
+        let (page, slot) = (idx as usize / Self::PAGE, idx as usize % Self::PAGE);
+        if page >= Self::MAX_PAGES {
+            return; // out of the emulated address space — ns-eel ignores it too
+        }
+        if page >= self.pages.len() {
+            self.pages.resize_with(page + 1, || None);
+        }
+        let p = self.pages[page].get_or_insert_with(|| Box::new([0.0; Self::PAGE]));
+        p[slot] = v;
+    }
+
+    fn clear(&mut self) {
+        self.pages.clear();
+    }
+}
+
 /// Per-component evaluation context: variable registers + `megabuf` memory,
 /// shared across that component's compiled code blocks.
 #[derive(Debug, Default)]
 pub struct Context {
     names: HashMap<String, usize>,
     pub vars: Vec<f64>,
-    mem: HashMap<u32, f64>,
-    gmem: HashMap<u32, f64>,
+    mem: MegaBuf,
+    gmem: MegaBuf,
     rng: u64,
 }
 
@@ -747,15 +788,15 @@ fn eval(node: &Node, ctx: &mut Context, data: &VisData) -> f64 {
         Node::MemGet { global, idx } => {
             let i = eval(idx, ctx, data).max(0.0) as u32;
             let m = if *global { &ctx.gmem } else { &ctx.mem };
-            m.get(&i).copied().unwrap_or(0.0)
+            m.get(i)
         }
         Node::MemSet { global, idx, val } => {
             let i = eval(idx, ctx, data).max(0.0) as u32;
             let v = eval(val, ctx, data);
             if *global {
-                ctx.gmem.insert(i, v);
+                ctx.gmem.set(i, v);
             } else {
-                ctx.mem.insert(i, v);
+                ctx.mem.set(i, v);
             }
             v
         }

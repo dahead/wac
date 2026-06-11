@@ -1,4 +1,4 @@
-use crate::tracks::track_from;
+use crate::tracks::track_stub;
 use winit::keyboard::{Key, NamedKey};
 use winit::window::ResizeDirection;
 use winit::dpi::LogicalSize;
@@ -126,9 +126,10 @@ impl App {
                 } else {
                     base.map_or_else(|| p.clone(), |b| b.join(&p))
                 };
-                track_from(p)
+                track_stub(p)
             })
             .collect();
+        self.request_meta(&tracks);
         self.playlist.clear();
         self.playlist.tracks = tracks;
     }

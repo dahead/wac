@@ -2,9 +2,8 @@ use std::collections::VecDeque;
 use std::f32::consts::FRAC_PI_2;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant};
-use std::thread;
 
 use crate::eq;
 use crate::engine::DspInit;
@@ -87,7 +86,7 @@ impl InputFeed {
             }
         };
         let res = resample::Resampler::new(dec.sample_rate, out_rate, out_ch);
-        let (rg_track_db, rg_album_db) = decode::read_replaygain(path);
+        let (rg_track_db, rg_album_db) = (dec.rg_track_db, dec.rg_album_db);
         tracing::info!(path = %path.display(), rate = dec.sample_rate,
             channels = dec.channels, secs = dec.total_secs,
             rg_track_db = ?rg_track_db, rg_album_db = ?rg_album_db, "loaded track");
@@ -111,7 +110,14 @@ impl InputFeed {
                     self.res.process(chunk, in_ch, tmp);
                     self.pending.extend(tmp.drain(..));
                 }
-                None => self.eof = true,
+                None => {
+                    self.eof = true;
+                    // Flush the resampler so the track's final sub-block tail
+                    // isn't dropped (matters for gapless transitions).
+                    tmp.clear();
+                    self.res.flush(tmp);
+                    self.pending.extend(tmp.drain(..));
+                }
             }
         }
     }
@@ -239,16 +245,24 @@ fn produce_crossfade(
     let rg_b = feed_rg_gain(incoming.rg_track_db, incoming.rg_album_db, rg_mode, rg_preamp);
     scratch.clear();
     scratch.reserve(n * out_ch);
+    // Bulk-drain both feeds (one head update each) instead of a `pop_front`
+    // per sample; a drained-out feed (EOF) is zero-padded via `unwrap_or`.
+    let take_a = (n * out_ch).min(primary.pending.len());
+    let take_b = (n * out_ch).min(incoming.pending.len());
+    let mut a_it = primary.pending.drain(..take_a);
+    let mut b_it = incoming.pending.drain(..take_b);
     for f in 0..n {
         let t = (xf.pos + f as u64) as f32 / xf.total as f32;
         let (cos_t, g_in) = xfade_gains(t);
         let g_out = xf.out_entry * cos_t;
         for _ in 0..out_ch {
-            let a = primary.pending.pop_front().unwrap_or(0.0);
-            let b = incoming.pending.pop_front().unwrap_or(0.0);
+            let a = a_it.next().unwrap_or(0.0);
+            let b = b_it.next().unwrap_or(0.0);
             scratch.push(a * g_out * rg_a + b * g_in * rg_b);
         }
     }
+    drop(a_it);
+    drop(b_it);
     xf.pos += n as u64;
     eq.process(scratch);
     dsp.process(scratch, out_rate, out_ch);
@@ -323,14 +337,20 @@ pub(crate) fn decoder_thread(rx: Receiver<Command>, shared: Arc<Shared>, dsp_ini
 
     // Throttle the bitrate readout (otherwise it updates every decoded packet).
     let mut next_kbps_at = Instant::now();
+    // A command received by the blocking wait at the bottom of the loop, fed
+    // back into the drain below so all commands run through one handler.
+    let mut queued: Option<Command> = None;
 
     loop {
         // Drain pending commands.
         loop {
-            let cmd = match rx.try_recv() {
-                Ok(c) => c,
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => return,
+            let cmd = match queued.take() {
+                Some(c) => c,
+                None => match rx.try_recv() {
+                    Ok(c) => c,
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => return,
+                },
             };
             match cmd {
                 // Enqueue owns the controller-local `next_path` slot.
@@ -386,13 +406,21 @@ pub(crate) fn decoder_thread(rx: Receiver<Command>, shared: Arc<Shared>, dsp_ini
                     }
                 }
                 Command::Seek(secs) => {
-                    // A seek aborts any crossfade/pending fade and applies to the
-                    // current track at full gain (we don't fade on seek).
+                    // A seek aborts any crossfade and applies to the current
+                    // track. A pause that is still fading out is finalized
+                    // *first* (the user paused — seeking must not resume
+                    // playback); otherwise play continues at full gain (we
+                    // don't fade on seek).
                     incoming = None;
                     xfade = None;
+                    if pending == Pending::Pause {
+                        shared.active.store(false, RELAXED);
+                        shared.set_master_gain(0.0);
+                    } else {
+                        shared.set_master_gain(1.0);
+                        shared.set_master_ramp(1.0, 0);
+                    }
                     pending = Pending::None;
-                    shared.set_master_gain(1.0);
-                    shared.set_master_ramp(1.0, 0);
                     if let Some(p) = primary.as_mut() {
                         p.restart_at(secs, out_rate, out_ch);
                         shared.clear_output();
@@ -491,7 +519,20 @@ pub(crate) fn decoder_thread(rx: Receiver<Command>, shared: Arc<Shared>, dsp_ini
             ((shared.buffer_frames.load(RELAXED) as usize) * out_ch).max(block);
 
         if !(active && primary.is_some() && buffered < target) {
-            thread::sleep(Duration::from_millis(3));
+            // Nothing to produce: block on the channel instead of busy-polling.
+            // While audio flows (or a fade rings down) wake every few ms to
+            // re-check the buffer level / master gain; when idle (stopped or
+            // paused, where only a command changes anything) wake rarely.
+            let timeout = if active || pending != Pending::None {
+                Duration::from_millis(3)
+            } else {
+                Duration::from_millis(50)
+            };
+            match rx.recv_timeout(timeout) {
+                Ok(c) => queued = Some(c),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
             continue;
         }
 
@@ -516,6 +557,18 @@ pub(crate) fn decoder_thread(rx: Receiver<Command>, shared: Arc<Shared>, dsp_ini
                         true,
                     );
                 }
+            }
+        }
+
+        // Throttled live-bitrate readout. During a crossfade the *incoming*
+        // feed owns the timeline (publish_track flipped to it at fade start),
+        // so read from it — the readout used to freeze for the fade's duration.
+        let now = Instant::now();
+        if now >= next_kbps_at {
+            let feed = if xfade.is_some() { incoming.as_ref() } else { primary.as_ref() };
+            if let Some(p) = feed {
+                shared.track_kbps.store(p.dec.live_kbps(), RELAXED);
+                next_kbps_at = now + Duration::from_millis(700);
             }
         }
 
@@ -562,11 +615,6 @@ pub(crate) fn decoder_thread(rx: Receiver<Command>, shared: Arc<Shared>, dsp_ini
                     for s in scratch.iter_mut() {
                         *s *= rg;
                     }
-                }
-                let now = Instant::now();
-                if now >= next_kbps_at {
-                    shared.track_kbps.store(p.dec.live_kbps(), RELAXED);
-                    next_kbps_at = now + Duration::from_millis(700);
                 }
                 eq.process(&mut scratch);
                 dsp.process(&mut scratch, out_rate, out_ch);

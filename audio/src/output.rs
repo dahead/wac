@@ -106,16 +106,21 @@ where
     T: cpal::SizedSample + cpal::FromSample<f32> + Send + 'static,
 {
     let channels = shared.out_channels;
+    // Reused per-callback f32 staging buffer the ring is drained into. Grows to
+    // the device's period size on the first callback, then never reallocates.
+    let mut staging: Vec<f32> = Vec::new();
     device.build_output_stream(
         config,
-        move |data: &mut [T], _: &cpal::OutputCallbackInfo| fill(data, &shared, channels),
+        move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
+            fill(data, &shared, channels, &mut staging)
+        },
         |err| tracing::error!(?err, "audio output stream error"),
         None,
     )
 }
 
 /// Output callback: emit gain-scaled samples while playing, else silence.
-fn fill<T>(data: &mut [T], shared: &Shared, channels: usize)
+fn fill<T>(data: &mut [T], shared: &Shared, channels: usize, staging: &mut Vec<f32>)
 where
     T: cpal::SizedSample + cpal::FromSample<f32>,
 {
@@ -131,58 +136,51 @@ where
         let mut mg = shared.master_gain();
         let target = shared.master_target();
         let step = shared.master_step();
-        let mut buf = shared.buffer.lock().unwrap();
-        let mut frame_l = 0.0f32;
-        let mut frame_r = 0.0f32;
-        let mut ch_i = 0usize;
-        for slot in data.iter_mut() {
-            match buf.pop_front() {
-                Some(s) => {
-                    // Balance: attenuate the L/R channels (channels 0/1) of each
-                    // frame; leave any further channels unchanged.
-                    let bal = match ch_i {
-                        0 => lg,
-                        1 => rg,
-                        _ => 1.0,
-                    };
-                    let v = s * vol * mg * bal;
-                    *slot = T::from_sample(v);
-                    // Tap left/right for the stereo visualizer; mono output (1ch)
-                    // feeds both channels the same value.
-                    match ch_i {
-                        0 => {
-                            frame_l = v;
-                            if channels == 1 {
-                                frame_r = v;
-                            }
-                        }
-                        1 => frame_r = v,
-                        _ => {}
-                    }
-                    ch_i += 1;
-                    if ch_i == channels {
-                        // Lock-free tap write — never blocks the realtime thread.
-                        shared.viz.push(frame_l, frame_r);
-                        frame_l = 0.0;
-                        frame_r = 0.0;
-                        ch_i = 0;
-                        // Advance the master-gain ramp one frame toward target.
-                        if mg < target {
-                            mg = (mg + step).min(target);
-                        } else if mg > target {
-                            mg = (mg - step).max(target);
+        staging.resize(data.len(), 0.0);
+        // One bulk lock-free drain. The controller pushes whole frames, so this
+        // yields whole frames; anything short is an underrun (rest stays silent).
+        let got = shared.buffer.pop(staging);
+        let frames = got / channels;
+        for f in 0..frames {
+            let base = f * channels;
+            let mut frame_l = 0.0f32;
+            let mut frame_r = 0.0f32;
+            for c in 0..channels {
+                // Balance: attenuate the L/R channels (channels 0/1) of each
+                // frame; leave any further channels unchanged.
+                let bal = match c {
+                    0 => lg,
+                    1 => rg,
+                    _ => 1.0,
+                };
+                let v = staging[base + c] * vol * mg * bal;
+                data[base + c] = T::from_sample(v);
+                // Tap left/right for the stereo visualizer; mono output (1ch)
+                // feeds both channels the same value.
+                match c {
+                    0 => {
+                        frame_l = v;
+                        if channels == 1 {
+                            frame_r = v;
                         }
                     }
-                    written += 1;
+                    1 => frame_r = v,
+                    _ => {}
                 }
-                None => break, // underrun
+            }
+            // Lock-free tap write — never blocks the realtime thread.
+            shared.viz.push(frame_l, frame_r);
+            // Advance the master-gain ramp one frame toward target.
+            if mg < target {
+                mg = (mg + step).min(target);
+            } else if mg > target {
+                mg = (mg - step).max(target);
             }
         }
-        drop(buf);
+        written = frames * channels;
         shared.set_master_gain(mg);
-        let frames = (written / channels) as u64;
         if frames > 0 {
-            shared.played_frames.fetch_add(frames, RELAXED);
+            shared.played_frames.fetch_add(frames as u64, RELAXED);
         }
     }
 
