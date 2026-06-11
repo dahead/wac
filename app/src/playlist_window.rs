@@ -278,7 +278,8 @@ pub struct Ui<'a> {
     pub colors: Colors,
 }
 
-/// Format seconds as `M:SS` (or `H:MM:SS` past an hour).
+/// Format seconds as `M:SS` (or `H:MM:SS` past an hour) — for the running
+/// total and the shade-mode time readout.
 pub fn fmt_time(secs: f64) -> String {
     let s = secs.max(0.0) as u64;
     let (h, m, sec) = (s / 3600, (s % 3600) / 60, s % 60);
@@ -287,6 +288,13 @@ pub fn fmt_time(secs: f64) -> String {
     } else {
         format!("{m}:{sec:02}")
     }
+}
+
+/// Format seconds as `M:SS` with *total* minutes — Winamp's per-row duration
+/// style, where an 84-minute mix reads `84:07`, not `1:24:07`.
+fn fmt_time_mins(secs: f64) -> String {
+    let s = secs.max(0.0) as u64;
+    format!("{}:{:02}", s / 60, s % 60)
 }
 
 /// Window height when the playlist is shaded (collapsed to its title bar).
@@ -382,8 +390,11 @@ pub fn frame_sprites(
         scroll_thumb_y(h, ui.scroll, ui.titles.len()),
     );
 
-    // Track rows: "N. title" left-aligned, duration right-aligned.
+    // Track rows: "N. title" left-aligned, duration right-aligned. Numbers are
+    // zero-padded to the playlist's widest index ("01." with 10–99 tracks,
+    // "001." with 100+) so the title column stays aligned.
     let adv = skin::font::CHAR_W as f32;
+    let num_w = ui.titles.len().max(1).to_string().len();
     for row in 0..visible_rows(h) {
         let idx = ui.scroll + row;
         let Some(title) = ui.titles.get(idx) else {
@@ -400,9 +411,9 @@ pub fn frame_sprites(
         };
         // Right-aligned duration (e.g. "3:45"); reserve its width from the title.
         let dur = ui.durations.get(idx).copied().flatten();
-        let dur_str = dur.map(fmt_time);
+        let dur_str = dur.map(fmt_time_mins);
         let dur_w = dur_str.as_ref().map_or(0.0, |s| s.len() as f32 * adv + 4.0);
-        let row_label = format!("{}. {title}", idx + 1);
+        let row_label = format!("{:0num_w$}. {title}", idx + 1);
         push_text(&mut out, &row_label, lx + 2.0, y, lw - 4.0 - dur_w, tint);
         if let Some(s) = dur_str {
             let dx = lx + lw - 2.0 - s.len() as f32 * adv;
