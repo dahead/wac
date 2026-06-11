@@ -41,6 +41,8 @@ const TEXT_ON: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
 const TEXT_OFF: [f32; 4] = [0.5, 0.5, 0.5, 1.0];
 const TEXT_TITLE: [f32; 4] = [0.85, 0.87, 1.0, 1.0];
 const TEXT_VALUE: [f32; 4] = [0.45, 0.85, 0.45, 1.0];
+/// Close-button red, matching the settings panel's.
+const CLOSE_BG: [f32; 4] = [0.55, 0.18, 0.18, 1.0];
 
 /// What's under the cursor in the prefs window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +120,9 @@ pub fn frame_sprites(ui: &Ui) -> Vec<Sprite<'static>> {
     out.push(Sprite::fill([0.0, 0.0, W, H], BG));
     out.push(Sprite::fill([0.0, 0.0, W, TITLEBAR_H], TITLE_BG));
     push_text(&mut out, "DSP PLUGINS", PAD, 4.0, TEXT_TITLE);
+    // Close button (the hit-test for it always existed; it was never drawn).
+    out.push(Sprite::fill([CLOSE.0, CLOSE.1, CLOSE.2, CLOSE.3], CLOSE_BG));
+    push_text(&mut out, "X", CLOSE.0 + 2.0, CLOSE.1 + 1.0, TEXT_TITLE);
 
     // Plugin list.
     for row in 0..VISIBLE_ROWS {
