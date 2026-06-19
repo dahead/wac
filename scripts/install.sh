@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install wac: binary, bundled skins, a desktop launcher, and the example plugin.
+# Install wac: binary, bundled skins, a desktop launcher, and the AVS plugin.
 #
 # Defaults to a per-user install under ~/.local (no root). For a system install:
 #   sudo PREFIX=/usr/local scripts/install.sh
@@ -7,7 +7,6 @@
 # Honors:
 #   PREFIX        install prefix              (default: ~/.local)
 #   PROFILE       release|debug               (default: release)
-#   NO_PLUGIN=1   skip installing the example DSP plugin
 #   NO_VIS=1      skip installing the AVS visualizer plugin
 #   NO_PRESETS=1  skip installing the bundled AVS presets
 set -euo pipefail
@@ -20,12 +19,10 @@ PROFILE="${PROFILE:-release}"
 bin_dir="$PREFIX/bin"
 data_dir="$PREFIX/share/wac"
 apps_dir="$PREFIX/share/applications"
-plugin_dir="${XDG_CONFIG_HOME:-$HOME/.config}/wac/plugins"
 vis_dir="${XDG_CONFIG_HOME:-$HOME/.config}/wac/vis"
 presets_dir="$vis_dir/avs/presets"
 
 binary="target/$PROFILE/wac"
-plugin="target/$PROFILE/libwac_plugin_tremolo.so"
 vis="target/$PROFILE/libavs.so"
 
 [[ -x "$binary" ]] || {
@@ -65,11 +62,6 @@ Categories=AudioVideo;Audio;Player;
 MimeType=audio/mpeg;
 EOF
 
-# Example DSP plugin (optional).
-if [[ "${NO_PLUGIN:-}" != "1" && -f "$plugin" ]]; then
-    install -Dm755 "$plugin" "$plugin_dir/libwac_plugin_tremolo.so"
-fi
-
 # AVS visualizer plugin (optional) — into the vis-plugin dir the app loads from.
 if [[ "${NO_VIS:-}" != "1" && -f "$vis" ]]; then
     install -Dm755 "$vis" "$vis_dir/libavs.so"
@@ -91,7 +83,6 @@ echo "installed:"
 echo "  $bin_dir/wac"
 echo "  $data_dir/skins/ (${#public_skins[@]} skins)"
 echo "  $apps_dir/wac.desktop"
-[[ "${NO_PLUGIN:-}" != "1" && -f "$plugin" ]] && echo "  $plugin_dir/libwac_plugin_tremolo.so"
 [[ "${NO_VIS:-}" != "1" && -f "$vis" ]] && echo "  $vis_dir/libavs.so"
 [[ "${NO_PRESETS:-}" != "1" ]] && compgen -G 'avs/presets/*.avs' >/dev/null && \
     echo "  $presets_dir/ (AVS presets)"

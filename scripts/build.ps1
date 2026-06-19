@@ -45,7 +45,6 @@ if ($code -ne 0) { Write-Error "cargo build failed ($code)" }
 Write-Host ''
 Write-Host 'built:'
 Write-Host "  binary:      target\$profile\wac.exe"
-Write-Host "  dsp plugin:  target\$profile\wac_plugin_tremolo.dll"
 Write-Host "  vis plugin:  target\$profile\avs.dll"
 Write-Host ''
 Write-Host 'To load the visualizer, copy avs.dll into %APPDATA%\wac\vis\:'

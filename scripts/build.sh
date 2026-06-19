@@ -30,7 +30,6 @@ cargo build $flag --workspace
 echo
 echo "built:"
 echo "  binary:      target/$profile/wac"
-echo "  dsp plugin:  target/$profile/libwac_plugin_tremolo.so"
 echo "  vis plugin:  target/$profile/libavs.so"
 echo
 echo "To load the visualizer, copy libavs.so into ~/.config/wac/vis/:"

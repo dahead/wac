@@ -223,7 +223,8 @@ default. Click one to enable it, drag to reorder the chain, and use the `−`/`+
 each effect's parameters. Effects are applied after the EQ in the audio chain.
 
 To add an effect, place a compatible `.so` plugin in `~/.config/wac/plugins/`; it is loaded
-alongside the built-ins. A reference plugin, `tremolo`, is built and installed as an example.
+alongside the built-ins. External plugins implement the `dsp` crate's `DspPlugin` trait and are
+exported with its `export_plugin!` macro.
 
 ---
 
