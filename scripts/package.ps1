@@ -30,25 +30,6 @@ New-Item -ItemType Directory -Force -Path "$stage\skins" | Out-Null
 New-Item -ItemType Directory -Force -Path "$stage\vis" | Out-Null
 
 Copy-Item target\release\wac.exe $stage\
-# Example DSP plugin under plugins\ (NOT auto-loaded — see plugins\README.txt).
-$plugin = 'target\release\wac_plugin_tremolo.dll'
-if (Test-Path $plugin) {
-    New-Item -ItemType Directory -Force -Path "$stage\plugins" | Out-Null
-    Copy-Item $plugin "$stage\plugins\"
-    @"
-Example external DSP plugin (a tremolo / volume LFO). It is NOT loaded
-automatically. To try it, copy it into the DSP-plugins folder and enable it in
-the app's DSP Plugins panel:
-
-  Copy-Item plugins\wac_plugin_tremolo.dll "`$env:APPDATA\wac\plugins\"
-
-(create the folder first if needed:
-  New-Item -ItemType Directory -Force "`$env:APPDATA\wac\plugins")
-
-It's a reference for writing your own DSP plugins (the dsp crate's DspPlugin
-trait + export_plugin! macro). wac already has ~16 built-in DSP effects.
-"@ | Set-Content -Encoding UTF8 "$stage\plugins\README.txt"
-}
 # Visualizer plugin (AVS). Shipped under vis\ so the installer/user can drop it
 # into %APPDATA%\wac\vis\ where the app loads vis plugins from.
 $vis = 'target\release\avs.dll'

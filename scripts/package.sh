@@ -29,22 +29,6 @@ rm -rf "$stage"
 mkdir -p "$stage/skins" "$stage/vis"
 
 cp target/release/wac "$stage/"
-# Example DSP plugin under plugins/ (NOT auto-loaded — see plugins/README.txt).
-if [[ -f "target/release/libwac_plugin_tremolo.$dylib" ]]; then
-    mkdir -p "$stage/plugins"
-    cp "target/release/libwac_plugin_tremolo.$dylib" "$stage/plugins/"
-    cat > "$stage/plugins/README.txt" <<PLUGIN_EOF
-Example external DSP plugin (a tremolo / volume LFO). It is NOT loaded
-automatically. To try it, copy it into the DSP-plugins folder and enable it in
-the app's DSP Plugins panel:
-
-  mkdir -p ~/.config/wac/plugins
-  cp plugins/libwac_plugin_tremolo.$dylib ~/.config/wac/plugins/
-
-It's a reference for writing your own DSP plugins (the dsp crate's DspPlugin
-trait + export_plugin! macro). wac already has ~16 built-in DSP effects.
-PLUGIN_EOF
-fi
 # Visualizer plugin (AVS) — beside the binary so the app auto-loads it.
 [[ -f "target/release/libavs.$dylib" ]] && cp "target/release/libavs.$dylib" "$stage/vis/"
 # Bundled AVS presets (also self-seeded on first run).

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["app", "skin", "render", "audio", "dsp", "vis-api", "avs", "examples/tremolo"]
+members = ["app", "skin", "render", "audio", "dsp", "vis-api", "avs"]
 
 [workspace.package]
 edition = "2024"

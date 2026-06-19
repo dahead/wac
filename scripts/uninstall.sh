@@ -7,13 +7,11 @@ set -euo pipefail
 
 PREFIX="${PREFIX:-$HOME/.local}"
 apps_dir="$PREFIX/share/applications"
-plugin_dir="${XDG_CONFIG_HOME:-$HOME/.config}/wac/plugins"
 vis_dir="${XDG_CONFIG_HOME:-$HOME/.config}/wac/vis"
 
 rm -fv "$PREFIX/bin/wac"
 rm -rfv "$PREFIX/share/wac"
 rm -fv "$apps_dir/wac.desktop"
-rm -fv "$plugin_dir/libwac_plugin_tremolo.so"
 rm -fv "$vis_dir/libavs.so"
 
 command -v update-desktop-database >/dev/null && \
