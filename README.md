@@ -9,6 +9,10 @@ WAC reads the same `.wsz` skin files Winamp used. A large archive is available f
 **[Winamp Skin Museum](https://skins.webamp.org/)**, and **[webamp.org](https://webamp.org/)** is a
 browser-based reimplementation that serves as the reference for the skin format.
 
+<p align="center">
+  <img src="docs/screenshot.png" alt="WAC main window, equalizer, and playlist, all skinned with the bundled cyber.wsz skin" width="315">
+</p>
+
 ---
 
 ## Features
@@ -248,8 +252,7 @@ plugins are loaded from `~/.config/wac/plugins/`.
 WAC is a v1 release. It plays MP3, FLAC, Ogg/Vorbis, MP4/AAC/ALAC, WAV and AIFF; modern `.wal`
 skins and streaming are out of scope for this release.
 
-For developer documentation and the codebase layout, see [`CLAUDE.md`](CLAUDE.md); open tasks and
-backlog are in [`TASKS.md`](TASKS.md).
+Open tasks and backlog are in [`TASKS.md`](TASKS.md).
 
 ---
 
