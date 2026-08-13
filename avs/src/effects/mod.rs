@@ -3,6 +3,7 @@
 
 mod blit;
 mod blur;
+mod bpm;
 mod color;
 mod ddm;
 mod dmove;
@@ -14,6 +15,7 @@ mod superscope;
 mod trans;
 pub use blit::{BlitterFB, RotoBlitter};
 pub use blur::{Blur, BlurLevel};
+pub use bpm::CustomBpm;
 pub use color::{ColorModifier, Grain, Mosaic};
 pub use ddm::DynamicDistanceModifier;
 pub use dmove::DynamicMovement;
@@ -38,8 +40,8 @@ pub(crate) fn cfg_ints(cfg: &[u8]) -> impl Iterator<Item = i32> + '_ {
 }
 
 /// A recognised-but-unrendered component (assets/engine-state effects we don't
-/// model yet: Picture, AVI, SVP, Text, Custom BPM, Set Render
-/// Mode). Keeps the preset structure intact while doing nothing.
+/// model yet: Picture, AVI, SVP, Text). Keeps the preset structure intact
+/// while doing nothing.
 #[derive(Debug)]
 pub struct Nop(pub &'static str);
 

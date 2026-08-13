@@ -21,7 +21,7 @@ use crate::blend::Blend;
 use crate::effect::{Effect, EffectList};
 use crate::effects::{
     BassSpin, BlitterFB, Blur, Brightness, BufferSave, Bump, ChannelShift, ClearScreen, ColorClip,
-    ColorFade, ColorModifier, ColorReduction, Comment, DotFountain, DotGrid, DotPlane,
+    ColorFade, ColorModifier, ColorReduction, Comment, CustomBpm, DotFountain, DotGrid, DotPlane,
     DynamicDistanceModifier, DynamicMovement, DynamicShift, FadeOut, FastBright, Grain,
     Interferences, Interleave, Invert, Mirror, Mosaic, Movement, MovingParticle, Multiplier, Nop,
     OneTone, OscRing, OscStar, RotatingStars, RotoBlitter, Scatter, SetRenderMode, SimpleSpectrum,
@@ -226,7 +226,7 @@ fn build_builtin(id: i32, cfg: &[u8]) -> Option<Box<dyn Effect>> {
         30 => Some(Box::new(Mosaic::default())),
         31 => Some(Box::new(Water::default())),
         32 => Some(Box::new(Nop("AVI"))),
-        33 => Some(Box::new(Nop("Custom BPM"))),
+        33 => Some(Box::new(CustomBpm::from_config(cfg))),
         34 => Some(Box::new(Nop("Picture"))),
         35 => Some(Box::new(parse_ddm(cfg))),
         36 => parse_superscope(cfg).map(|s| Box::new(s) as Box<dyn Effect>),

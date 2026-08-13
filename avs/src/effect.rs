@@ -37,6 +37,15 @@ pub trait Effect: Send {
     /// Render one frame. Write into `fb.current` and return [`RenderOut::NoSwap`],
     /// or write into `fb.fbout` and return [`RenderOut::Swap`].
     fn render(&mut self, f: &Frame, fb: &mut Framebuffer) -> RenderOut;
+
+    /// The original's `SET_BEAT`/`CLR_BEAT` render-return flags: after this
+    /// effect renders, `Some(b)` rewrites `is_beat` for the effects that follow
+    /// it **in the same list** (Custom BPM is the only setter). Like `isBeat`
+    /// in `r_list.cpp` the change flows into nested lists rendered later, but
+    /// never escapes back out of a list.
+    fn beat_override(&self) -> Option<bool> {
+        None
+    }
 }
 
 /// A list of effects with a compositing blend mode — the AVS "Effect List"
@@ -88,9 +97,14 @@ impl EffectList {
         if self.clear_every_frame {
             fb.fill(0);
         }
+        // Local copy: Custom BPM's beat overrides affect only later siblings.
+        let mut f = *f;
         for e in &mut self.effects {
-            if e.render(f, fb) == RenderOut::Swap {
+            if e.render(&f, fb) == RenderOut::Swap {
                 fb.swap();
+            }
+            if let Some(b) = e.beat_override() {
+                f.is_beat = b;
             }
         }
     }
