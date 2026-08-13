@@ -32,7 +32,13 @@ impl std::fmt::Debug for Water {
 
 impl Default for Water {
     fn default() -> Self {
-        Self { w: 0, h: 0, cur: Vec::new(), prev: Vec::new(), drop_on_beat: true }
+        Self {
+            w: 0,
+            h: 0,
+            cur: Vec::new(),
+            prev: Vec::new(),
+            drop_on_beat: true,
+        }
     }
 }
 

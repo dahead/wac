@@ -194,8 +194,16 @@ fn sample(src: &[u32], w: usize, h: usize, sx: f32, sy: f32, wrap: bool, subpixe
     let tx = sx.fract();
     let ty = sy.fract();
     let lerp_px = |a: u32, b: u32, t: f32| -> (f32, f32, f32) {
-        let (ar, ag, ab) = ((a >> 16 & 255) as f32, (a >> 8 & 255) as f32, (a & 255) as f32);
-        let (br, bg, bb) = ((b >> 16 & 255) as f32, (b >> 8 & 255) as f32, (b & 255) as f32);
+        let (ar, ag, ab) = (
+            (a >> 16 & 255) as f32,
+            (a >> 8 & 255) as f32,
+            (a & 255) as f32,
+        );
+        let (br, bg, bb) = (
+            (b >> 16 & 255) as f32,
+            (b >> 8 & 255) as f32,
+            (b & 255) as f32,
+        );
         (ar + (br - ar) * t, ag + (bg - ag) * t, ab + (bb - ab) * t)
     };
     let top = lerp_px(src[y0 * w + x0], src[y0 * w + x1], tx);
@@ -262,11 +270,12 @@ impl Movement {
     /// Custom Movement (`effect == 32767`): one code block that sets `d`/`r`
     /// (polar) or `x`/`y` (rectangular) from the output position.
     pub fn custom(code: &str, rect: bool, wrap: bool, subpixel: bool, blend: bool) -> Self {
-        match MeshWarp::new("", "", "", "", 16, 16, rect, wrap, subpixel, blend)
-            .and_then(|mut m| {
+        match MeshWarp::new("", "", "", "", 16, 16, rect, wrap, subpixel, blend).and_then(
+            |mut m| {
                 m.point = m.ctx.compile(code)?;
                 Ok(m)
-            }) {
+            },
+        ) {
             Ok(m) => Self(Some(m)),
             Err(_) => Self(None),
         }

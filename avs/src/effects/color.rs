@@ -156,7 +156,10 @@ pub struct Grain {
 
 impl Default for Grain {
     fn default() -> Self {
-        Self { amount: 40, rng: 0x1234_5678 }
+        Self {
+            amount: 40,
+            rng: 0x1234_5678,
+        }
     }
 }
 
