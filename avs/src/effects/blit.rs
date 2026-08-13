@@ -6,7 +6,7 @@
 //! truncating table math from [`crate::blend`]; the subpixel option is AVS's
 //! `BLEND4` bilinear, whose truncation is part of how feedback trails decay.
 
-use crate::blend::tab;
+use crate::blend::blend4;
 use crate::effect::{Effect, Frame, RenderOut};
 use crate::framebuffer::Framebuffer;
 
@@ -14,28 +14,6 @@ use crate::framebuffer::Framebuffer;
 #[inline]
 fn avg(a: u32, b: u32) -> u32 {
     ((a >> 1) & 0x007F_7F7F) + ((b >> 1) & 0x007F_7F7F)
-}
-
-/// `BLEND4`: bilinear filter of the 2×2 block at `i` with fractional position
-/// (`xp`, `yp`) in 0..=255, through the truncating blend table. The base index
-/// is clamped so the `+w+1` read stays in bounds (the original reads past the
-/// buffer at the extreme corner; we shift the sample one pixel instead).
-fn blend4(p: &[u32], w: usize, i: usize, xp: u8, yp: u8) -> u32 {
-    let i = i.min(p.len().saturating_sub(w + 2));
-    let a1 = tab(255 - xp, 255 - yp);
-    let a2 = tab(xp, 255 - yp);
-    let a3 = tab(255 - xp, yp);
-    let a4 = tab(xp, yp);
-    let mut out = 0u32;
-    for shift in [0u32, 8, 16] {
-        let ch = |px: u32| (px >> shift) as u8;
-        let t = tab(ch(p[i]), a1) as u32
-            + tab(ch(p[i + 1]), a2) as u32
-            + tab(ch(p[i + w]), a3) as u32
-            + tab(ch(p[i + w + 1]), a4) as u32;
-        out |= t << shift;
-    }
-    out
 }
 
 /// Roto Blitter: rotate + zoom the framebuffer, wrapping at the edges.

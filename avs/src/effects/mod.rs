@@ -4,6 +4,7 @@
 mod blit;
 mod blur;
 mod color;
+mod dmove;
 mod movement;
 mod render;
 mod sim;
@@ -13,7 +14,8 @@ mod trans;
 pub use blit::{BlitterFB, RotoBlitter};
 pub use blur::{Blur, BlurLevel};
 pub use color::{ColorModifier, Grain, Mosaic};
-pub use movement::{DynamicMovement, Movement};
+pub use dmove::DynamicMovement;
+pub use movement::Movement;
 pub use render::{
     BassSpin, DotFountain, DotGrid, DotPlane, Interferences, MovingParticle, OscRing, OscStar,
     RotatingStars, SimpleSpectrum, Starfield, Timescope,

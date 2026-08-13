@@ -401,21 +401,35 @@ fn parse_movement(cfg: &[u8]) -> Box<dyn Effect> {
             let take = r.remaining().min(256);
             cstr(r.take(take).unwrap_or(&[]))
         };
-        let _blend = r.i32().unwrap_or(0);
-        let _sourcemapped = r.i32().unwrap_or(0);
+        let blend = r.i32().unwrap_or(0) != 0;
+        let sourcemapped = r.i32().unwrap_or(0);
         let rectangular = r.i32().unwrap_or(0) != 0;
-        let subpixel = r.i32().unwrap_or(1) != 0;
+        let subpixel = r.i32().unwrap_or(0) != 0;
         let wrap = r.i32().unwrap_or(0) != 0;
         Box::new(Movement::custom(
             &code,
             rect_prefix || rectangular,
             wrap,
             subpixel,
-            _blend != 0,
+            blend,
+            sourcemapped,
         ))
     } else {
         // Built-in Movement preset: a fixed formula selected by `effect` index.
-        Box::new(Movement::builtin(effect))
+        // The same trailing flags follow the index (`rectangular` is ignored —
+        // each built-in fixes its own coordinate mode).
+        let blend = r.i32().unwrap_or(0) != 0;
+        let sourcemapped = r.i32().unwrap_or(0);
+        let _rectangular = r.i32().unwrap_or(0);
+        let subpixel = r.i32().unwrap_or(0) != 0;
+        let wrap = r.i32().unwrap_or(0) != 0;
+        Box::new(Movement::builtin(
+            effect,
+            blend,
+            subpixel,
+            wrap,
+            sourcemapped,
+        ))
     }
 }
 

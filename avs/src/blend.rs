@@ -84,6 +84,28 @@ fn blend_channels(mode: Blend, d: u8, s: u8) -> u8 {
     }
 }
 
+/// `BLEND4`: bilinear filter of the 2×2 block at `i` with fractional position
+/// (`xp`, `yp`) in 0..=255, through the truncating blend table. The base index
+/// is clamped so the `+w+1` read stays in bounds (the original reads past the
+/// buffer at the extreme corner; we shift the sample one pixel instead).
+pub(crate) fn blend4(p: &[u32], w: usize, i: usize, xp: u8, yp: u8) -> u32 {
+    let i = i.min(p.len().saturating_sub(w + 2));
+    let a1 = tab(255 - xp, 255 - yp);
+    let a2 = tab(xp, 255 - yp);
+    let a3 = tab(255 - xp, yp);
+    let a4 = tab(xp, yp);
+    let mut out = 0u32;
+    for shift in [0u32, 8, 16] {
+        let ch = |px: u32| (px >> shift) as u8;
+        let t = tab(ch(p[i]), a1) as u32
+            + tab(ch(p[i + 1]), a2) as u32
+            + tab(ch(p[i + w]), a3) as u32
+            + tab(ch(p[i + w + 1]), a4) as u32;
+        out |= t << shift;
+    }
+    out
+}
+
 /// Blend source pixel `src` onto destination `dst`, returning the result.
 #[inline]
 pub fn blend_pixel(mode: Blend, dst: u32, src: u32) -> u32 {
