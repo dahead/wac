@@ -12,6 +12,7 @@ mod render;
 mod sim;
 mod stack;
 mod superscope;
+mod text;
 mod trans;
 pub use blit::{BlitterFB, RotoBlitter};
 pub use blur::{Blur, BlurLevel};
@@ -27,6 +28,7 @@ pub use render::{
 pub use sim::{Bump, Water};
 pub use stack::BufferSave;
 pub use superscope::Superscope;
+pub use text::Text;
 pub use trans::{
     ChannelShift, ColorClip, ColorFade, ColorReduction, DynamicShift, FastBright, Interleave,
     Multiplier, OneTone, Scatter,
@@ -40,8 +42,8 @@ pub(crate) fn cfg_ints(cfg: &[u8]) -> impl Iterator<Item = i32> + '_ {
 }
 
 /// A recognised-but-unrendered component (assets/engine-state effects we don't
-/// model yet: Picture, AVI, SVP, Text). Keeps the preset structure intact
-/// while doing nothing.
+/// model yet: Picture, AVI, SVP). Keeps the preset structure intact while
+/// doing nothing.
 #[derive(Debug)]
 pub struct Nop(pub &'static str);
 

@@ -25,8 +25,9 @@ use crate::effects::{
     DynamicDistanceModifier, DynamicMovement, DynamicShift, FadeOut, FastBright, Grain,
     Interferences, Interleave, Invert, Mirror, Mosaic, Movement, MovingParticle, Multiplier, Nop,
     OneTone, OscRing, OscStar, RotatingStars, RotoBlitter, Scatter, SetRenderMode, SimpleSpectrum,
-    Starfield, Superscope, Timescope, Water,
+    Starfield, Superscope, Text, Timescope, Water,
 };
+use crate::font;
 use crate::framebuffer::rgb;
 
 /// The 0.2 preset signature (`"Nullsoft AVS Preset 0.2"` + `0x1A`). What the
@@ -221,7 +222,7 @@ fn build_builtin(id: i32, cfg: &[u8]) -> Option<Box<dyn Effect>> {
         25 => Some(Box::new(ClearScreen::new(0, true, false))),
         26 => Some(Box::new(Mirror)),
         27 => Some(Box::new(Starfield::default())),
-        28 => Some(Box::new(Nop("Text"))),
+        28 => Some(Box::new(parse_text(cfg))),
         29 => Some(Box::new(Bump::default())),
         30 => Some(Box::new(Mosaic::default())),
         31 => Some(Box::new(Water::default())),
@@ -321,6 +322,69 @@ fn parse_superscope(cfg: &[u8]) -> Option<Superscope> {
     }
     let mode = r.i32().unwrap_or(0);
     Superscope::from_config(&point, &frame, &beat, &init, colors, which_ch, mode).ok()
+}
+
+/// Text config (`r_text` `load_config`): 11 ints, a 60-byte `CHOOSEFONT` and
+/// 60-byte `LOGFONT` (only the font height survives the port — glyphs come
+/// from the built-in bitmap font), a length-prefixed text blob, then 7 more
+/// ints. Text colours are stored in framebuffer order (the original swaps
+/// them only when handing them to GDI), so no BGR conversion here.
+fn parse_text(cfg: &[u8]) -> Text {
+    let mut r = Reader::new(cfg);
+    let mut next = |d: i32| r.i32().unwrap_or(d);
+    let enabled = next(1) != 0;
+    let color = next(0xFF_FFFF) as u32 & 0x00FF_FFFF;
+    let blend = next(0) != 0;
+    let blendavg = next(0) != 0;
+    let onbeat = next(0) != 0;
+    let insert_blank = next(0) != 0;
+    let random_pos = next(0) != 0;
+    let valign = next(4);
+    let halign = next(1);
+    let onbeat_speed = next(15);
+    let norm_speed = next(15);
+    let _choosefont = r.take(60);
+    // LOGFONT: lfHeight is the first i32; the face name can't be honoured.
+    let lf_height = if r.remaining() >= 60 {
+        let lf = r.take(60).expect("checked length");
+        i32::from_le_bytes(lf[0..4].try_into().expect("4 bytes"))
+    } else {
+        0
+    };
+    let scale = ((lf_height.unsigned_abs() as usize + 4) / font::GLYPH_H).max(1);
+    let text = r.string();
+    let mut next = |d: i32| r.i32().unwrap_or(d);
+    let outline = next(0) != 0;
+    let outline_color = next(0) as u32 & 0x00FF_FFFF;
+    let xshift = next(0);
+    let yshift = next(0);
+    let outline_size = next(1);
+    let random_word = next(0) != 0;
+    let shadow = next(0) != 0;
+    Text {
+        enabled,
+        color,
+        blend,
+        blendavg,
+        onbeat,
+        insert_blank,
+        random_pos,
+        valign,
+        halign,
+        onbeat_speed,
+        norm_speed,
+        text,
+        outline,
+        outline_color,
+        xshift,
+        yshift,
+        outline_size,
+        random_word,
+        shadow,
+        scale,
+        ..Text::default()
+    }
+    .init_placement()
 }
 
 /// Dynamic Distance Modifier config: the 4 code blocks then blend + subpixel.
