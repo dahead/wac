@@ -27,10 +27,15 @@ pub struct Framebuffer {
     pub current: Vec<u32>,
     /// Scratch buffer for transforms; contents undefined between effects.
     pub fbout: Vec<u32>,
-    /// Current line/point blend mode for draw effects (AVS's global "render
-    /// mode", set by the Set Render Mode effect). Reset to the default each frame
-    /// by the engine; draw effects (e.g. Superscope) plot with it.
+    /// Current line/point blend mode for draw effects (AVS's global
+    /// `g_line_blend_mode`, set by the Set Render Mode effect). Like the
+    /// original global it persists — nothing resets it per frame; a preset's
+    /// Set Render Mode component re-asserts it every frame it renders. The
+    /// startup default is Replace (the original's zero-initialised global).
     pub blend_mode: crate::blend::Blend,
+    /// Line width for draw effects — the width byte of the same global
+    /// (`(g_line_blend_mode >> 16) & 0xff`), also set by Set Render Mode.
+    pub line_width: u8,
 }
 
 impl Framebuffer {
@@ -41,7 +46,8 @@ impl Framebuffer {
             h: h.max(1),
             current: vec![0; n],
             fbout: vec![0; n],
-            blend_mode: crate::blend::Blend::Additive,
+            blend_mode: crate::blend::Blend::Replace,
+            line_width: 1,
         }
     }
 

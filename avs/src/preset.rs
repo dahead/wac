@@ -340,21 +340,32 @@ fn parse_dmove(cfg: &[u8]) -> Option<DynamicMovement> {
 }
 
 /// Set Render Mode config: a single i32 whose low byte is the AVS blend index.
+/// Set Render Mode packs everything into one word: bit 31 = enabled, low byte
+/// = blend mode, byte 1 = adjustable-blend alpha, byte 2 = line width.
 fn parse_set_render_mode(cfg: &[u8]) -> SetRenderMode {
     let mut r = Reader::new(cfg);
-    let mode = r.i32().unwrap_or(1);
+    // Original constructor default: enabled, replace, line width 1.
+    let mode = r.i32().unwrap_or(0x80010000u32 as i32) as u32;
+    let alpha = ((mode >> 8) & 0xff) as u8;
     let blend = match mode & 0xff {
-        0 => Blend::Replace,
+        1 => Blend::Additive,
         2 => Blend::Maximum,
         3 => Blend::FiftyFifty,
         4 => Blend::Sub1,
         5 => Blend::Sub2,
         6 => Blend::Multiply,
-        7 => Blend::Adjustable(128),
+        // BLEND_ADJ(*fb, color, v) weights the *destination* by v, so it maps
+        // to our source-weighted Adjustable(255 - v).
+        7 => Blend::Adjustable(255 - alpha),
         8 => Blend::Xor,
-        _ => Blend::Additive, // 1 (additive) and anything unknown
+        9 => Blend::Minimum,
+        _ => Blend::Replace, // 0 and anything unknown (BLEND_LINE's default arm)
     };
-    SetRenderMode { blend }
+    SetRenderMode {
+        enabled: mode & 0x8000_0000 != 0,
+        blend,
+        line_width: ((mode >> 16) & 0xff) as u8,
+    }
 }
 
 fn parse_dcolormod(cfg: &[u8]) -> Option<ColorModifier> {
@@ -439,6 +450,55 @@ mod tests {
     #[test]
     fn rejects_bad_signature() {
         assert!(parse(b"not avs").is_err());
+    }
+
+    #[test]
+    fn set_render_mode_unpacks_the_word() {
+        // enabled | width 3 | alpha 0x40 | mode 7 (adjustable).
+        let m = parse_set_render_mode(&(0x8003_4007u32 as i32).to_le_bytes());
+        assert!(m.enabled);
+        assert_eq!(m.line_width, 3);
+        assert_eq!(m.blend, Blend::Adjustable(255 - 0x40));
+
+        // Disabled: bit 31 clear — the effect must leave the global alone.
+        let m = parse_set_render_mode(&0x0001_0001i32.to_le_bytes());
+        assert!(!m.enabled);
+
+        // Unknown mode falls back to Replace (BLEND_LINE's default arm).
+        let m = parse_set_render_mode(&(0x8001_0063u32 as i32).to_le_bytes());
+        assert_eq!(m.blend, Blend::Replace);
+        // Mode 9 is minimum.
+        let m = parse_set_render_mode(&(0x8001_0009u32 as i32).to_le_bytes());
+        assert_eq!(m.blend, Blend::Minimum);
+
+        // Empty config = original constructor default: enabled, replace, lw 1.
+        let m = parse_set_render_mode(&[]);
+        assert!(m.enabled);
+        assert_eq!(m.blend, Blend::Replace);
+        assert_eq!(m.line_width, 1);
+    }
+
+    #[test]
+    fn disabled_render_mode_leaves_global_untouched() {
+        use crate::effect::Frame;
+        let data = vis_api::VisData::default();
+        let f = Frame {
+            data: &data,
+            is_beat: false,
+            frame: 0,
+            time: 0.0,
+        };
+        let mut fb = crate::framebuffer::Framebuffer::new(4, 4);
+        fb.blend_mode = Blend::Additive;
+        fb.line_width = 7;
+        let mut m = parse_set_render_mode(&0x0001_0003i32.to_le_bytes());
+        m.render(&f, &mut fb);
+        assert_eq!(fb.blend_mode, Blend::Additive);
+        assert_eq!(fb.line_width, 7);
+        let mut m = parse_set_render_mode(&(0x8000_0003u32 as i32).to_le_bytes());
+        m.render(&f, &mut fb);
+        assert_eq!(fb.blend_mode, Blend::FiftyFifty);
+        assert_eq!(fb.line_width, 0);
     }
 
     #[test]

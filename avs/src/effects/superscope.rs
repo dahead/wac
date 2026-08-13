@@ -29,6 +29,7 @@ pub struct Superscope {
     v_blue: VarRef,
     v_skip: VarRef,
     v_drawmode: VarRef,
+    v_linesize: VarRef,
     /// Cycling palette (already `0x00RRGGBB`); empty ⇒ white.
     colors: Vec<u32>,
     color_pos: f64,
@@ -62,7 +63,7 @@ impl Superscope {
         let v_blue = ctx.var("blue");
         let v_skip = ctx.var("skip");
         let v_drawmode = ctx.var("drawmode");
-        ctx.var("linesize");
+        let v_linesize = ctx.var("linesize");
         ctx.var("t");
         let init = ctx.compile(init)?;
         let frame = ctx.compile(frame)?;
@@ -88,6 +89,7 @@ impl Superscope {
             v_blue,
             v_skip,
             v_drawmode,
+            v_linesize,
             colors: vec![0x00FF_FFFF],
             color_pos: 0.0,
             which_ch: 2,
@@ -202,6 +204,9 @@ impl Effect for Superscope {
         self.ctx.set(self.v_w, fb.w as f64);
         self.ctx.set(self.v_h, fb.h as f64);
         self.ctx.set(self.v_b, if f.is_beat { 1.0 } else { 0.0 });
+        // Seed `linesize` from the global render mode's width byte each frame
+        // (the scripts may override it, as in the original).
+        self.ctx.set(self.v_linesize, fb.line_width as f64);
 
         if !self.init_done {
             self.ctx.set(self.v_n, 256.0);
@@ -223,8 +228,8 @@ impl Effect for Superscope {
         let n = (self.ctx.get(self.v_n).max(0.0) as usize).min(4096);
         self.ctx
             .set(self.v_drawmode, if self.default_lines { 1.0 } else { 0.0 });
-        // Draw with the global render mode (set by Set Render Mode this frame),
-        // which defaults to Additive — the scope's historical blend.
+        // Draw with the global render mode (set by a Set Render Mode effect;
+        // Replace when no preset ever set one, as in the original).
         let blend = fb.blend_mode;
         let mut prev: Option<(i32, i32)> = None;
         for k in 0..n {
@@ -253,7 +258,8 @@ impl Effect for Superscope {
             self.ctx.set(self.v_skip, 0.0);
             if !skip {
                 if lines && let Some((qx, qy)) = prev {
-                    fb.line(qx, qy, px, py, color, blend);
+                    let lw = (self.ctx.get(self.v_linesize) + 0.5).clamp(1.0, 255.0) as u8;
+                    fb.line_w(qx, qy, px, py, color, blend, lw);
                 } else {
                     fb.plot(px, py, color, blend);
                 }

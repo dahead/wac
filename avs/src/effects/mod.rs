@@ -49,11 +49,14 @@ impl Effect for Nop {
 use crate::effect::{Effect, Frame, RenderOut};
 use crate::framebuffer::{Framebuffer, rgb, unrgb};
 
-/// `r_setrendermode` — set the global line/point blend mode for the draw effects
-/// that follow it in the list this frame. Draws nothing itself.
+/// `r_linemode` ("Set render mode") — set the global line/point blend mode and
+/// line width for the draw effects that follow. Draws nothing itself. When not
+/// enabled (bit 31 of the config word clear) it leaves the global untouched.
 #[derive(Debug)]
 pub struct SetRenderMode {
+    pub enabled: bool,
     pub blend: crate::blend::Blend,
+    pub line_width: u8,
 }
 
 impl Effect for SetRenderMode {
@@ -61,7 +64,10 @@ impl Effect for SetRenderMode {
         "Set Render Mode"
     }
     fn render(&mut self, _f: &Frame, fb: &mut Framebuffer) -> RenderOut {
-        fb.blend_mode = self.blend;
+        if self.enabled {
+            fb.blend_mode = self.blend;
+            fb.line_width = self.line_width;
+        }
         RenderOut::NoSwap
     }
 }

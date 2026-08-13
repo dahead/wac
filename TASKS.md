@@ -36,10 +36,10 @@ is polish, fidelity, or platform follow-up.
   scrollable menu).
 - **Recursive preset scan.** The vis-plugin scans only the top level of the
   presets dir; recurse into subfolders for users who organize presets.
-- **Engine fidelity.** Implement the remaining special Movement effects; have
-  more draw effects (Osc*, dots) honor the global render mode (currently only
-  Superscope). (Feedback decay is fixed: blend/blur/blitter rounding now
-  matches the original bit-for-bit, incl. Blur's round-up mode.)
+- **Engine fidelity.** Implement the remaining special Movement effects.
+  (Feedback decay is fixed — blend/blur/blitter rounding matches the original
+  bit-for-bit, incl. Blur's round-up mode — and the global render mode
+  (blend + line width) is now honored by all BLEND_LINE-family draw effects.)
 
 ## Visualizer polish (wac's built-in spectrum/scope)
 

@@ -75,7 +75,12 @@ impl Default for Starfield {
                 z: rng.unit() * 255.0 + 1.0,
             })
             .collect();
-        Self { stars, rng, color: 0x00FF_FFFF, speed: 6.0 }
+        Self {
+            stars,
+            rng,
+            color: 0x00FF_FFFF,
+            speed: 6.0,
+        }
     }
 }
 
@@ -88,7 +93,11 @@ impl Effect for Starfield {
         let (cx, cy) = (w * 0.5, h * 0.5);
         let scale = w.min(h) * 0.5;
         let spd = self.speed * (1.0 + bass(f.data) * 3.0);
-        let (cr, cg, cb) = ((self.color >> 16) & 255, (self.color >> 8) & 255, self.color & 255);
+        let (cr, cg, cb) = (
+            (self.color >> 16) & 255,
+            (self.color >> 8) & 255,
+            self.color & 255,
+        );
         for s in &mut self.stars {
             s.z -= spd;
             if s.z <= 1.0 {
@@ -99,7 +108,11 @@ impl Effect for Starfield {
             let sx = cx + (s.x / s.z) * scale * 64.0;
             let sy = cy + (s.y / s.z) * scale * 64.0;
             let b = (1.0 - s.z / 255.0).clamp(0.0, 1.0);
-            let col = rgb((cr as f64 * b) as u8, (cg as f64 * b) as u8, (cb as f64 * b) as u8);
+            let col = rgb(
+                (cr as f64 * b) as u8,
+                (cg as f64 * b) as u8,
+                (cb as f64 * b) as u8,
+            );
             fb.plot(sx as i32, sy as i32, col, Blend::Additive);
         }
         RenderOut::NoSwap
@@ -124,7 +137,10 @@ const DP_GRID: usize = 32;
 
 impl Default for DotPlane {
     fn default() -> Self {
-        Self { angle: 0.0, heights: vec![0.0; DP_GRID * DP_GRID] }
+        Self {
+            angle: 0.0,
+            heights: vec![0.0; DP_GRID * DP_GRID],
+        }
     }
 }
 
@@ -158,7 +174,12 @@ impl Effect for DotPlane {
                 let sx = cx + (rx / rz) * w * 0.5;
                 let sy = cy + (0.4 - hh) * h * 0.5 / rz;
                 let v = (hh * 255.0) as u8;
-                fb.plot(sx as i32, sy as i32, rgb(v, (v as u16 * 2 / 3) as u8, 255 - v), Blend::Additive);
+                fb.plot(
+                    sx as i32,
+                    sy as i32,
+                    rgb(v, (v as u16 * 2 / 3) as u8, 255 - v),
+                    fb.blend_mode,
+                );
             }
         }
         RenderOut::NoSwap
@@ -193,7 +214,7 @@ impl Effect for OscStar {
                 let y = cy + base.sin() * r + (base + PI / 2.0).sin() * v * rad * 0.4;
                 let (xi, yi) = (x as i32, y as i32);
                 if let Some((px, py)) = prev {
-                    fb.line(px, py, xi, yi, rgb(255, 200, 80), Blend::Additive);
+                    fb.line(px, py, xi, yi, rgb(255, 200, 80), fb.blend_mode);
                 }
                 prev = Some((xi, yi));
             }
@@ -224,7 +245,7 @@ impl Effect for OscRing {
             let x = (cx + a.cos() * r) as i32;
             let y = (cy + a.sin() * r) as i32;
             if let Some((px, py)) = prev {
-                fb.line(px, py, x, y, rgb(120, 220, 255), Blend::Additive);
+                fb.line(px, py, x, y, rgb(120, 220, 255), fb.blend_mode);
             }
             prev = Some((x, y));
         }
@@ -250,7 +271,9 @@ impl Effect for Timescope {
         for y in 0..h {
             let si = y * VIS_POINTS / h;
             let v = f.data.spectrum[0][si];
-            fb.current[y * w + x] = rgb(v, (v as u16 * 3 / 4) as u8, 255 - v / 2);
+            let c = rgb(v, (v as u16 * 3 / 4) as u8, 255 - v / 2);
+            let i = y * w + x;
+            fb.current[i] = crate::blend::blend_pixel(fb.blend_mode, fb.current[i], c);
         }
         self.col = (self.col + 1) % w;
         RenderOut::NoSwap
@@ -282,11 +305,22 @@ impl Effect for BassSpin {
                 (cx + (a + 2.4).cos() * r, cy + (a + 2.4).sin() * r),
                 (cx + (a + 4.8).cos() * r, cy + (a + 4.8).sin() * r),
             ];
-            let col = if side == 0 { rgb(255, 80, 80) } else { rgb(80, 80, 255) };
+            let col = if side == 0 {
+                rgb(255, 80, 80)
+            } else {
+                rgb(80, 80, 255)
+            };
             for i in 0..3 {
                 let (x0, y0) = pts[i];
                 let (x1, y1) = pts[(i + 1) % 3];
-                fb.line(x0 as i32, y0 as i32, x1 as i32, y1 as i32, col, Blend::Additive);
+                fb.line(
+                    x0 as i32,
+                    y0 as i32,
+                    x1 as i32,
+                    y1 as i32,
+                    col,
+                    fb.blend_mode,
+                );
             }
         }
         RenderOut::NoSwap
@@ -304,7 +338,11 @@ pub struct DotGrid {
 
 impl Default for DotGrid {
     fn default() -> Self {
-        Self { spacing: 16, ox: 0.0, oy: 0.0 }
+        Self {
+            spacing: 16,
+            ox: 0.0,
+            oy: 0.0,
+        }
     }
 }
 
@@ -321,7 +359,7 @@ impl Effect for DotGrid {
         while y < h {
             let mut x = self.ox as usize;
             while x < w {
-                fb.plot(x as i32, y as i32, rgb(200, 200, 120), Blend::Additive);
+                fb.plot(x as i32, y as i32, rgb(200, 200, 120), fb.blend_mode);
                 x += sp;
             }
             y += sp;
@@ -346,7 +384,9 @@ impl Effect for SimpleSpectrum {
             let mag = f.data.spectrum[0][si] as usize * h / 256;
             for y in (h - mag.min(h))..h {
                 let t = (h - y) as u32 * 255 / h.max(1) as u32;
-                fb.current[y * w + x] = rgb(t as u8, (255 - t) as u8, 200);
+                let c = rgb(t as u8, (255 - t) as u8, 200);
+                let i = y * w + x;
+                fb.current[i] = crate::blend::blend_pixel(fb.blend_mode, fb.current[i], c);
             }
         }
         RenderOut::NoSwap
@@ -365,7 +405,11 @@ pub struct Interferences {
 
 impl Default for Interferences {
     fn default() -> Self {
-        Self { angle: 0.0, points: 3, distance: 8.0 }
+        Self {
+            angle: 0.0,
+            points: 3,
+            distance: 8.0,
+        }
     }
 }
 
@@ -387,8 +431,11 @@ impl Effect for Interferences {
                     let sy = y as i32 + dy;
                     if sx >= 0 && sy >= 0 && sx < w as i32 && sy < h as i32 {
                         let i = y * w + x;
-                        fb.current[i] =
-                            crate::blend::blend_pixel(Blend::Additive, fb.current[i], src[sy as usize * w + sx as usize]);
+                        fb.current[i] = crate::blend::blend_pixel(
+                            Blend::Additive,
+                            fb.current[i],
+                            src[sy as usize * w + sx as usize],
+                        );
                     }
                 }
             }
@@ -422,7 +469,14 @@ impl Effect for RotatingStars {
         for k in 0..5 {
             let (x0, y0) = pts[k];
             let (x1, y1) = pts[(k + 2) % 5];
-            fb.line(x0 as i32, y0 as i32, x1 as i32, y1 as i32, rgb(255, 255, 160), Blend::Additive);
+            fb.line(
+                x0 as i32,
+                y0 as i32,
+                x1 as i32,
+                y1 as i32,
+                rgb(255, 255, 160),
+                fb.blend_mode,
+            );
         }
         RenderOut::NoSwap
     }
@@ -440,7 +494,12 @@ pub struct MovingParticle {
 
 impl Default for MovingParticle {
     fn default() -> Self {
-        Self { x: 0.5, y: 0.5, vx: 0.013, vy: 0.009 }
+        Self {
+            x: 0.5,
+            y: 0.5,
+            vx: 0.013,
+            vy: 0.009,
+        }
     }
 }
 
@@ -465,7 +524,7 @@ impl Effect for MovingParticle {
         for dy in -r..=r {
             for dx in -r..=r {
                 if dx * dx + dy * dy <= r * r {
-                    fb.plot(px + dx, py + dy, rgb(255, 220, 120), Blend::Additive);
+                    fb.plot(px + dx, py + dy, rgb(255, 220, 120), fb.blend_mode);
                 }
             }
         }
@@ -498,7 +557,10 @@ impl std::fmt::Debug for DotFountain {
 
 impl Default for DotFountain {
     fn default() -> Self {
-        Self { parts: Vec::new(), rng: Rng(0x2468_ace0) }
+        Self {
+            parts: Vec::new(),
+            rng: Rng(0x2468_ace0),
+        }
     }
 }
 
@@ -535,7 +597,12 @@ impl Effect for DotFountain {
             let sx = cx + p.x * w * persp;
             let sy = cy + p.y * h * persp;
             let l = (p.life.clamp(0.0, 1.0) * 255.0) as u8;
-            fb.plot(sx as i32, sy as i32, rgb(l, (l as u16 * 2 / 3) as u8, 255), Blend::Additive);
+            fb.plot(
+                sx as i32,
+                sy as i32,
+                rgb(l, (l as u16 * 2 / 3) as u8, 255),
+                fb.blend_mode,
+            );
             p.life > 0.0 && p.y < 1.0
         });
         if self.parts.len() > 8000 {

@@ -16,6 +16,16 @@ fn fade() -> Component {
     Component::raw(3)
 }
 
+/// Set Render Mode (id 40): enabled, additive blend, line width 1. The engine's
+/// startup default is Replace (as in the original), so every bundled preset
+/// asks for the additive glow it was designed around explicitly.
+fn additive_render_mode() -> Component {
+    Component::Raw {
+        id: 40,
+        cfg: (0x8001_0001u32 as i32).to_le_bytes().to_vec(),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn scope(
     point: &str,
@@ -56,7 +66,7 @@ fn dmove(point: &str, frame: &str, init: &str, wrap: bool) -> Component {
 /// All bundled presets as `(file-stem, components)`. The stem is prefixed with a
 /// sort index so the picker lists them in a deliberate order.
 pub fn presets() -> Vec<(&'static str, Vec<Component>)> {
-    vec![
+    let mut all = vec![
         // Classic waveform line — flat when silent, lively with audio.
         (
             "01-oscilloscope",
@@ -161,7 +171,13 @@ pub fn presets() -> Vec<(&'static str, Vec<Component>)> {
                 dmove("d=d*1.04; r=r+0.015", "", "", true),
             ],
         ),
-    ]
+    ];
+    // The engine's startup render mode is Replace (as in the original), so
+    // every bundled preset requests its additive glow explicitly.
+    for (_, comps) in &mut all {
+        comps.insert(0, additive_render_mode());
+    }
+    all
 }
 
 #[cfg(test)]

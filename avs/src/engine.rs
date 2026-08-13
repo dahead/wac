@@ -7,7 +7,7 @@ use vis_api::VisData;
 
 use crate::beat::BeatDetector;
 use crate::effect::{Effect, EffectList, Frame};
-use crate::effects::{FadeOut, Superscope};
+use crate::effects::{FadeOut, SetRenderMode, Superscope};
 use crate::framebuffer::Framebuffer;
 
 #[derive(Debug)]
@@ -35,6 +35,11 @@ impl AvsEngine {
     /// oscilloscope (flat on silence) with trails — not the old time-driven spin.
     pub fn default_preset() -> EffectList {
         let mut list = EffectList::new();
+        list.push(Box::new(SetRenderMode {
+            enabled: true,
+            blend: crate::blend::Blend::Additive,
+            line_width: 1,
+        }));
         list.push(Box::new(FadeOut {
             amount: 16,
             target: 0,
@@ -60,9 +65,9 @@ impl AvsEngine {
     pub fn render(&mut self, data: &VisData, dt: f64) -> &[u32] {
         let is_beat = self.beat.update(data);
         self.time += dt;
-        // AVS's global line-blend ("render mode") defaults each frame; a Set
-        // Render Mode effect in the list overrides it for following draw effects.
-        self.fb.blend_mode = crate::blend::Blend::Additive;
+        // The global line-blend ("render mode") is persistent state, as in the
+        // original: a Set Render Mode effect re-asserts it each frame it runs,
+        // and presets without one inherit whatever was last set.
         let f = Frame {
             data,
             is_beat,
