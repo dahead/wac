@@ -155,6 +155,9 @@ pub(crate) fn sample_bilinear(src: &[u32], w: usize, h: usize, u: f32, v: f32, w
     out
 }
 
+/// The per-vertex source-UV grid, (MESH_X+1) × (MESH_Y+1), v=0 at the top.
+pub type UvGrid = [[(f32, f32); MESH_X + 1]; MESH_Y + 1];
+
 /// Run the warp: `per_pixel` over the mesh, then resample `src` into `dst`.
 /// `vars` must hold the post-`per_frame` state; the 10 warp variables are
 /// re-seeded from it for every vertex (per-pixel writes don't leak sideways).
@@ -169,6 +172,20 @@ pub fn run(
     data: &VisData,
     p: &WarpParams,
 ) {
+    let uvs = compute_uvs(w, h, vars, per_pixel, data, p);
+    rasterize(src, dst, w, h, &uvs, p);
+}
+
+/// Compute the warp mesh's source UVs (the original's ComputeGridAlphaValues
+/// pass). Also consumed by the motion-vector reverse-propagation lookup.
+pub fn compute_uvs(
+    w: usize,
+    h: usize,
+    vars: &mut Vars,
+    per_pixel: &Program,
+    data: &VisData,
+    p: &WarpParams,
+) -> Box<UvGrid> {
     // Frame-level values of the per-pixel-writable warp vars, restored before
     // each vertex's exec.
     let base = [
@@ -194,7 +211,7 @@ pub fn run(
     let texel_off = (0.5 / w as f64, 0.5 / h as f64);
 
     // Per-vertex UVs, (MESH_X+1) × (MESH_Y+1).
-    let mut uvs = [[(0f32, 0f32); MESH_X + 1]; MESH_Y + 1];
+    let mut uvs: Box<UvGrid> = Box::new([[(0f32, 0f32); MESH_X + 1]; MESH_Y + 1]);
     for (gy, row) in uvs.iter_mut().enumerate() {
         let fy = gy as f64 / MESH_Y as f64;
         for (gx, cell) in row.iter_mut().enumerate() {
@@ -217,19 +234,11 @@ pub fn run(
             *cell = vertex_uv(vars, xn, yu, rad, p, aspx, aspy, texel_off);
         }
     }
-
-    rasterize(src, dst, w, h, &uvs, p);
+    uvs
 }
 
 /// Rasterize each mesh cell: bilinear UV interpolation, bilinear sampling.
-fn rasterize(
-    src: &[u32],
-    dst: &mut [u32],
-    w: usize,
-    h: usize,
-    uvs: &[[(f32, f32); MESH_X + 1]; MESH_Y + 1],
-    p: &WarpParams,
-) {
+pub fn rasterize(src: &[u32], dst: &mut [u32], w: usize, h: usize, uvs: &UvGrid, p: &WarpParams) {
     let decay = ((p.decay.clamp(0.0, 1.0)) * 256.0) as u32;
     for gy in 0..MESH_Y {
         let y0 = gy * h / MESH_Y;

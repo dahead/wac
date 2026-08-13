@@ -81,7 +81,12 @@ cycling (`←`/`→`/`r`). Remaining, roughly in fidelity-impact order:
   original's repeated additive draws), the `fShader` corner wash, and the
   `brighten`/`darken`/`solarize`/`invert` blend-mode filters in original
   order; `darken_center` diamond drawn with the borders.
-- **Motion vectors.** `mv_*` grid overlay.
+- ~~Motion vectors.~~ Done: `motion.rs` ports DrawMotionVectors — the
+  `mv_x`×`mv_y` trail grid (fractional counts shift spacing, `mv_dx/dy`
+  offsets, `mv_l` length, 64×48 cap), each trail reverse-propagated through
+  the warp mesh's UV grid, stamped onto the pre-warp frame so the warp
+  drags the trails into the feedback. The nine `mv_*` vars are now
+  per-frame writable.
 - **Preset auto-switch + blending.** Timed soft cuts (`progress` currently
   approximates a 30s horizon), hard cuts on beat, and the blend-between-presets
   machinery.

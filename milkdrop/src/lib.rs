@@ -21,6 +21,7 @@ pub mod composite;
 pub mod custom_shape;
 pub mod custom_wave;
 pub mod engine;
+pub mod motion;
 pub mod plugin;
 pub mod preset;
 pub mod seed;

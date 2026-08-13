@@ -19,6 +19,7 @@ pub const PRESETS: &[(&str, &str)] = &[
          nWaveMode=2\n\
          bAdditiveWaves=1\n\
          bWaveThick=1\n\
+         mv_a=0\n\
          zoom=1.005\n\
          warp=0.35\n\
          per_frame_1=zoom = 1.002 + 0.025*bass_att;\n\
@@ -40,6 +41,13 @@ pub const PRESETS: &[(&str, &str)] = &[
          fWarpScale=1.5\n\
          nWaveMode=0\n\
          bAdditiveWaves=1\n\
+         nMotionVectorsX=8\n\
+         nMotionVectorsY=6\n\
+         mv_l=5\n\
+         mv_a=0.25\n\
+         mv_r=0.3\n\
+         mv_g=0.5\n\
+         mv_b=1.0\n\
          zoom=1.045\n\
          warp=0.12\n\
          wave_x=0.5\n\
@@ -65,6 +73,7 @@ pub const PRESETS: &[(&str, &str)] = &[
          nWaveMode=0\n\
          bAdditiveWaves=1\n\
          bWaveThick=1\n\
+         mv_a=0\n\
          ib_size=0.03\n\
          ib_a=0.4\n\
          per_frame_1=q1 = 0.5 + 0.5*sin(time*0.17);\n\
@@ -87,6 +96,7 @@ pub const PRESETS: &[(&str, &str)] = &[
          fWaveAlpha=0\n\
          fWarpAnimSpeed=1.2\n\
          fWarpScale=1.2\n\
+         mv_a=0\n\
          zoom=1.012\n\
          warp=0.18\n\
          per_frame_1=q1 = time*0.4;\n\

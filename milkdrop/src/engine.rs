@@ -8,6 +8,7 @@ use vis_api::VisData;
 use crate::composite;
 use crate::custom_shape::CustomShape;
 use crate::custom_wave::CustomWave;
+use crate::motion;
 use crate::preset::MilkPreset;
 use crate::vars::{AudioLevels, FrameInputs, Vars};
 use crate::warp::{self, MESH_X, MESH_Y, WarpParams};
@@ -153,7 +154,10 @@ impl MilkEngine {
         );
         vars.ctx.exec(&self.prog_frame, data);
 
-        // Warp the previous frame into the next one.
+        // Warp the previous frame into the next one. The UV mesh is computed
+        // first so the motion vectors can be stamped onto the pre-warp frame
+        // (the original draws them to VS0 before the warped blit) and get
+        // dragged into the feedback this same frame.
         let wp = WarpParams {
             anim_speed: self.preset.get("fwarpanimspeed", 1.0),
             scale: self.preset.get("fwarpscale", 1.0),
@@ -161,16 +165,25 @@ impl MilkEngine {
             decay: vars.get_named("decay"),
             wrap: vars.get_named("wrap") > 0.0,
         };
-        warp::run(
-            &self.prev,
-            &mut self.next,
+        let uvs = warp::compute_uvs(self.w, self.h, vars, &self.prog_pixel, data, &wp);
+        motion::draw(
+            &mut self.prev,
             self.w,
             self.h,
-            vars,
-            &self.prog_pixel,
-            data,
-            &wp,
+            &uvs,
+            &motion::MvParams {
+                x: vars.get_named("mv_x"),
+                y: vars.get_named("mv_y"),
+                dx: vars.get_named("mv_dx"),
+                dy: vars.get_named("mv_dy"),
+                l: vars.get_named("mv_l"),
+                r: vars.get_named("mv_r"),
+                g: vars.get_named("mv_g"),
+                b: vars.get_named("mv_b"),
+                a: vars.get_named("mv_a"),
+            },
         );
+        warp::rasterize(&self.prev, &mut self.next, self.w, self.h, &uvs, &wp);
 
         // Custom shapes first, then custom waves (the original draws shapes
         // first so the waves land on top), then the basic wave + borders.
