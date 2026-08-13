@@ -20,11 +20,12 @@ use std::path::Path;
 use crate::blend::Blend;
 use crate::effect::{Effect, EffectList};
 use crate::effects::{
-    BassSpin, BlitterFB, Blur, Brightness, Bump, ChannelShift, ClearScreen, ColorClip, ColorFade,
-    ColorModifier, ColorReduction, Comment, DotFountain, DotGrid, DotPlane, DynamicMovement,
-    DynamicShift, FadeOut, FastBright, Grain, Interferences, Interleave, Invert, Mirror, Mosaic,
-    Movement, MovingParticle, Multiplier, Nop, OneTone, OscRing, OscStar, RotatingStars,
-    RotoBlitter, Scatter, SetRenderMode, SimpleSpectrum, Starfield, Superscope, Timescope, Water,
+    BassSpin, BlitterFB, Blur, Brightness, BufferSave, Bump, ChannelShift, ClearScreen, ColorClip,
+    ColorFade, ColorModifier, ColorReduction, Comment, DotFountain, DotGrid, DotPlane,
+    DynamicMovement, DynamicShift, FadeOut, FastBright, Grain, Interferences, Interleave, Invert,
+    Mirror, Mosaic, Movement, MovingParticle, Multiplier, Nop, OneTone, OscRing, OscStar,
+    RotatingStars, RotoBlitter, Scatter, SetRenderMode, SimpleSpectrum, Starfield, Superscope,
+    Timescope, Water,
 };
 use crate::framebuffer::rgb;
 
@@ -210,7 +211,7 @@ fn build_builtin(id: i32, cfg: &[u8]) -> Option<Box<dyn Effect>> {
         15 => Some(parse_movement(cfg)),
         16 => Some(Box::new(Scatter::default())),
         17 => Some(Box::new(DotGrid::default())),
-        18 => Some(Box::new(Nop("Buffer Save"))),
+        18 => Some(Box::new(BufferSave::from_config(cfg))),
         19 => Some(Box::new(DotFountain::default())),
         20 => Some(Box::new(Water::default())),
         21 => Some(Box::new(Comment)),

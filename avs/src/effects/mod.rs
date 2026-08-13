@@ -7,6 +7,7 @@ mod color;
 mod movement;
 mod render;
 mod sim;
+mod stack;
 mod superscope;
 mod trans;
 pub use blit::{BlitterFB, RotoBlitter};
@@ -18,6 +19,7 @@ pub use render::{
     RotatingStars, SimpleSpectrum, Starfield, Timescope,
 };
 pub use sim::{Bump, Water};
+pub use stack::BufferSave;
 pub use superscope::Superscope;
 pub use trans::{
     ChannelShift, ColorClip, ColorFade, ColorReduction, DynamicShift, FastBright, Interleave,
@@ -32,7 +34,7 @@ pub(crate) fn cfg_ints(cfg: &[u8]) -> impl Iterator<Item = i32> + '_ {
 }
 
 /// A recognised-but-unrendered component (assets/engine-state effects we don't
-/// model yet: Picture, AVI, SVP, Text, Buffer Save, Custom BPM, Set Render
+/// model yet: Picture, AVI, SVP, Text, Custom BPM, Set Render
 /// Mode). Keeps the preset structure intact while doing nothing.
 #[derive(Debug)]
 pub struct Nop(pub &'static str);

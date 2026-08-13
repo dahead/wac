@@ -36,6 +36,42 @@ pub struct Framebuffer {
     /// Line width for draw effects — the width byte of the same global
     /// (`(g_line_blend_mode >> 16) & 0xff`), also set by Set Render Mode.
     pub line_width: u8,
+    /// The 8 global image buffers (AVS's `getGlobalBuffer` pool), used by
+    /// Buffer Save for cross-effect / cross-frame feedback. Persist like the
+    /// original globals — across frames and preset switches.
+    pub globals: GlobalBuffers,
+}
+
+/// AVS's `NBUF` — the number of global buffers.
+pub const NUM_GLOBAL_BUFFERS: usize = 8;
+
+/// The `getGlobalBuffer` pool: each slot is allocated (zeroed) on first use at
+/// the requested size, and thrown away when the size no longer matches.
+#[derive(Debug, Default)]
+pub struct GlobalBuffers {
+    bufs: [Option<(usize, usize, Vec<u32>)>; NUM_GLOBAL_BUFFERS],
+}
+
+impl GlobalBuffers {
+    /// `getGlobalBuffer(w, h, n, do_alloc)`: the buffer for slot `n` at `w`×`h`.
+    /// A slot whose stored size differs is discarded; when absent it is only
+    /// (re)created — zeroed — if `do_alloc` is set, else `None` (a restore
+    /// before any save is a no-op).
+    pub fn get(&mut self, w: usize, h: usize, n: usize, do_alloc: bool) -> Option<&mut [u32]> {
+        let slot = self.bufs.get_mut(n)?;
+        if let Some((bw, bh, _)) = slot
+            && (*bw != w || *bh != h)
+        {
+            *slot = None;
+        }
+        if slot.is_none() {
+            if !do_alloc {
+                return None;
+            }
+            *slot = Some((w, h, vec![0; w * h]));
+        }
+        slot.as_mut().map(|(_, _, b)| b.as_mut_slice())
+    }
 }
 
 impl Framebuffer {
@@ -48,6 +84,7 @@ impl Framebuffer {
             fbout: vec![0; n],
             blend_mode: crate::blend::Blend::Replace,
             line_width: 1,
+            globals: GlobalBuffers::default(),
         }
     }
 
