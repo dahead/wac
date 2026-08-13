@@ -45,10 +45,10 @@ if ($code -ne 0) { Write-Error "cargo build failed ($code)" }
 Write-Host ''
 Write-Host 'built:'
 Write-Host "  binary:      target\$profile\wac.exe"
-Write-Host "  vis plugin:  target\$profile\avs.dll"
+Write-Host "  vis plugins: target\$profile\avs.dll, target\$profile\milkdrop.dll"
 Write-Host ''
-Write-Host 'To load the visualizer, copy avs.dll into %APPDATA%\wac\vis\:'
-Write-Host "  Copy-Item target\$profile\avs.dll `"`$env:APPDATA\wac\vis\`""
+Write-Host 'To load the visualizers, copy the plugin DLLs into %APPDATA%\wac\vis\:'
+Write-Host "  Copy-Item target\$profile\avs.dll,target\$profile\milkdrop.dll `"`$env:APPDATA\wac\vis\`""
 Write-Host ''
 Write-Host 'AVS presets live in avs\presets\ (committed). They self-seed into'
 Write-Host '%APPDATA%\wac\vis\avs\presets\ on first run; regenerate them after'

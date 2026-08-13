@@ -50,13 +50,15 @@ impl VisHost {
     }
 
     /// Load every native plugin library in `dir`. Missing dir / bad plugins are
-    /// skipped. The first plugin loaded becomes active.
+    /// skipped. The first plugin loaded becomes active — paths are sorted so
+    /// that pick is deterministic (`read_dir` order is not).
     pub fn load_dir(&mut self, dir: &Path) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
         };
-        for entry in entries.flatten() {
-            let path = entry.path();
+        let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for path in paths {
             if path
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case(PLUGIN_EXT))

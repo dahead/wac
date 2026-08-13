@@ -44,6 +44,40 @@ is polish, fidelity, or platform follow-up.
   original's static per-pixel `trans_tab` — all 24 built-in modes, custom EEL
   run per pixel, subpixel BLEND4, source-mapped translate.)
 
+## MilkDrop visualizer (new `milkdrop/` crate — phase 1 shipped)
+
+Phase 1 (done): the `.milk` parser, the shared `eel` crate (extracted from
+`avs/`), the warp/decay feedback core (per-vertex `per_pixel` EEL on a 32×24
+mesh, bilinear resample), basic wave modes, inner/outer borders, `q1..q8`,
+bass/mid/treb(+`_att`) levels, gamma composite, three bundled presets, preset
+cycling (`←`/`→`/`r`). Remaining, roughly in fidelity-impact order:
+
+- **Custom waves & shapes.** `wavecode_N_*` / `shapecode_N_*` blocks with their
+  own init/per-frame(/per-point) code and `t1..t8` — most classic presets use
+  them heavily.
+- **Verify the warp transform against the MilkDrop source.** The four-phase
+  ripple constants, zoom2 curve, aspect/`rad`/`ang` conventions, and the
+  `wave_y` flip were ported from documentation/memory; diff against
+  `milkdropfs.cpp`/`plugin.cpp` and make them bit-faithful.
+- **Remaining wave modes (2–7 proper).** Only circle/oscilloscope/x-y are real
+  shapes so far; the rest alias to those.
+- **Video echo + composite effects.** `echo_zoom/alpha/orient`, and the
+  `brighten`/`darken`/`solarize`/`invert`/`darken_center` post effects (vars
+  already exist, engine ignores them).
+- **Motion vectors.** `mv_*` grid overlay.
+- **Preset auto-switch + blending.** Timed soft cuts (`progress` currently
+  approximates a 30s horizon), hard cuts on beat, and the blend-between-presets
+  machinery.
+- **On-screen preset picker.** The AVS plugin has one (Tab); needs a shared or
+  copied bitmap font.
+- **Host-side plugin picker.** With two vis plugins installed, the host
+  activates the alphabetically-first (`libavs.so`). No UI to switch at runtime
+  yet — needs a settings-panel row or vis-window key.
+- **MilkDrop 2 (`.milk` with HLSL `warp_1=`/`comp_1=` shaders).** Would need a
+  shader translation layer (or wgpu port); explicitly out of phase scope.
+- **Beat detection.** MilkDrop's own beat logic for hard cuts (the host's
+  `is_beat` equivalent isn't part of `VisData`).
+
 ## Visualizer polish (wac's built-in spectrum/scope)
 
 - **Oscilloscope line interpolation.** `visualizer_sprites` (`VizMode::Scope` in

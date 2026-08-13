@@ -1,0 +1,22 @@
+[package]
+name = "milkdrop"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+# Built as a wac visualization plugin (loaded via libloading), plus an rlib so
+# tests can exercise the engine directly — same shape as the `avs` crate.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+vis-api = { workspace = true }
+eel = { workspace = true }
+raw-window-handle = { workspace = true }
+softbuffer = { workspace = true }
+tracing = { workspace = true }
+
+[lints]
+workspace = true

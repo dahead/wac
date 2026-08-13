@@ -363,6 +363,7 @@ name = "avs"
 version = "0.1.0"
 dependencies = [
  "byteorder",
+ "eel",
  "image",
  "raw-window-handle",
  "softbuffer",
@@ -814,6 +815,13 @@ name = "dtor"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "edf234dd1594d6dd434a8fb8cada51ddbbc593e40e4a01556a0b31c62da2775b"
+
+[[package]]
+name = "eel"
+version = "0.1.0"
+dependencies = [
+ "vis-api",
+]
 
 [[package]]
 name = "endi"
@@ -1592,6 +1600,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
 dependencies = [
  "autocfg",
+]
+
+[[package]]
+name = "milkdrop"
+version = "0.1.0"
+dependencies = [
+ "eel",
+ "raw-window-handle",
+ "softbuffer",
+ "tracing",
+ "vis-api",
 ]
 
 [[package]]

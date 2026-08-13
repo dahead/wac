@@ -29,8 +29,9 @@ rm -rf "$stage"
 mkdir -p "$stage/skins" "$stage/vis"
 
 cp target/release/wac "$stage/"
-# Visualizer plugin (AVS) — beside the binary so the app auto-loads it.
+# Visualizer plugins (AVS + MilkDrop) — beside the binary so the app auto-loads them.
 [[ -f "target/release/libavs.$dylib" ]] && cp "target/release/libavs.$dylib" "$stage/vis/"
+[[ -f "target/release/libmilkdrop.$dylib" ]] && cp "target/release/libmilkdrop.$dylib" "$stage/vis/"
 # Bundled AVS presets (also self-seeded on first run).
 if compgen -G 'avs/presets/*.avs' >/dev/null; then
     mkdir -p "$stage/vis/avs/presets"

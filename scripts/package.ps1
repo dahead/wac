@@ -34,6 +34,8 @@ Copy-Item target\release\wac.exe $stage\
 # into %APPDATA%\wac\vis\ where the app loads vis plugins from.
 $vis = 'target\release\avs.dll'
 if (Test-Path $vis) { Copy-Item $vis $stage\vis\ }
+$vis2 = 'target\release\milkdrop.dll'
+if (Test-Path $vis2) { Copy-Item $vis2 $stage\vis\ }
 # Bundled AVS presets -> vis\avs\presets\ (the app also self-seeds these on first
 # run, but shipping them makes the files visible and editable).
 if (Test-Path avs\presets) {

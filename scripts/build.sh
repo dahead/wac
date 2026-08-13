@@ -30,10 +30,10 @@ cargo build $flag --workspace
 echo
 echo "built:"
 echo "  binary:      target/$profile/wac"
-echo "  vis plugin:  target/$profile/libavs.so"
+echo "  vis plugins: target/$profile/libavs.so, target/$profile/libmilkdrop.so"
 echo
-echo "To load the visualizer, copy libavs.so into ~/.config/wac/vis/:"
-echo "  mkdir -p ~/.config/wac/vis && cp target/$profile/libavs.so ~/.config/wac/vis/"
+echo "To load the visualizers, copy the plugin .so files into ~/.config/wac/vis/:"
+echo "  mkdir -p ~/.config/wac/vis && cp target/$profile/lib{avs,milkdrop}.so ~/.config/wac/vis/"
 echo
 echo "AVS presets live in avs/presets/ (committed). They self-seed into"
 echo "~/.config/wac/vis/avs/presets/ on first run; regenerate them after editing"

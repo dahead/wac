@@ -1,0 +1,288 @@
+//! The wac visualization-plugin entry point: a [`MilkPlugin`] implementing
+//! [`vis_api::VisPlugin`], presenting the engine's framebuffer through a
+//! `softbuffer` surface over the host-provided window (same shape as the AVS
+//! plugin, minus the on-screen picker — preset cycling only, for now).
+
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use raw_window_handle::{
+    DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
+    RawWindowHandle, WindowHandle,
+};
+use softbuffer::{Context, Surface};
+use vis_api::{VisData, VisInput, VisPlugin};
+
+use crate::engine::MilkEngine;
+use crate::{preset, seed};
+
+/// Owns a [`RawWindowHandle`] and hands out borrowed [`WindowHandle`]s. Valid
+/// only while the host's window lives — guaranteed by the [`VisPlugin`] contract.
+struct WinWrap(RawWindowHandle);
+impl HasWindowHandle for WinWrap {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        // SAFETY: the host guarantees the window outlives this plugin and calls
+        // `quit` (dropping our surface) before destroying it.
+        Ok(unsafe { WindowHandle::borrow_raw(self.0) })
+    }
+}
+
+struct DispWrap(RawDisplayHandle);
+impl HasDisplayHandle for DispWrap {
+    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+        // SAFETY: as above — the display outlives the plugin.
+        Ok(unsafe { DisplayHandle::borrow_raw(self.0) })
+    }
+}
+
+/// The MilkDrop visualization plugin.
+pub struct MilkPlugin {
+    engine: MilkEngine,
+    // `_context` must outlive `surface`; both are dropped together in `quit`.
+    surface: Option<Surface<DispWrap, WinWrap>>,
+    _context: Option<Context<DispWrap>>,
+    presets_dir: PathBuf,
+    /// Sorted `.milk` paths relative to `presets_dir` (refreshed on `init`).
+    preset_names: Vec<String>,
+    /// Index into `preset_names` of the loaded preset, if any.
+    current: Option<usize>,
+    /// xorshift64 state for `Random` (perturbed by wall-clock on `init`).
+    rng: u64,
+    w: u32,
+    h: u32,
+    last: Instant,
+}
+
+impl std::fmt::Debug for MilkPlugin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MilkPlugin")
+            .field("w", &self.w)
+            .field("h", &self.h)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for MilkPlugin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MilkPlugin {
+    pub fn new() -> Self {
+        Self {
+            engine: MilkEngine::new(1, 1),
+            surface: None,
+            _context: None,
+            presets_dir: default_presets_dir(),
+            preset_names: Vec::new(),
+            current: None,
+            rng: 0x2545_F491_4F6C_DD1D,
+            w: 1,
+            h: 1,
+            last: Instant::now(),
+        }
+    }
+
+    /// Re-scan `presets_dir` recursively for `.milk` files (relative paths,
+    /// sorted). Depth-capped against symlink cycles.
+    fn refresh_presets(&mut self) {
+        fn walk(dir: &Path, base: &Path, depth: u32, names: &mut Vec<String>) {
+            if depth > 8 {
+                return;
+            }
+            let Ok(rd) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, base, depth + 1, names);
+                } else if p
+                    .extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case("milk"))
+                    && let Ok(rel) = p.strip_prefix(base)
+                    && let Some(name) = rel.to_str()
+                {
+                    names.push(name.to_string());
+                }
+            }
+        }
+        let mut names = Vec::new();
+        walk(&self.presets_dir, &self.presets_dir, 0, &mut names);
+        names.sort();
+        self.preset_names = names;
+    }
+
+    /// Load the preset at `preset_names[i]`, updating `current`.
+    fn load_index(&mut self, i: usize) {
+        let Some(name) = self.preset_names.get(i).cloned() else {
+            return;
+        };
+        let path = self.presets_dir.join(&name);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => match self.engine.set_preset(preset::parse(&text)) {
+                Ok(()) => self.current = Some(i),
+                Err(e) => tracing::warn!("milkdrop: preset {name} failed to compile: {e}"),
+            },
+            Err(e) => tracing::warn!("milkdrop: failed to read preset {name}: {e}"),
+        }
+    }
+
+    /// Move the loaded preset by `delta` (wrapping).
+    fn cycle(&mut self, delta: isize) {
+        let n = self.preset_names.len();
+        if n == 0 {
+            return;
+        }
+        let cur = self.current.unwrap_or(0) as isize;
+        let next = (cur + delta).rem_euclid(n as isize) as usize;
+        self.load_index(next);
+    }
+
+    /// Load a random preset (different from the current one when possible).
+    fn random(&mut self) {
+        let n = self.preset_names.len();
+        if n == 0 {
+            return;
+        }
+        // xorshift64
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        let mut idx = (self.rng % n as u64) as usize;
+        if n > 1 && Some(idx) == self.current {
+            idx = (idx + 1) % n;
+        }
+        self.load_index(idx);
+    }
+}
+
+/// `~/.config/wac/vis/milkdrop/presets` (or the platform equivalent).
+fn default_presets_dir() -> PathBuf {
+    let base = if cfg!(windows) {
+        std::env::var_os("APPDATA").map(PathBuf::from)
+    } else if cfg!(target_os = "macos") {
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support"))
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+    };
+    base.unwrap_or_default().join("wac/vis/milkdrop/presets")
+}
+
+impl VisPlugin for MilkPlugin {
+    fn name(&self) -> &str {
+        "MilkDrop"
+    }
+
+    fn init(
+        &mut self,
+        window: RawWindowHandle,
+        display: RawDisplayHandle,
+        width: u32,
+        height: u32,
+    ) {
+        self.w = width.max(1);
+        self.h = height.max(1);
+        self.engine.resize(self.w as usize, self.h as usize);
+        seed::seed_dir(&self.presets_dir);
+        self.refresh_presets();
+        if let Ok(d) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+            self.rng ^= d.as_nanos() as u64 | 1;
+        }
+        // Start on the first preset from disk (the engine boots on the
+        // built-in copy of the first bundled one anyway).
+        if !self.preset_names.is_empty() {
+            self.load_index(0);
+        }
+        match Context::new(DispWrap(display)) {
+            Ok(ctx) => match Surface::new(&ctx, WinWrap(window)) {
+                Ok(mut surf) => {
+                    let _ = surf.resize(
+                        NonZeroU32::new(self.w).unwrap(),
+                        NonZeroU32::new(self.h).unwrap(),
+                    );
+                    self.surface = Some(surf);
+                    self._context = Some(ctx);
+                }
+                Err(e) => tracing::error!("milkdrop: softbuffer surface: {e}"),
+            },
+            Err(e) => tracing::error!("milkdrop: softbuffer context: {e}"),
+        }
+        self.last = Instant::now();
+    }
+
+    fn resize(&mut self, width: u32, height: u32) {
+        self.w = width.max(1);
+        self.h = height.max(1);
+        self.engine.resize(self.w as usize, self.h as usize);
+        if let Some(surf) = &mut self.surface {
+            let _ = surf.resize(
+                NonZeroU32::new(self.w).unwrap(),
+                NonZeroU32::new(self.h).unwrap(),
+            );
+        }
+    }
+
+    fn render(&mut self, data: &VisData) {
+        let now = Instant::now();
+        let dt = (now - self.last).as_secs_f64().min(0.1);
+        self.last = now;
+        let pixels = self.engine.render(data, dt);
+        if let Some(surf) = &mut self.surface
+            && let Ok(mut buf) = surf.buffer_mut()
+        {
+            let n = buf.len().min(pixels.len());
+            buf[..n].copy_from_slice(&pixels[..n]);
+            let _ = buf.present();
+        }
+    }
+
+    fn presets(&self) -> Vec<String> {
+        self.preset_names.clone()
+    }
+
+    fn load_preset(&mut self, name: &str) -> bool {
+        let path = self.presets_dir.join(name);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => match self.engine.set_preset(preset::parse(&text)) {
+                Ok(()) => {
+                    self.current = self.preset_names.iter().position(|n| n == name);
+                    true
+                }
+                Err(e) => {
+                    tracing::warn!("milkdrop: preset {name} failed to compile: {e}");
+                    false
+                }
+            },
+            Err(e) => {
+                tracing::warn!("milkdrop: failed to read preset {name}: {e}");
+                false
+            }
+        }
+    }
+
+    fn input(&mut self, ev: VisInput) {
+        match ev {
+            VisInput::Next => self.cycle(1),
+            VisInput::Prev => self.cycle(-1),
+            VisInput::Random => self.random(),
+            // No on-screen picker yet.
+            _ => {}
+        }
+    }
+
+    fn current_preset(&self) -> Option<String> {
+        self.current.and_then(|i| self.preset_names.get(i).cloned())
+    }
+
+    fn quit(&mut self) {
+        // Drop the surface (and its borrowed window handle) before the host
+        // destroys the window.
+        self.surface = None;
+        self._context = None;
+    }
+}
