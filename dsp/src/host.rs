@@ -16,9 +16,11 @@ const PLUGIN_EXT: &str = "dylib";
 #[cfg(all(unix, not(target_os = "macos")))]
 const PLUGIN_EXT: &str = "so";
 
-/// Symbol that `export_plugin!` defines in a plugin cdylib.
+/// Symbols that `export_plugin!` defines in a plugin cdylib.
 const CREATE_SYMBOL: &[u8] = b"wac_dsp_create";
+const ABI_SYMBOL: &[u8] = b"wac_dsp_abi_version";
 type CreateFn = unsafe extern "C" fn() -> *mut core::ffi::c_void;
+type AbiFn = unsafe extern "C" fn() -> u32;
 
 struct Slot {
     plugin: Box<dyn DspPlugin>,
@@ -151,11 +153,30 @@ impl DspHost {
 /// a `*mut Box<dyn DspPlugin>` produced by [`crate::export_plugin!`] in a library
 /// built against this exact `dsp` crate and toolchain. Loading arbitrary native
 /// code is inherently unsafe; the user controls the plugin directory.
-unsafe fn load_plugin(path: &Path) -> Result<(Library, Box<dyn DspPlugin>), libloading::Error> {
+unsafe fn load_plugin(path: &Path) -> Result<(Library, Box<dyn DspPlugin>), String> {
     // SAFETY: caller's contract; the file is a user-provided native library.
-    let lib = unsafe { Library::new(path)? };
+    let lib = unsafe { Library::new(path) }.map_err(|e| e.to_string())?;
+    // ABI handshake first: a plugin built against a different `DspPlugin`
+    // shape segfaults through its vtable instead of failing cleanly. A missing
+    // version symbol means a pre-handshake build — equally unloadable.
+    // SAFETY: symbol resolved by name; type matches `export_plugin!`'s handshake.
+    let abi: Symbol<AbiFn> = unsafe { lib.get(ABI_SYMBOL) }.map_err(|_| {
+        format!(
+            "no ABI version symbol — built against an old dsp crate; rebuild it \
+             (host speaks v{})",
+            crate::DSP_ABI_VERSION
+        )
+    })?;
+    // SAFETY: symbol resolved by name; signature per `export_plugin!`.
+    let version = unsafe { abi() };
+    if version != crate::DSP_ABI_VERSION {
+        return Err(format!(
+            "ABI version mismatch: plugin v{version}, host v{} — rebuild the plugin",
+            crate::DSP_ABI_VERSION
+        ));
+    }
     // SAFETY: symbol resolved by name; type matches `export_plugin!`'s signature.
-    let create: Symbol<CreateFn> = unsafe { lib.get(CREATE_SYMBOL)? };
+    let create: Symbol<CreateFn> = unsafe { lib.get(CREATE_SYMBOL) }.map_err(|e| e.to_string())?;
     // SAFETY: `create` returns a `*mut Box<dyn DspPlugin>` per the macro contract.
     let plugin = unsafe {
         let raw = create() as *mut Box<dyn DspPlugin>;

@@ -18,6 +18,20 @@
 
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 
+/// ABI version of this plugin boundary. The host refuses to load a plugin
+/// whose compiled-in version differs (or that exports no version symbol at
+/// all — pre-versioning builds), because a vtable mismatch is a guaranteed
+/// segfault, not a graceful error.
+///
+/// **Bump this whenever the boundary changes shape**: any edit to the
+/// [`VisPlugin`] trait (methods added/removed/reordered/resignatured),
+/// [`VisData`], [`VisInput`], or a `raw-window-handle` version bump.
+///
+/// (History: version 1 was the initial Jun-2026 trait; version 2 added preset
+/// management + input routing. A stale v1 `libavs.so` crashed the host in
+/// `current_preset()` — the bug this constant exists to prevent.)
+pub const VIS_ABI_VERSION: u32 = 2;
+
 /// Number of points per channel in each of the spectrum/waveform arrays —
 /// Winamp's fixed `visData` width.
 pub const VIS_POINTS: usize = 576;
@@ -151,7 +165,10 @@ pub trait VisPlugin {
 ///
 /// `$ctor` is an expression evaluating to a value implementing [`VisPlugin`].
 /// Generates the `wac_vis_create` C entry point the host's loader expects
-/// (mirrors `dsp`'s `export_plugin!`).
+/// (mirrors `dsp`'s `export_plugin!`), plus `wac_vis_abi_version`, which bakes
+/// [`VIS_ABI_VERSION`] into the cdylib so the host can reject a plugin built
+/// against an incompatible boundary instead of segfaulting through a stale
+/// vtable.
 #[macro_export]
 macro_rules! export_vis_plugin {
     ($ctor:expr) => {
@@ -160,6 +177,12 @@ macro_rules! export_vis_plugin {
         pub extern "C" fn wac_vis_create() -> *mut ::core::ffi::c_void {
             let plugin: ::std::boxed::Box<dyn $crate::VisPlugin> = ::std::boxed::Box::new($ctor);
             ::std::boxed::Box::into_raw(::std::boxed::Box::new(plugin)) as *mut ::core::ffi::c_void
+        }
+
+        /// C-ABI handshake: the `vis-api` ABI version this plugin was built against.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn wac_vis_abi_version() -> u32 {
+            $crate::VIS_ABI_VERSION
         }
     };
 }

@@ -20,9 +20,11 @@ const PLUGIN_EXT: &str = "dylib";
 #[cfg(all(unix, not(target_os = "macos")))]
 const PLUGIN_EXT: &str = "so";
 
-/// Symbol that `export_vis_plugin!` defines in a plugin cdylib.
+/// Symbols that `export_vis_plugin!` defines in a plugin cdylib.
 const CREATE_SYMBOL: &[u8] = b"wac_vis_create";
+const ABI_SYMBOL: &[u8] = b"wac_vis_abi_version";
 type CreateFn = unsafe extern "C" fn() -> *mut core::ffi::c_void;
+type AbiFn = unsafe extern "C" fn() -> u32;
 
 /// The loaded visualization plugins, with one currently active.
 #[derive(Default)]
@@ -95,12 +97,34 @@ impl VisHost {
 
 /// # Safety
 /// `path` must be a cdylib built with `export_vis_plugin!` against this exact
-/// `vis-api` crate / `raw-window-handle` version / Rust toolchain.
-unsafe fn load_plugin(path: &Path) -> Result<(Library, Box<dyn VisPlugin>), libloading::Error> {
+/// `vis-api` crate / `raw-window-handle` version / Rust toolchain. The ABI
+/// handshake below catches version drift, but cannot catch a different
+/// toolchain at the same version.
+unsafe fn load_plugin(path: &Path) -> Result<(Library, Box<dyn VisPlugin>), String> {
     // SAFETY: caller's contract; the file is a user-provided native library.
-    let lib = unsafe { Library::new(path)? };
+    let lib = unsafe { Library::new(path) }.map_err(|e| e.to_string())?;
+    // ABI handshake first: constructing a trait object from a plugin built
+    // against a different `VisPlugin` shape is a guaranteed segfault (a stale
+    // plugin once crashed the host inside `current_preset()`). A missing
+    // version symbol means a pre-handshake build — equally unloadable.
+    // SAFETY: symbol resolved by name; type matches `export_vis_plugin!`'s handshake.
+    let abi: Symbol<AbiFn> = unsafe { lib.get(ABI_SYMBOL) }.map_err(|_| {
+        format!(
+            "no ABI version symbol — built against an old vis-api; rebuild it \
+             (host speaks v{})",
+            vis_api::VIS_ABI_VERSION
+        )
+    })?;
+    // SAFETY: symbol resolved by name; signature per `export_vis_plugin!`.
+    let version = unsafe { abi() };
+    if version != vis_api::VIS_ABI_VERSION {
+        return Err(format!(
+            "ABI version mismatch: plugin v{version}, host v{} — rebuild the plugin",
+            vis_api::VIS_ABI_VERSION
+        ));
+    }
     // SAFETY: symbol resolved by name; type matches `export_vis_plugin!`.
-    let create: Symbol<CreateFn> = unsafe { lib.get(CREATE_SYMBOL)? };
+    let create: Symbol<CreateFn> = unsafe { lib.get(CREATE_SYMBOL) }.map_err(|e| e.to_string())?;
     // SAFETY: `create` returns a `*mut Box<dyn VisPlugin>` per the macro contract.
     let plugin = unsafe {
         let raw = create() as *mut Box<dyn VisPlugin>;

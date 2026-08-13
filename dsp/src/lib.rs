@@ -92,10 +92,18 @@ pub trait DspPlugin: Send {
     }
 }
 
+/// ABI version of the DSP plugin boundary. The host refuses plugins whose
+/// compiled-in version differs (or that export no version symbol — older
+/// builds): a `DspPlugin` vtable mismatch segfaults, it doesn't error.
+/// **Bump on any change** to the [`DspPlugin`] trait or [`Param`].
+pub const DSP_ABI_VERSION: u32 = 2;
+
 /// Export a `DspPlugin` from a cdylib as a loadable wac plugin.
 ///
 /// `$ctor` is an expression evaluating to a value implementing [`DspPlugin`].
-/// Generates the `wac_dsp_create` C entry point the [`DspHost`] loader expects.
+/// Generates the `wac_dsp_create` C entry point the [`DspHost`] loader expects,
+/// plus `wac_dsp_abi_version`, which bakes [`DSP_ABI_VERSION`] into the cdylib
+/// so the host can reject an incompatible plugin instead of crashing.
 #[macro_export]
 macro_rules! export_plugin {
     ($ctor:expr) => {
@@ -104,6 +112,12 @@ macro_rules! export_plugin {
         pub extern "C" fn wac_dsp_create() -> *mut ::core::ffi::c_void {
             let plugin: ::std::boxed::Box<dyn $crate::DspPlugin> = ::std::boxed::Box::new($ctor);
             ::std::boxed::Box::into_raw(::std::boxed::Box::new(plugin)) as *mut ::core::ffi::c_void
+        }
+
+        /// C-ABI handshake: the `dsp` ABI version this plugin was built against.
+        #[unsafe(no_mangle)]
+        pub extern "C" fn wac_dsp_abi_version() -> u32 {
+            $crate::DSP_ABI_VERSION
         }
     };
 }
