@@ -117,7 +117,7 @@ fn vertex_uv(
 
 /// Bilinearly sample `src` (w×h, `0x00RRGGBB`) at texel-space (`u*w`, `v*h`),
 /// wrapping or clamping according to `wrap`.
-fn sample(src: &[u32], w: usize, h: usize, u: f32, v: f32, wrap: bool) -> u32 {
+pub(crate) fn sample_bilinear(src: &[u32], w: usize, h: usize, u: f32, v: f32, wrap: bool) -> u32 {
     let fx = u * w as f32 - 0.5;
     let fy = v * h as f32 - 0.5;
     let x0 = fx.floor();
@@ -250,7 +250,7 @@ fn rasterize(
                     let tx = (px - x0) as f32 / (x1 - x0).max(1) as f32;
                     let u = ul + (ur - ul) * tx;
                     let v = vl + (vr - vl) * tx;
-                    let c = sample(src, w, h, u, v, p.wrap);
+                    let c = sample_bilinear(src, w, h, u, v, p.wrap);
                     // decay fade in 8.8 fixed point, per channel.
                     let r = (((c >> 16) & 0xff) * decay) >> 8;
                     let g = (((c >> 8) & 0xff) * decay) >> 8;

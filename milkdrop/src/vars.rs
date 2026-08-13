@@ -187,6 +187,26 @@ impl Vars {
     }
 }
 
+/// The read-only per-frame inputs shared with the custom-wave/shape EEL
+/// contexts (each has its own variable registry, seeded from these every
+/// frame, exactly like the original's per-wave NSEEL VMs).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FrameInputs {
+    pub time: f64,
+    pub fps: f64,
+    pub frame: f64,
+    pub progress: f64,
+    pub bass: f64,
+    pub mid: f64,
+    pub treb: f64,
+    pub bass_att: f64,
+    pub mid_att: f64,
+    pub treb_att: f64,
+    /// The main context's `q1..q8` as of *after* the preset's `per_frame`
+    /// code ran (that's what the original copies into each wave/shape VM).
+    pub q: [f64; 8],
+}
+
 /// Bass/mid/treb levels derived from the host's 576-point spectrum, normalized
 /// so each hovers around 1.0 (MilkDrop convention), plus attenuated (smoothed)
 /// versions.

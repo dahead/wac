@@ -10,11 +10,15 @@
 //! scalar defaults plus `per_frame_init_N=` / `per_frame_N=` / `per_pixel_N=`
 //! equation lines, interpreted by the shared [`eel`] crate.
 //!
-//! **Scope (phase 1):** the warp/composite core, basic wave modes, inner/outer
-//! borders, and `q1..q8`. Not yet ported: custom waves/shapes (`wavecode_`/
-//! `shapecode_`), video echo, motion vectors, preset blending, and MilkDrop 2's
-//! HLSL shaders (`warp_1=`/`comp_1=` blocks are ignored).
+//! **Scope:** the warp/composite core (verified against the original
+//! milkdropfs.cpp), basic wave modes, inner/outer borders, `q1..q8`, and
+//! custom waves/shapes (`wavecode_`/`shapecode_` with their own EEL contexts
+//! and `t1..t8`). Not yet ported: video echo, motion vectors, preset
+//! blending, and MilkDrop 2's HLSL shaders (`warp_1=`/`comp_1=` blocks are
+//! ignored).
 
+pub mod custom_shape;
+pub mod custom_wave;
 pub mod engine;
 pub mod plugin;
 pub mod preset;

@@ -5,8 +5,10 @@
 use eel::Program;
 use vis_api::VisData;
 
+use crate::custom_shape::CustomShape;
+use crate::custom_wave::CustomWave;
 use crate::preset::MilkPreset;
-use crate::vars::{AudioLevels, Vars};
+use crate::vars::{AudioLevels, FrameInputs, Vars};
 use crate::warp::{self, MESH_X, MESH_Y, WarpParams};
 use crate::wave::{self, Borders, WaveParams};
 
@@ -23,6 +25,10 @@ pub struct MilkEngine {
     preset: MilkPreset,
     prog_frame: Program,
     prog_pixel: Program,
+    /// Enabled `wavecode_N` / `shapecode_N` blocks, each with its own EEL
+    /// context (built at preset load).
+    custom_waves: Vec<CustomWave>,
+    custom_shapes: Vec<CustomShape>,
     levels: AudioLevels,
     /// Seconds since the preset loaded (drives `time` and the warp clock).
     time: f64,
@@ -55,6 +61,8 @@ impl MilkEngine {
             preset: MilkPreset::default(),
             prog_frame: empty.clone(),
             prog_pixel: empty,
+            custom_waves: Vec::new(),
+            custom_shapes: Vec::new(),
             levels: AudioLevels::default(),
             time: 0.0,
             frame_count: 0,
@@ -86,6 +94,32 @@ impl MilkEngine {
         seed_inputs(&mut vars, &self.levels, self.w, self.h, 0.0, 60.0, 0);
         vars.ctx.exec(&prog_init, &VisData::default());
         vars.capture_q_init();
+
+        // Custom waves/shapes: their init code runs now (like the original's
+        // RecompileExpressions at load), seeing the post-init q values.
+        let load_inputs = FrameInputs {
+            fps: 60.0,
+            bass: 1.0,
+            mid: 1.0,
+            treb: 1.0,
+            bass_att: 1.0,
+            mid_att: 1.0,
+            treb_att: 1.0,
+            q: vars.q_init,
+            ..FrameInputs::default()
+        };
+        self.custom_waves = preset
+            .waves
+            .iter()
+            .filter(|c| c.enabled)
+            .map(|c| CustomWave::new(c, &load_inputs))
+            .collect();
+        self.custom_shapes = preset
+            .shapes
+            .iter()
+            .filter(|c| c.enabled)
+            .map(|c| CustomShape::new(c, &load_inputs))
+            .collect();
 
         self.vars = vars;
         self.preset = preset;
@@ -137,7 +171,31 @@ impl MilkEngine {
             &wp,
         );
 
+        // Custom shapes first, then custom waves (the original draws shapes
+        // first so the waves land on top), then the basic wave + borders.
+        let inputs = FrameInputs {
+            time: self.time,
+            fps: 1.0 / dt,
+            frame: self.frame_count as f64,
+            progress: (self.time / 30.0).clamp(0.0, 1.0),
+            bass: self.levels.bass(),
+            mid: self.levels.mid(),
+            treb: self.levels.treb(),
+            bass_att: self.levels.bass_att(),
+            mid_att: self.levels.mid_att(),
+            treb_att: self.levels.treb_att(),
+            q: std::array::from_fn(|i| self.vars.ctx.get(self.vars.q[i])),
+        };
+        for s in &mut self.custom_shapes {
+            s.draw(&mut self.next, self.w, self.h, data, &inputs);
+        }
+        let wave_scale = self.preset.get("fwavescale", 1.0);
+        for cw in &mut self.custom_waves {
+            cw.draw(&mut self.next, self.w, self.h, data, &inputs, wave_scale);
+        }
+
         // Waveform + borders on top.
+        let vars = &mut self.vars;
         let wave_p = WaveParams {
             mode: vars.get_named("wave_mode") as i32,
             x: vars.get_named("wave_x"),
@@ -267,6 +325,87 @@ mod tests {
             crate::preset::parse("per_frame_init_1=q1=0.25\nper_frame_1=zoom=q1+1;\nzoom=1.0\n");
         e.set_preset(p).unwrap();
         assert_eq!(e.vars.q_init[0], 0.25);
+    }
+
+    #[test]
+    fn custom_shape_draws_and_reads_q() {
+        // A shape whose per-frame code depends on q1 (set in the preset's
+        // init): 4 instances of a solid octagon centered on screen. Even on
+        // a silent frame it must light pixels over a black framebuffer.
+        let mut e = MilkEngine::new(64, 48);
+        let p = crate::preset::parse(
+            "fdecay=1.0\n\
+             per_frame_init_1=q1=0.3;\n\
+             shapecode_0_enabled=1\n\
+             shapecode_0_sides=8\n\
+             shapecode_0_a=1\n\
+             shapecode_0_a2=1\n\
+             shape_0_per_frame1=rad=q1;\n",
+        );
+        e.set_preset(p).unwrap();
+        let out = e.render(&VisData::default(), 1.0 / 60.0);
+        let lit = out.iter().filter(|&&px| px != 0).count();
+        assert!(lit > 50, "shape should fill pixels, lit={lit}");
+    }
+
+    #[test]
+    fn custom_wave_per_point_code_moves_points() {
+        let mut e = MilkEngine::new(64, 48);
+        // Wave locked to a horizontal line at y=0.25 with full alpha; the
+        // per-point code overrides x/y entirely, so even silence draws it.
+        let p = crate::preset::parse(
+            "fdecay=1.0\n\
+             fwavealpha=0\n\
+             wavecode_0_enabled=1\n\
+             wavecode_0_samples=64\n\
+             wavecode_0_a=1\n\
+             wave_0_per_point1=x=sample; y=0.25;\n",
+        );
+        e.set_preset(p).unwrap();
+        let out = e.render(&loud_data(), 1.0 / 60.0);
+        // y=0.25 is aspect-scaled like the original: ndc_y = (1-2·0.25)/0.75,
+        // so the line lands on row (1-ndc_y)/2·48 = 8.
+        let row = 8usize;
+        let lit_row = out[row * 64..(row + 1) * 64]
+            .iter()
+            .filter(|&&px| px != 0)
+            .count();
+        assert!(lit_row > 30, "wave line should span the row, lit={lit_row}");
+    }
+
+    #[test]
+    fn wave_init_t_values_reseed_each_frame() {
+        let mut e = MilkEngine::new(16, 16);
+        let p = crate::preset::parse(
+            "wavecode_0_enabled=1\n\
+             wavecode_0_samples=4\n\
+             wave_0_init1=t1=0.75;\n\
+             wave_0_per_frame1=a=t1; t1=0;\n",
+        );
+        e.set_preset(p).unwrap();
+        let d = VisData::default();
+        e.render(&d, 1.0 / 60.0);
+        e.render(&d, 1.0 / 60.0);
+        // `a=t1` must see the init value on the second frame too — the
+        // per-frame `t1=0` write is undone by the top-of-frame reseed.
+        assert_eq!(e.custom_waves[0].var_for_tests("a"), 0.75);
+    }
+
+    #[test]
+    fn all_bundled_presets_load_and_render() {
+        let mut e = MilkEngine::new(64, 48);
+        let d = loud_data();
+        for (name, body) in crate::seed::PRESETS {
+            let p = crate::preset::parse(body);
+            e.set_preset(p)
+                .unwrap_or_else(|err| panic!("{name}: {err}"));
+            let lit = e
+                .render(&d, 1.0 / 60.0)
+                .iter()
+                .filter(|&&px| px != 0)
+                .count();
+            assert!(lit > 0, "{name}: first frame should light pixels");
+        }
     }
 
     #[test]

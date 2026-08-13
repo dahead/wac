@@ -1,6 +1,6 @@
 //! Bundled `.milk` presets, written into the user's preset directory on first
-//! run (same self-seeding scheme as the AVS plugin). All three are original
-//! wac presets — MilkDrop's shipped presets are not redistributed.
+//! run (same self-seeding scheme as the AVS plugin). All are original wac
+//! presets — MilkDrop's shipped presets are not redistributed.
 
 use std::path::Path;
 
@@ -77,6 +77,43 @@ pub const PRESETS: &[(&str, &str)] = &[
          per_frame_8=wave_b = 0.8;\n\
          per_frame_9=ib_r = wave_b; ib_g = wave_r; ib_b = wave_g;\n\
          per_pixel_1=rot = rot + 0.04*rad*sin(ang*3 + time*0.5);\n",
+    ),
+    (
+        "wac - orbit glyphs.milk",
+        "[preset00]\n\
+         fRating=3.0\n\
+         fGammaAdj=1.9\n\
+         fDecay=0.97\n\
+         fWaveAlpha=0\n\
+         fWarpAnimSpeed=1.2\n\
+         fWarpScale=1.2\n\
+         zoom=1.012\n\
+         warp=0.18\n\
+         per_frame_1=q1 = time*0.4;\n\
+         per_frame_2=q2 = 0.35 + 0.25*bass_att;\n\
+         per_frame_3=rot = 0.015*sin(time*0.37);\n\
+         per_pixel_1=zoom = zoom + rad*0.01*bass;\n\
+         shapecode_0_enabled=1\n\
+         shapecode_0_sides=6\n\
+         shapecode_0_num_inst=3\n\
+         shapecode_0_rad=0.12\n\
+         shapecode_0_a=0.9\n\
+         shapecode_0_a2=0\n\
+         shapecode_0_border_a=0.5\n\
+         shape_0_per_frame1=ang = q1 + instance*2.094;\n\
+         shape_0_per_frame2=x = 0.5 + q2*cos(q1 + instance*2.094);\n\
+         shape_0_per_frame3=y = 0.5 + q2*sin(q1 + instance*2.094);\n\
+         shape_0_per_frame4=r = 0.5+0.5*sin(q1+instance); g = 0.5+0.5*sin(q1*1.3+2+instance); b = 0.9;\n\
+         wavecode_0_enabled=1\n\
+         wavecode_0_samples=384\n\
+         wavecode_0_scaling=1.3\n\
+         wavecode_0_smoothing=0.6\n\
+         wavecode_0_bDrawThick=1\n\
+         wavecode_0_bAdditive=1\n\
+         wave_0_per_frame1=t1 = 0.25 + 0.15*sin(time*0.8);\n\
+         wave_0_per_point1=x = 0.5 + (0.5+value1)*t1*cos(sample*6.283 + time*0.6);\n\
+         wave_0_per_point2=y = 0.5 + (0.5+value1)*t1*sin(sample*6.283 + time*0.6);\n\
+         wave_0_per_point3=r = 0.4+0.6*sample; g = 0.9-0.5*sample; b = 0.8; a = 0.85;\n",
     ),
 ];
 

@@ -52,9 +52,15 @@ mesh, bilinear resample), basic wave modes, inner/outer borders, `q1..q8`,
 bass/mid/treb(+`_att`) levels, gamma composite, three bundled presets, preset
 cycling (`←`/`→`/`r`). Remaining, roughly in fidelity-impact order:
 
-- **Custom waves & shapes.** `wavecode_N_*` / `shapecode_N_*` blocks with their
-  own init/per-frame(/per-point) code and `t1..t8` — most classic presets use
-  them heavily.
+- ~~Custom waves & shapes.~~ Done: `wavecode_N_*` / `shapecode_N_*` parsing
+  (including the no-underscore `wave_0_init1=` code-line numbering and the
+  backtick prefix), per-wave/shape EEL contexts with `t1..t8` captured after
+  init, per-frame + per-point execution, the original's sample
+  fetch/smoothing (480-sample waveform / 512-bin spectrum, two-pass
+  smoothing, SmoothWave doubling), dots/thick/additive draw modes, and
+  gouraud-shaded (optionally textured) n-gon shapes with borders and
+  `instance`/`num_inst`. Spectrum values are mapped back from wac's
+  log-scaled bytes — an approximation of the original's raw FFT scale.
 - ~~Verify the warp transform against the MilkDrop source.~~ Done: diffed
   against vis_milk2's `milkdropfs.cpp`/`plugin.cpp`. Ripple constants were
   already exact; fixed `rad` (unnormalized, aspect-scaled), `ang` (y-up

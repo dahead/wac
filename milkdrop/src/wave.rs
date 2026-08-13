@@ -24,7 +24,7 @@ pub struct WaveParams {
 }
 
 /// Blend one pixel: additive saturating add, or alpha-over.
-fn blend(dst: &mut u32, color: u32, alpha: f64, additive: bool) {
+pub(crate) fn blend(dst: &mut u32, color: u32, alpha: f64, additive: bool) {
     let a = (alpha.clamp(0.0, 1.0) * 256.0) as u32;
     let mut out = 0u32;
     for shift in [16, 8, 0] {
@@ -41,7 +41,16 @@ fn blend(dst: &mut u32, color: u32, alpha: f64, additive: bool) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn plot(fb: &mut [u32], w: usize, h: usize, x: i32, y: i32, color: u32, a: f64, add: bool) {
+pub(crate) fn plot(
+    fb: &mut [u32],
+    w: usize,
+    h: usize,
+    x: i32,
+    y: i32,
+    color: u32,
+    a: f64,
+    add: bool,
+) {
     if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
         blend(&mut fb[y as usize * w + x as usize], color, a, add);
     }
@@ -49,7 +58,7 @@ fn plot(fb: &mut [u32], w: usize, h: usize, x: i32, y: i32, color: u32, a: f64, 
 
 /// Bresenham line with optional 2px thickness.
 #[allow(clippy::too_many_arguments)]
-fn line(
+pub(crate) fn line(
     fb: &mut [u32],
     w: usize,
     h: usize,
