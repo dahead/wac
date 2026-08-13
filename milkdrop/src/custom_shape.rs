@@ -197,10 +197,12 @@ impl CustomShape {
             let ang = self.ctx.get(self.ang);
             let t_ang = self.ctx.get(self.tex_ang);
             let t_zoom = self.ctx.get(self.tex_zoom).abs().max(1e-6);
+            // MilkDrop's 2D projection puts NDC y=-1 at the TOP of the
+            // screen (ortho with negative height), so py = (1 + ny)/2.
             let to_px = |nx: f64, ny: f64| -> (f32, f32) {
                 (
                     ((nx + 1.0) * 0.5 * w as f64) as f32,
-                    ((1.0 - ny) * 0.5 * h as f64) as f32,
+                    ((ny + 1.0) * 0.5 * h as f64) as f32,
                 )
             };
             let center = to_px(cx_ndc, cy_ndc);

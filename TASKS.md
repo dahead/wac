@@ -68,8 +68,13 @@ cycling (`←`/`→`/`r`). Remaining, roughly in fidelity-impact order:
   the aspect fix around the UV transform, and the missing half-texel offset
   (was smearing every frame by half a pixel). The wave/composite paths are
   still unverified — covered by the wave-modes and video-echo items below.
-- **Remaining wave modes (2–7 proper).** Only circle/oscilloscope/x-y are real
-  shapes so far; the rest alias to those.
+- ~~Remaining wave modes (2–7 proper).~~ Done: full DrawWave port — all 8
+  modes (mode 8 is unreachable in the original too: `wave_mode % 8`), the
+  `fWaveScale/128` + `fWaveSmoothing` display-waveform preprocessing,
+  volume-modulated alpha, `wave_brighten` color maximization, SmoothWave
+  tessellation, mode-7 dual-strip break, thick/dots 4-pass draw. Also fixed
+  the screen-Y convention across wave/custom-wave/shape drawing (MilkDrop's
+  2D ortho has negative height: NDC y=−1 is the top).
 - **Video echo + composite effects.** `echo_zoom/alpha/orient`, and the
   `brighten`/`darken`/`solarize`/`invert`/`darken_center` post effects (vars
   already exist, engine ignores them).

@@ -12,7 +12,7 @@ use vis_api::{VIS_POINTS, VisData};
 
 use crate::preset::WaveCode;
 use crate::vars::FrameInputs;
-use crate::wave::{line, plot};
+use crate::wave::{line, plot, smooth_wave};
 
 /// `NUM_WAVEFORM_SAMPLES` in the original (the spectrum variant uses 512).
 const WAVEFORM_SAMPLES: i32 = 480;
@@ -242,11 +242,12 @@ impl CustomWave {
             if let Some(p) = &prog_point {
                 self.ctx.exec(p, data);
             }
-            // NDC (y up, aspect-corrected like the original), then pixels.
+            // NDC exactly like the original's WFVERTEX math; MilkDrop's 2D
+            // projection puts NDC y=-1 at the TOP, so py = (1 + ndc_y)/2.
             let ndc_x = (self.ctx.get(self.x) * 2.0 - 1.0) / aspx;
             let ndc_y = (self.ctx.get(self.y) * -2.0 + 1.0) / aspy;
             let px = ((ndc_x + 1.0) * 0.5 * w as f64) as f32;
-            let py = ((1.0 - ndc_y) * 0.5 * h as f64) as f32;
+            let py = ((ndc_y + 1.0) * 0.5 * h as f64) as f32;
             let rgb = diffuse_rgb(&self.ctx, self.r, self.g, self.b);
             verts.push((px, py, rgb, byte(self.ctx.get(self.a))));
         }
@@ -308,36 +309,4 @@ pub(crate) fn byte(v: f64) -> u32 {
 
 pub(crate) fn diffuse_rgb(ctx: &Context, r: VarRef, g: VarRef, b: VarRef) -> u32 {
     byte(ctx.get(r)) << 16 | byte(ctx.get(g)) << 8 | byte(ctx.get(b))
-}
-
-/// Better-than-linear wave smoothing (SmoothWave): roughly doubles the
-/// point count with a -0.15/1.15/1.15/-0.15 4-tap.
-fn smooth_wave(vi: &[(f32, f32, u32, u32)]) -> Vec<(f32, f32, u32, u32)> {
-    const C1: f32 = -0.15;
-    const C2: f32 = 1.15;
-    const C3: f32 = 1.15;
-    const C4: f32 = -0.15;
-    const INV_SUM: f32 = 1.0 / (C1 + C2 + C3 + C4);
-    let n = vi.len();
-    if n < 2 {
-        return vi.to_vec();
-    }
-    let mut vo = Vec::with_capacity(n * 2);
-    let mut i_below = 0usize;
-    for i in 0..n - 1 {
-        let i_above = (i + 1).min(n - 1);
-        let i_above2 = (i + 2).min(n - 1);
-        vo.push(vi[i]);
-        vo.push((
-            (C1 * vi[i_below].0 + C2 * vi[i].0 + C3 * vi[i_above].0 + C4 * vi[i_above2].0)
-                * INV_SUM,
-            (C1 * vi[i_below].1 + C2 * vi[i].1 + C3 * vi[i_above].1 + C4 * vi[i_above2].1)
-                * INV_SUM,
-            vi[i].2,
-            vi[i].3,
-        ));
-        i_below = i;
-    }
-    vo.push(vi[n - 1]);
-    vo
 }

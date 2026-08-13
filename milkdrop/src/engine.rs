@@ -208,7 +208,14 @@ impl MilkEngine {
             dots: vars.get_named("wave_usedots") > 0.0,
             thick: vars.get_named("wave_thick") > 0.0,
             additive: vars.get_named("wave_additive") > 0.0,
-            scale: self.preset.get("fwavescale", 1.0),
+            brighten: vars.get_named("wave_brighten") > 0.0,
+            scale: wave_scale,
+            smoothing: self.preset.get("fwavesmoothing", 0.75),
+            mod_alpha: self.preset.get("bmodwavealphabyvolume", 0.0) > 0.0,
+            mod_start: self.preset.get("fmodwavealphastart", 0.75),
+            mod_end: self.preset.get("fmodwavealphaend", 0.95),
+            time: self.time,
+            imm_rel: [self.levels.bass(), self.levels.mid(), self.levels.treb()],
         };
         wave::draw(&mut self.next, self.w, self.h, data, &wave_p);
         wave::draw_borders(
@@ -364,8 +371,9 @@ mod tests {
         e.set_preset(p).unwrap();
         let out = e.render(&loud_data(), 1.0 / 60.0);
         // y=0.25 is aspect-scaled like the original: ndc_y = (1-2·0.25)/0.75,
-        // so the line lands on row (1-ndc_y)/2·48 = 8.
-        let row = 8usize;
+        // and NDC y=-1 is the top, so the line lands on row (1+ndc_y)/2·48
+        // = 40 — i.e. y=0.25 sits near the BOTTOM (custom-wave y: 1=top).
+        let row = 40usize;
         let lit_row = out[row * 64..(row + 1) * 64]
             .iter()
             .filter(|&&px| px != 0)
@@ -389,6 +397,24 @@ mod tests {
         // `a=t1` must see the init value on the second frame too — the
         // per-frame `t1=0` write is undone by the top-of-frame reseed.
         assert_eq!(e.custom_waves[0].var_for_tests("a"), 0.75);
+    }
+
+    #[test]
+    fn all_wave_modes_draw() {
+        // Every mode 0..7 must light pixels on a loud frame (mode 8 doesn't
+        // exist: the original takes wave_mode % 8).
+        let d = loud_data();
+        for mode in 0..8 {
+            let mut e = MilkEngine::new(64, 48);
+            let p = crate::preset::parse(&format!("fdecay=1.0\nnwavemode={mode}\nfwavealpha=1\n"));
+            e.set_preset(p).unwrap();
+            let lit = e
+                .render(&d, 1.0 / 60.0)
+                .iter()
+                .filter(|&&px| px != 0)
+                .count();
+            assert!(lit > 0, "wave mode {mode} drew nothing");
+        }
     }
 
     #[test]
