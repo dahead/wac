@@ -55,10 +55,13 @@ cycling (`←`/`→`/`r`). Remaining, roughly in fidelity-impact order:
 - **Custom waves & shapes.** `wavecode_N_*` / `shapecode_N_*` blocks with their
   own init/per-frame(/per-point) code and `t1..t8` — most classic presets use
   them heavily.
-- **Verify the warp transform against the MilkDrop source.** The four-phase
-  ripple constants, zoom2 curve, aspect/`rad`/`ang` conventions, and the
-  `wave_y` flip were ported from documentation/memory; diff against
-  `milkdropfs.cpp`/`plugin.cpp` and make them bit-faithful.
+- ~~Verify the warp transform against the MilkDrop source.~~ Done: diffed
+  against vis_milk2's `milkdropfs.cpp`/`plugin.cpp`. Ripple constants were
+  already exact; fixed `rad` (unnormalized, aspect-scaled), `ang` (y-up
+  atan2, −π..π, forced 0 at center), EEL `x`/`y` (aspect-scaled fractions),
+  the aspect fix around the UV transform, and the missing half-texel offset
+  (was smearing every frame by half a pixel). The wave/composite paths are
+  still unverified — covered by the wave-modes and video-echo items below.
 - **Remaining wave modes (2–7 proper).** Only circle/oscilloscope/x-y are real
   shapes so far; the rest alias to those.
 - **Video echo + composite effects.** `echo_zoom/alpha/orient`, and the

@@ -28,10 +28,34 @@ pub struct WarpParams {
     pub wrap: bool,
 }
 
+/// Per-vertex geometry the way the original precomputes it (plugin.cpp mesh
+/// init): `xn` in `-1..1` (+right), `yu` in `-1..1` **+up**, `rad` the
+/// aspect-scaled distance from center (NOT normalized — it reaches
+/// `sqrt(aspx²+aspy²)` ≈ 1.25 in a 4:3 corner), `ang` a plain
+/// `atan2(y·aspy, x·aspx)` in `-π..π`.
+pub(crate) fn vertex_geom(fx: f64, fy: f64, aspx: f64, aspy: f64) -> (f64, f64, f64, f64) {
+    let xn = fx * 2.0 - 1.0;
+    let yu = 1.0 - fy * 2.0;
+    let rad = (xn * xn * aspx * aspx + yu * yu * aspy * aspy).sqrt();
+    let ang = (yu * aspy).atan2(xn * aspx);
+    (xn, yu, rad, ang)
+}
+
 /// Compute the source UV for one mesh vertex from the (post-`per_pixel`)
-/// variable values. `xn`/`yn` are the vertex position in NDC (`-1..1`).
+/// variable values — a straight port of ComputeGridAlphaValues in
+/// milkdropfs.cpp. `xn`/`yu` are the vertex position in NDC (`-1..1`, y up,
+/// matching the original's `m_verts[n]`); the returned UV has v=0 at the top.
 #[allow(clippy::too_many_arguments)]
-fn vertex_uv(v: &Vars, xn: f64, yn: f64, rad: f64, p: &WarpParams) -> (f32, f32) {
+fn vertex_uv(
+    v: &Vars,
+    xn: f64,
+    yu: f64,
+    rad: f64,
+    p: &WarpParams,
+    aspx: f64,
+    aspy: f64,
+    texel_off: (f64, f64),
+) -> (f32, f32) {
     let zoom = v.ctx.get(v.zoom);
     let zoomexp = v.ctx.get(v.zoomexp);
     let rot = v.ctx.get(v.rot);
@@ -44,16 +68,23 @@ fn vertex_uv(v: &Vars, xn: f64, yn: f64, rad: f64, p: &WarpParams) -> (f32, f32)
     let sy = v.ctx.get(v.sy).max(1e-6);
 
     // Zoom, weighted by zoomexp across the radius (MilkDrop's zoom2 curve).
+    // The abs/min guards aren't in the original (it lets powf go NaN); they
+    // only kick in on degenerate presets.
     let zoom2 = zoom.abs().max(1e-6).powf(zoomexp.powf(rad * 2.0 - 1.0));
     let inv = 1.0 / zoom2;
-    let mut u = xn * 0.5 * inv + 0.5;
-    let mut vv = yn * 0.5 * inv + 0.5;
+
+    // Initial texcoords with built-in zoom, in aspect-corrected UV space
+    // (the aspect fix is undone again after rotation/translation, exactly
+    // like the original).
+    let mut u = xn * aspx * 0.5 * inv + 0.5;
+    let mut vv = -yu * aspy * 0.5 * inv + 0.5;
 
     // Stretch about (cx, cy).
     u = (u - cx) / sx + cx;
     vv = (vv - cy) / sy + cy;
 
-    // The classic four-phase warp ripple (constants from MilkDrop 1).
+    // The classic four-phase warp ripple (constants from MilkDrop 1; the
+    // spatial inputs are the raw NDC verts, not the aspect-corrected UVs).
     if warp != 0.0 {
         let wt = p.time * p.anim_speed;
         let wsi = 1.0 / p.scale.max(1e-3);
@@ -62,10 +93,10 @@ fn vertex_uv(v: &Vars, xn: f64, yn: f64, rad: f64, p: &WarpParams) -> (f32, f32)
         let f2 = 10.54 + 3.0 * (wt * 1.233 + 3.0).cos();
         let f3 = 11.49 + 4.0 * (wt * 0.933 + 5.0).cos();
         let w = warp * 0.0035;
-        u += w * (wt * 0.333 + wsi * (xn * f0 - yn * f3)).sin();
-        vv += w * (wt * 0.375 - wsi * (xn * f2 + yn * f1)).cos();
-        u += w * (wt * 0.753 - wsi * (xn * f1 - yn * f2)).cos();
-        vv += w * (wt * 0.825 + wsi * (xn * f0 + yn * f3)).sin();
+        u += w * (wt * 0.333 + wsi * (xn * f0 - yu * f3)).sin();
+        vv += w * (wt * 0.375 - wsi * (xn * f2 + yu * f1)).cos();
+        u += w * (wt * 0.753 - wsi * (xn * f1 - yu * f2)).cos();
+        vv += w * (wt * 0.825 + wsi * (xn * f0 + yu * f3)).sin();
     }
 
     // Rotate about (cx, cy), then translate.
@@ -75,6 +106,11 @@ fn vertex_uv(v: &Vars, xn: f64, yn: f64, rad: f64, p: &WarpParams) -> (f32, f32)
     vv = ur * s + vr * c + cy;
     u -= dx;
     vv -= dy;
+
+    // Undo the aspect fix, then the final half-texel offset (keeps an
+    // identity warp texel-exact instead of smearing half a pixel per frame).
+    u = (u - 0.5) / aspx + 0.5 + texel_off.0;
+    vv = (vv - 0.5) / aspy + 0.5 + texel_off.1;
 
     (u as f32, vv as f32)
 }
@@ -148,39 +184,52 @@ pub fn run(
         (vars.sy, vars.ctx.get(vars.sy)),
     ];
 
-    // Aspect factors: the long axis spans ±1, the short one proportionally
-    // less, so `rad`/`ang` describe physically round circles.
+    // Aspect factors, from the framebuffer size like the original derives
+    // them from its texture size: the long axis gets 1.0.
     let (aspx, aspy) = if w >= h {
         (1.0, h as f64 / w as f64)
     } else {
         (w as f64 / h as f64, 1.0)
     };
-    let rad_norm = 1.0 / (aspx * aspx + aspy * aspy).sqrt();
+    let texel_off = (0.5 / w as f64, 0.5 / h as f64);
 
     // Per-vertex UVs, (MESH_X+1) × (MESH_Y+1).
     let mut uvs = [[(0f32, 0f32); MESH_X + 1]; MESH_Y + 1];
     for (gy, row) in uvs.iter_mut().enumerate() {
         let fy = gy as f64 / MESH_Y as f64;
-        let yn = fy * 2.0 - 1.0;
         for (gx, cell) in row.iter_mut().enumerate() {
             let fx = gx as f64 / MESH_X as f64;
-            let xn = fx * 2.0 - 1.0;
-            let (xa, ya) = (xn * aspx, yn * aspy);
-            let rad = (xa * xa + ya * ya).sqrt() * rad_norm;
-            let ang = ya.atan2(xa).rem_euclid(std::f64::consts::TAU);
+            let (xn, yu, rad, mut ang) = vertex_geom(fx, fy, aspx, aspy);
+            // The original forces the exact-center vertex's ang to 0.
+            if gx == MESH_X / 2 && gy == MESH_Y / 2 {
+                ang = 0.0;
+            }
             for (r, val) in base {
                 vars.ctx.set(r, val);
             }
-            vars.ctx.set(vars.x, fx);
-            vars.ctx.set(vars.y, fy);
+            // x/y are aspect-corrected screen fractions (y down), exactly
+            // as the original seeds var_pv_x/var_pv_y.
+            vars.ctx.set(vars.x, xn * 0.5 * aspx + 0.5);
+            vars.ctx.set(vars.y, -yu * 0.5 * aspy + 0.5);
             vars.ctx.set(vars.rad, rad);
             vars.ctx.set(vars.ang, ang);
             vars.ctx.exec(per_pixel, data);
-            *cell = vertex_uv(vars, xn, yn, rad, p);
+            *cell = vertex_uv(vars, xn, yu, rad, p, aspx, aspy, texel_off);
         }
     }
 
-    // Rasterize each mesh cell: bilinear UV interpolation, bilinear sampling.
+    rasterize(src, dst, w, h, &uvs, p);
+}
+
+/// Rasterize each mesh cell: bilinear UV interpolation, bilinear sampling.
+fn rasterize(
+    src: &[u32],
+    dst: &mut [u32],
+    w: usize,
+    h: usize,
+    uvs: &[[(f32, f32); MESH_X + 1]; MESH_Y + 1],
+    p: &WarpParams,
+) {
     let decay = ((p.decay.clamp(0.0, 1.0)) * 256.0) as u32;
     for gy in 0..MESH_Y {
         let y0 = gy * h / MESH_Y;
@@ -208,6 +257,76 @@ pub fn run(
                     let b = ((c & 0xff) * decay) >> 8;
                     dst[row + px] = (r << 16) | (g << 8) | b;
                 }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vertex_geom_matches_original_conventions() {
+        let (aspx, aspy) = (1.0, 0.75); // 4:3 landscape
+        // Center: rad 0.
+        let (_, _, rad, _) = vertex_geom(0.5, 0.5, aspx, aspy);
+        assert!(rad.abs() < 1e-12);
+        // Corner rad is NOT normalized: sqrt(aspx² + aspy²) = 1.25 at 4:3.
+        let (_, _, rad, _) = vertex_geom(1.0, 0.0, aspx, aspy);
+        assert!((rad - 1.25).abs() < 1e-12, "corner rad {rad}");
+        // Right-edge middle: rad 1 (long axis), ang 0.
+        let (_, _, rad, ang) = vertex_geom(1.0, 0.5, aspx, aspy);
+        assert!((rad - 1.0).abs() < 1e-12);
+        assert!(ang.abs() < 1e-12);
+        // Top-center: y is up, so ang = +π/2 (atan2 range, not 0..2π).
+        let (_, yu, _, ang) = vertex_geom(0.5, 0.0, aspx, aspy);
+        assert!((yu - 1.0).abs() < 1e-12);
+        assert!((ang - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+    }
+
+    #[test]
+    fn identity_warp_is_texel_stable() {
+        // zoom=1, rot=0, warp=0, decay=1 must reproduce the source (±1 per
+        // channel for float rounding) — the half-texel offset at work.
+        let preset = crate::preset::parse("warp=0\n");
+        let mut vars = Vars::new(&preset);
+        vars.reset_frame();
+        let pp = vars.ctx.compile("").unwrap();
+        let (w, h) = (64usize, 48usize);
+        let src: Vec<u32> = (0..w * h)
+            .map(|i| {
+                let x = (i % w) as u32;
+                let y = (i / w) as u32;
+                ((x * 4) & 0xff) << 16 | ((y * 5) & 0xff) << 8 | ((x * y) & 0xff)
+            })
+            .collect();
+        let mut dst = vec![0u32; w * h];
+        let p = WarpParams {
+            anim_speed: 1.0,
+            scale: 1.0,
+            time: 0.0,
+            decay: 1.0,
+            wrap: false,
+        };
+        run(
+            &src,
+            &mut dst,
+            w,
+            h,
+            &mut vars,
+            &pp,
+            &VisData::default(),
+            &p,
+        );
+        for (i, (&a, &b)) in src.iter().zip(dst.iter()).enumerate() {
+            for shift in [16, 8, 0] {
+                let ca = (a >> shift) & 0xff;
+                let cb = (b >> shift) & 0xff;
+                assert!(
+                    ca.abs_diff(cb) <= 1,
+                    "pixel {i} shift {shift}: {ca:#x} vs {cb:#x}"
+                );
             }
         }
     }
