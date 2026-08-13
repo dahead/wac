@@ -10,7 +10,9 @@
       "Bash(rustup component *)",
       "Bash(rustup toolchain *)",
       "Bash(rustup show *)",
-      "Bash(rustup default *)"
+      "Bash(rustup default *)",
+      "Bash(git fsck *)",
+      "Bash(rustup target *)"
     ]
   }
 }
