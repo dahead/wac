@@ -162,22 +162,30 @@ impl Superscope {
         lerp_rgb(self.colors[i], self.colors[j], t)
     }
 
-    /// Sample value `v` at point index for the configured source/channel.
-    fn source_value(&self, data: &VisData, si: usize) -> f64 {
+    /// Sample value `v` at fractional buffer position `pos` for the configured
+    /// source/channel, linearly interpolating between adjacent samples. Both
+    /// sources map through `yr/128 - 1` exactly as the original does — spectrum
+    /// spans `-1..1` too, not `0..1`.
+    fn source_value(&self, data: &VisData, pos: f64) -> f64 {
         let spectrum = (self.which_ch & 4) != 0;
         let ch = (self.which_ch & 3) as usize;
-        let pick = |arr: &[[u8; VIS_POINTS]; 2]| -> f64 {
+        let i0 = (pos as usize).min(VIS_POINTS - 1);
+        let i1 = (i0 + 1).min(VIS_POINTS - 1);
+        let t = pos - i0 as f64;
+        let arr = if spectrum {
+            &data.spectrum
+        } else {
+            &data.waveform
+        };
+        let pick = |idx: usize| -> f64 {
             match ch {
-                0 => arr[0][si] as f64,
-                1 => arr[1][si] as f64,
-                _ => (arr[0][si] as f64 + arr[1][si] as f64) * 0.5,
+                0 => arr[0][idx] as f64,
+                1 => arr[1][idx] as f64,
+                _ => (arr[0][idx] as f64 + arr[1][idx] as f64) * 0.5,
             }
         };
-        if spectrum {
-            pick(&data.spectrum) / 255.0
-        } else {
-            (pick(&data.waveform) - 128.0) / 128.0
-        }
+        let yr = pick(i0) * (1.0 - t) + pick(i1) * t;
+        yr / 128.0 - 1.0
     }
 }
 
@@ -201,15 +209,24 @@ impl Effect for Superscope {
 
     fn render(&mut self, f: &Frame, fb: &mut Framebuffer) -> RenderOut {
         let data: &VisData = f.data;
+        // Seed every script variable *before* running any code block — frame
+        // and beat code may override colour/drawmode, as in the original.
         self.ctx.set(self.v_w, fb.w as f64);
         self.ctx.set(self.v_h, fb.h as f64);
         self.ctx.set(self.v_b, if f.is_beat { 1.0 } else { 0.0 });
-        // Seed `linesize` from the global render mode's width byte each frame
-        // (the scripts may override it, as in the original).
+        let base = self.palette_color();
+        let (br, bg, bb) = ((base >> 16) & 255, (base >> 8) & 255, base & 255);
+        self.ctx.set(self.v_red, br as f64 / 255.0);
+        self.ctx.set(self.v_green, bg as f64 / 255.0);
+        self.ctx.set(self.v_blue, bb as f64 / 255.0);
+        self.ctx.set(self.v_skip, 0.0);
         self.ctx.set(self.v_linesize, fb.line_width as f64);
+        self.ctx
+            .set(self.v_drawmode, if self.default_lines { 1.0 } else { 0.0 });
 
         if !self.init_done {
-            self.ctx.set(self.v_n, 256.0);
+            // The original resets `n` to 100 before running init.
+            self.ctx.set(self.v_n, 100.0);
             self.ctx.exec(&self.init, data);
             self.init_done = true;
         }
@@ -218,16 +235,7 @@ impl Effect for Superscope {
             self.ctx.exec(&self.beat, data);
         }
 
-        // Per-frame base colour from the palette; the point code may override.
-        let base = self.palette_color();
-        let (br, bg, bb) = ((base >> 16) & 255, (base >> 8) & 255, base & 255);
-        self.ctx.set(self.v_red, br as f64 / 255.0);
-        self.ctx.set(self.v_green, bg as f64 / 255.0);
-        self.ctx.set(self.v_blue, bb as f64 / 255.0);
-
-        let n = (self.ctx.get(self.v_n).max(0.0) as usize).min(4096);
-        self.ctx
-            .set(self.v_drawmode, if self.default_lines { 1.0 } else { 0.0 });
+        let n = (self.ctx.get(self.v_n).max(0.0) as usize).min(128 * 1024);
         // Draw with the global render mode (set by a Set Render Mode effect;
         // Replace when no preset ever set one, as in the original).
         let blend = fb.blend_mode;
@@ -238,10 +246,10 @@ impl Effect for Superscope {
             } else {
                 0.0
             };
-            let si = (i * (VIS_POINTS as f64 - 1.0)) as usize;
-            let v = self.source_value(data, si);
+            let v = self.source_value(data, k as f64 * VIS_POINTS as f64 / n as f64);
             self.ctx.set(self.v_i, i);
             self.ctx.set(self.v_v, v);
+            self.ctx.set(self.v_skip, 0.0);
             self.ctx.exec(&self.point, data);
 
             let x = self.ctx.get(self.v_x);
@@ -251,17 +259,15 @@ impl Effect for Superscope {
                 chan_u8(self.ctx.get(self.v_green)),
                 chan_u8(self.ctx.get(self.v_blue)),
             );
-            let px = ((x + 1.0) * 0.5 * (fb.w as f64 - 1.0)) as i32;
-            let py = ((y + 1.0) * 0.5 * (fb.h as f64 - 1.0)) as i32;
-            let lines = self.ctx.get(self.v_drawmode) > 0.0;
-            let skip = self.ctx.get(self.v_skip) != 0.0;
-            self.ctx.set(self.v_skip, 0.0);
-            if !skip {
-                if lines && let Some((qx, qy)) = prev {
+            let px = ((x + 1.0) * 0.5 * fb.w as f64) as i32;
+            let py = ((y + 1.0) * 0.5 * fb.h as f64) as i32;
+            if self.ctx.get(self.v_skip) < 0.00001 {
+                if self.ctx.get(self.v_drawmode) < 0.00001 {
+                    fb.plot(px, py, color, blend);
+                } else if let Some((qx, qy)) = prev {
+                    // Line mode draws nothing for the very first point.
                     let lw = (self.ctx.get(self.v_linesize) + 0.5).clamp(1.0, 255.0) as u8;
                     fb.line_w(qx, qy, px, py, color, blend, lw);
-                } else {
-                    fb.plot(px, py, color, blend);
                 }
             }
             prev = Some((px, py));
