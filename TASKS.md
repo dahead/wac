@@ -10,10 +10,10 @@ is polish, fidelity, or platform follow-up.
   the shortcut isn't picked up on macOS (toggling from the settings panel still
   works).
 - **Some imported AVS presets render imperfectly.** The engine implements a
-  subset of AVS's effects; feedback-heavy presets can decay toward dark over
-  long runs, and a few special non-EEL Movement effects (slight fuzzify, blocky
-  partial out, quadrant, 6-way kaleida) load as identity. The bundled presets
-  (`avs/presets/`) are built only from fully-supported components.
+  subset of AVS's effects; a few special non-EEL Movement effects (slight
+  fuzzify, blocky partial out, quadrant, 6-way kaleida) load as identity. The
+  bundled presets (`avs/presets/`) are built only from fully-supported
+  components.
 
 ## Platform follow-up
 
@@ -38,7 +38,8 @@ is polish, fidelity, or platform follow-up.
   presets dir; recurse into subfolders for users who organize presets.
 - **Engine fidelity.** Implement the remaining special Movement effects; have
   more draw effects (Osc*, dots) honor the global render mode (currently only
-  Superscope); match AVS feedback decay so trail presets don't fade dark.
+  Superscope). (Feedback decay is fixed: blend/blur/blitter rounding now
+  matches the original bit-for-bit, incl. Blur's round-up mode.)
 
 ## Visualizer polish (wac's built-in spectrum/scope)
 

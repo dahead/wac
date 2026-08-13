@@ -1,21 +1,12 @@
 //! Transform / colour-filter effects that operate on the framebuffer pixels:
 //! Channel Shift, Multiplier, Color Reduction, One Tone, Color Clip, Fast
-//! Bright, Scatter, Interleave, Color Fade, Roto Blitter, Blitter Feedback,
-//! and the EEL-driven Dynamic Shift.
+//! Bright, Scatter, Interleave, Color Fade, and the EEL-driven Dynamic Shift.
+//! (The two blitters live in [`super::blit`], Blur in [`super::blur`].)
 
 use crate::blend::{Blend, blend_pixel};
 use crate::eel::{Context, Program, VarRef};
 use crate::effect::{Effect, Frame, RenderOut};
 use crate::framebuffer::{Framebuffer, rgb, unrgb};
-
-fn sample_nearest(src: &[u32], w: usize, h: usize, x: f32, y: f32, wrap: bool) -> u32 {
-    let (xi, yi) = if wrap {
-        ((x.rem_euclid(w as f32)) as usize % w, (y.rem_euclid(h as f32)) as usize % h)
-    } else {
-        ((x.clamp(0.0, w as f32 - 1.0)) as usize, (y.clamp(0.0, h as f32 - 1.0)) as usize)
-    };
-    src[yi * w + xi]
-}
 
 /// Channel Shift (`r_chanshift`): permute the RGB channels.
 #[derive(Debug)]
@@ -125,7 +116,11 @@ pub struct OneTone {
 
 impl Default for OneTone {
     fn default() -> Self {
-        Self { color: 0x00FF_8040, invert: false, blend: Blend::Replace }
+        Self {
+            color: 0x00FF_8040,
+            invert: false,
+            blend: Blend::Replace,
+        }
     }
 }
 
@@ -192,7 +187,11 @@ impl Effect for FastBright {
         for p in &mut fb.current {
             let (r, g, b) = unrgb(*p);
             *p = match self.mode {
-                0 => rgb((r as u16 * 2).min(255) as u8, (g as u16 * 2).min(255) as u8, (b as u16 * 2).min(255) as u8),
+                0 => rgb(
+                    (r as u16 * 2).min(255) as u8,
+                    (g as u16 * 2).min(255) as u8,
+                    (b as u16 * 2).min(255) as u8,
+                ),
                 1 => rgb(r >> 1, g >> 1, b >> 1),
                 _ => *p,
             };
@@ -255,7 +254,11 @@ pub struct Interleave {
 
 impl Default for Interleave {
     fn default() -> Self {
-        Self { x: 2, y: 2, color: 0 }
+        Self {
+            x: 2,
+            y: 2,
+            color: 0,
+        }
     }
 }
 
@@ -301,82 +304,6 @@ impl Effect for ColorFade {
     }
 }
 
-/// Roto Blitter (`r_rotblit`): continuously rotate + zoom the framebuffer.
-#[derive(Debug)]
-pub struct RotoBlitter {
-    angle: f32,
-    zoom: f32,
-    speed: f32,
-}
-
-impl Default for RotoBlitter {
-    fn default() -> Self {
-        Self { angle: 0.0, zoom: 1.02, speed: 0.03 }
-    }
-}
-
-impl Effect for RotoBlitter {
-    fn name(&self) -> &str {
-        "Roto Blitter"
-    }
-    fn render(&mut self, _f: &Frame, fb: &mut Framebuffer) -> RenderOut {
-        let (w, h) = (fb.w, fb.h);
-        self.angle += self.speed;
-        let (sa, ca) = (self.angle.sin() / self.zoom, self.angle.cos() / self.zoom);
-        let (cx, cy) = (w as f32 * 0.5, h as f32 * 0.5);
-        let src = &fb.current;
-        let dst = &mut fb.fbout;
-        for y in 0..h {
-            for x in 0..w {
-                let dx = x as f32 - cx;
-                let dy = y as f32 - cy;
-                let sx = cx + dx * ca - dy * sa;
-                let sy = cy + dx * sa + dy * ca;
-                dst[y * w + x] = sample_nearest(src, w, h, sx, sy, true);
-            }
-        }
-        RenderOut::Swap
-    }
-}
-
-/// Blitter Feedback (`r_blit`): zoom the image about its centre and blend the
-/// zoomed copy back over the original (classic feedback tunnel).
-#[derive(Debug)]
-pub struct BlitterFB {
-    pub zoom: f32,
-}
-
-impl Default for BlitterFB {
-    fn default() -> Self {
-        Self { zoom: 1.03 }
-    }
-}
-
-impl Effect for BlitterFB {
-    fn name(&self) -> &str {
-        "Blitter Feedback"
-    }
-    fn render(&mut self, _f: &Frame, fb: &mut Framebuffer) -> RenderOut {
-        let (w, h) = (fb.w, fb.h);
-        let (cx, cy) = (w as f32 * 0.5, h as f32 * 0.5);
-        let inv = 1.0 / self.zoom;
-        let src = fb.current.clone();
-        for y in 0..h {
-            for x in 0..w {
-                let sx = cx + (x as f32 - cx) * inv;
-                let sy = cy + (y as f32 - cy) * inv;
-                let z = sample_nearest(&src, w, h, sx, sy, false);
-                let i = y * w + x;
-                // 50/50 with the original (AVS's feedback blend), which reaches an
-                // equilibrium. `Maximum` here is monotonic and saturates the whole
-                // frame to white over a few seconds of feedback.
-                fb.current[i] = blend_pixel(Blend::FiftyFifty, src[i], z);
-            }
-        }
-        RenderOut::NoSwap
-    }
-}
-
 /// Dynamic Shift (`r_shift`): EEL computes a single `(x, y)` translation per
 /// frame; the whole image is shifted by it.
 pub struct DynamicShift {
@@ -400,12 +327,7 @@ impl std::fmt::Debug for DynamicShift {
 }
 
 impl DynamicShift {
-    pub fn from_config(
-        frame: &str,
-        init: &str,
-        beat: &str,
-        wrap: bool,
-    ) -> Result<Self, String> {
+    pub fn from_config(frame: &str, init: &str, beat: &str, wrap: bool) -> Result<Self, String> {
         let mut ctx = Context::new();
         let v_x = ctx.var("x");
         let v_y = ctx.var("y");

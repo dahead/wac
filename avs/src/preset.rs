@@ -17,6 +17,7 @@
 
 use std::path::Path;
 
+use crate::blend::Blend;
 use crate::effect::{Effect, EffectList};
 use crate::effects::{
     BassSpin, BlitterFB, Blur, Brightness, Bump, ChannelShift, ClearScreen, ColorClip, ColorFade,
@@ -25,7 +26,6 @@ use crate::effects::{
     Movement, MovingParticle, Multiplier, Nop, OneTone, OscRing, OscStar, RotatingStars,
     RotoBlitter, Scatter, SetRenderMode, SimpleSpectrum, Starfield, Superscope, Timescope, Water,
 };
-use crate::blend::Blend;
 use crate::framebuffer::rgb;
 
 /// The 0.2 preset signature (`"Nullsoft AVS Preset 0.2"` + `0x1A`). What the
@@ -99,7 +99,11 @@ fn cstr(bytes: &[u8]) -> String {
 /// Convert an AVS/Win32 colour (`0x00BBGGRR`) to our `0x00RRGGBB`.
 fn avs_color(c: i32) -> u32 {
     let c = c as u32;
-    rgb((c & 0xff) as u8, ((c >> 8) & 0xff) as u8, ((c >> 16) & 0xff) as u8)
+    rgb(
+        (c & 0xff) as u8,
+        ((c >> 8) & 0xff) as u8,
+        ((c >> 16) & 0xff) as u8,
+    )
 }
 
 /// Load + parse a `.avs` file into a runnable effect list.
@@ -162,7 +166,9 @@ fn parse_children(r: &mut Reader) -> EffectList {
         if size < 0 {
             break;
         }
-        let Some(cfg) = r.take(size as usize) else { break };
+        let Some(cfg) = r.take(size as usize) else {
+            break;
+        };
 
         if let Some(ape) = ape_id {
             if ape == LIST_APE_ID {
@@ -189,13 +195,13 @@ fn build_builtin(id: i32, cfg: &[u8]) -> Option<Box<dyn Effect>> {
         0 => Some(Box::new(SimpleSpectrum)),
         1 => Some(Box::new(DotPlane::default())),
         2 => Some(Box::new(OscStar::default())),
-        3 => Some(Box::new(FadeOut::default())),
-        4 => Some(Box::new(BlitterFB::default())),
+        3 => Some(Box::new(parse_fadeout(cfg))),
+        4 => Some(Box::new(BlitterFB::from_config(cfg))),
         5 => Some(Box::new(ClearScreen::new(0, false, true))), // NF Clear (on-beat)
-        6 => Some(Box::new(Blur)),
+        6 => Some(Box::new(Blur::from_config(cfg))),
         7 => Some(Box::new(BassSpin::default())),
         8 => Some(Box::new(MovingParticle::default())),
-        9 => Some(Box::new(RotoBlitter::default())),
+        9 => Some(Box::new(RotoBlitter::from_config(cfg))),
         10 => Some(Box::new(Nop("SVP"))),
         11 => Some(Box::new(ColorFade)),
         12 => Some(Box::new(ColorClip::default())),
@@ -239,18 +245,30 @@ fn build_builtin(id: i32, cfg: &[u8]) -> Option<Box<dyn Effect>> {
 /// Map a built-in APE (matched by its id string) + config to an effect.
 fn build_ape(ape: &str, cfg: &[u8]) -> Option<Box<dyn Effect>> {
     let lower = ape.to_ascii_lowercase();
-    let lead = || -> Option<u8> {
-        Some(i32::from_le_bytes(cfg.get(0..4)?.try_into().ok()?) as u8)
-    };
+    let lead = || -> Option<u8> { Some(i32::from_le_bytes(cfg.get(0..4)?.try_into().ok()?) as u8) };
     if lower.contains("channel shift") {
-        Some(Box::new(ChannelShift { mode: lead().unwrap_or(3) }))
+        Some(Box::new(ChannelShift {
+            mode: lead().unwrap_or(3),
+        }))
     } else if lower.contains("multiplier") {
-        Some(Box::new(Multiplier { mode: lead().unwrap_or(2) }))
+        Some(Box::new(Multiplier {
+            mode: lead().unwrap_or(2),
+        }))
     } else if lower.contains("color reduction") {
-        Some(Box::new(ColorReduction { bits: lead().map(|b| b.clamp(1, 8)).unwrap_or(4) }))
+        Some(Box::new(ColorReduction {
+            bits: lead().map(|b| b.clamp(1, 8)).unwrap_or(4),
+        }))
     } else {
         None
     }
+}
+
+/// Fadeout (`r_fadeout`) config: `fadelen` then the target colour.
+fn parse_fadeout(cfg: &[u8]) -> FadeOut {
+    let mut r = Reader::new(cfg);
+    let amount = r.i32().unwrap_or(16).clamp(0, 255) as u8;
+    let target = r.i32().map(avs_color).unwrap_or(0);
+    FadeOut { amount, target }
 }
 
 fn parse_dshift(cfg: &[u8]) -> Option<DynamicShift> {

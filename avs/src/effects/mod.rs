@@ -1,12 +1,16 @@
 //! Built-in AVS effects. One type per `r_*.cpp` component; the preset loader
 //! ([`crate::preset`]) maps builtin component ids to these.
 
+mod blit;
+mod blur;
 mod color;
 mod movement;
 mod render;
 mod sim;
 mod superscope;
 mod trans;
+pub use blit::{BlitterFB, RotoBlitter};
+pub use blur::{Blur, BlurLevel};
 pub use color::{ColorModifier, Grain, Mosaic};
 pub use movement::{DynamicMovement, Movement};
 pub use render::{
@@ -16,9 +20,16 @@ pub use render::{
 pub use sim::{Bump, Water};
 pub use superscope::Superscope;
 pub use trans::{
-    BlitterFB, ChannelShift, ColorClip, ColorFade, ColorReduction, DynamicShift, FastBright,
-    Interleave, Multiplier, OneTone, RotoBlitter, Scatter,
+    ChannelShift, ColorClip, ColorFade, ColorReduction, DynamicShift, FastBright, Interleave,
+    Multiplier, OneTone, Scatter,
 };
+
+/// Iterate a component's raw config bytes as the little-endian `i32`s AVS
+/// `load_config` reads (`GET_INT`), stopping at a trailing partial int.
+pub(crate) fn cfg_ints(cfg: &[u8]) -> impl Iterator<Item = i32> + '_ {
+    cfg.chunks_exact(4)
+        .map(|c| i32::from_le_bytes(c.try_into().expect("chunk of 4")))
+}
 
 /// A recognised-but-unrendered component (assets/engine-state effects we don't
 /// model yet: Picture, AVI, SVP, Text, Buffer Save, Custom BPM, Set Render
@@ -67,7 +78,12 @@ pub struct ClearScreen {
 
 impl ClearScreen {
     pub fn new(color: u32, every_frame: bool, on_beat: bool) -> Self {
-        Self { color, every_frame, on_beat, done: false }
+        Self {
+            color,
+            every_frame,
+            on_beat,
+            done: false,
+        }
     }
 }
 
@@ -112,7 +128,11 @@ pub struct Brightness {
 
 impl Brightness {
     pub fn uniform(scale: f32) -> Self {
-        Self { r: scale, g: scale, b: scale }
+        Self {
+            r: scale,
+            g: scale,
+            b: scale,
+        }
     }
 }
 
@@ -130,46 +150,6 @@ impl Effect for Brightness {
             );
         }
         RenderOut::NoSwap
-    }
-}
-
-/// `r_blur` — a 3×3 box blur (the common "blur" / "blur more" trans). Renders
-/// into `fbout` and swaps.
-#[derive(Debug, Default)]
-pub struct Blur;
-
-impl Effect for Blur {
-    fn name(&self) -> &str {
-        "Blur"
-    }
-    fn render(&mut self, _f: &Frame, fb: &mut Framebuffer) -> RenderOut {
-        let (w, h) = (fb.w, fb.h);
-        if w < 3 || h < 3 {
-            return RenderOut::NoSwap;
-        }
-        let src = &fb.current;
-        let dst = &mut fb.fbout;
-        for y in 0..h {
-            for x in 0..w {
-                let xm = x.saturating_sub(1);
-                let xp = (x + 1).min(w - 1);
-                let ym = y.saturating_sub(1);
-                let yp = (y + 1).min(h - 1);
-                let mut sr = 0u32;
-                let mut sg = 0u32;
-                let mut sb = 0u32;
-                for &yy in &[ym, y, yp] {
-                    for &xx in &[xm, x, xp] {
-                        let (r, g, b) = unrgb(src[yy * w + xx]);
-                        sr += r as u32;
-                        sg += g as u32;
-                        sb += b as u32;
-                    }
-                }
-                dst[y * w + x] = rgb((sr / 9) as u8, (sg / 9) as u8, (sb / 9) as u8);
-            }
-        }
-        RenderOut::Swap
     }
 }
 
@@ -215,7 +195,10 @@ pub struct FadeOut {
 
 impl Default for FadeOut {
     fn default() -> Self {
-        Self { amount: 16, target: 0 }
+        Self {
+            amount: 16,
+            target: 0,
+        }
     }
 }
 
