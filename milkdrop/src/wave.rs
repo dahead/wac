@@ -479,6 +479,29 @@ fn fill_rect(
     }
 }
 
+/// The `darken_center` diamond (DrawSprites in the original): a small black
+/// alpha-gradient fan at screen center, alpha 3/32 fading to 0 over a 0.05
+/// half-size (aspect-scaled on x).
+pub fn draw_darken_center(fb: &mut [u32], w: usize, h: usize) {
+    let aspy = if w >= h { h as f64 / w as f64 } else { 1.0 };
+    let rx = 0.05 * aspy * w as f64 * 0.5;
+    let ry = 0.05 * h as f64 * 0.5;
+    let (cx, cy) = (w as f64 * 0.5, h as f64 * 0.5);
+    let y0 = (cy - ry).floor().max(0.0) as usize;
+    let y1 = ((cy + ry).ceil() as usize).min(h);
+    let x0 = (cx - rx).floor().max(0.0) as usize;
+    let x1 = ((cx + rx).ceil() as usize).min(w);
+    for py in y0..y1 {
+        for px in x0..x1 {
+            // Linear fan interpolation == 1 - L1 distance fraction.
+            let t = 1.0 - ((px as f64 + 0.5 - cx).abs() / rx + (py as f64 + 0.5 - cy).abs() / ry);
+            if t > 0.0 {
+                blend(&mut fb[py * w + px], 0, t * 3.0 / 32.0, false);
+            }
+        }
+    }
+}
+
 pub fn draw_borders(fb: &mut [u32], w: usize, h: usize, b: &Borders) {
     let ring = |fb: &mut [u32], off: i32, thick: i32, rgba: (f64, f64, f64, f64)| {
         if thick <= 0 || rgba.3 <= 0.0 {

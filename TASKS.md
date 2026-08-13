@@ -75,9 +75,12 @@ cycling (`←`/`→`/`r`). Remaining, roughly in fidelity-impact order:
   tessellation, mode-7 dual-strip break, thick/dots 4-pass draw. Also fixed
   the screen-Y convention across wave/custom-wave/shape drawing (MilkDrop's
   2D ortho has negative height: NDC y=−1 is the top).
-- **Video echo + composite effects.** `echo_zoom/alpha/orient`, and the
-  `brighten`/`darken`/`solarize`/`invert`/`darken_center` post effects (vars
-  already exist, engine ignores them).
+- ~~Video echo + composite effects.~~ Done: `composite.rs` ports
+  ShowToUser_NoShaders — echo (zoomed/flipped second layer mixed by
+  `echo_alpha`), gamma as a saturating multiply (equivalent to the
+  original's repeated additive draws), the `fShader` corner wash, and the
+  `brighten`/`darken`/`solarize`/`invert` blend-mode filters in original
+  order; `darken_center` diamond drawn with the borders.
 - **Motion vectors.** `mv_*` grid overlay.
 - **Preset auto-switch + blending.** Timed soft cuts (`progress` currently
   approximates a 30s horizon), hard cuts on beat, and the blend-between-presets

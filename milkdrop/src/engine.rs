@@ -5,6 +5,7 @@
 use eel::Program;
 use vis_api::VisData;
 
+use crate::composite;
 use crate::custom_shape::CustomShape;
 use crate::custom_wave::CustomWave;
 use crate::preset::MilkPreset;
@@ -218,6 +219,10 @@ impl MilkEngine {
             imm_rel: [self.levels.bass(), self.levels.mid(), self.levels.treb()],
         };
         wave::draw(&mut self.next, self.w, self.h, data, &wave_p);
+        // darken_center + borders live in the same draw stage (DrawSprites).
+        if vars.get_named("darken_center") > 0.0 {
+            wave::draw_darken_center(&mut self.next, self.w, self.h);
+        }
         wave::draw_borders(
             &mut self.next,
             self.w,
@@ -240,18 +245,21 @@ impl MilkEngine {
             },
         );
 
-        // Composite with gamma (a linear brightness multiply in MilkDrop 1);
-        // the un-gamma'd frame is what feeds back.
-        let gamma = vars.get_named("gamma").clamp(0.0, 8.0);
-        let mut lut = [0u32; 256];
-        for (i, l) in lut.iter_mut().enumerate() {
-            *l = ((i as f64 * gamma) as u32).min(255);
-        }
-        for (o, &p) in self.out.iter_mut().zip(self.next.iter()) {
-            *o = lut[(p >> 16 & 0xff) as usize] << 16
-                | lut[(p >> 8 & 0xff) as usize] << 8
-                | lut[(p & 0xff) as usize];
-        }
+        // Final composite (ShowToUser): video echo + gamma + post filters.
+        // The un-echoed, un-gamma'd frame is what feeds back.
+        let cp = composite::Params {
+            gamma: vars.get_named("gamma").clamp(0.0, 8.0),
+            echo_alpha: vars.get_named("echo_alpha"),
+            echo_zoom: vars.get_named("echo_zoom"),
+            echo_orient: vars.get_named("echo_orient") as i32,
+            brighten: vars.get_named("brighten") > 0.0,
+            darken: vars.get_named("darken") > 0.0,
+            solarize: vars.get_named("solarize") > 0.0,
+            invert: vars.get_named("invert") > 0.0,
+            shader: self.preset.get("fshader", 0.0),
+            time: self.time,
+        };
+        composite::run(&self.next, &mut self.out, self.w, self.h, &cp);
 
         std::mem::swap(&mut self.prev, &mut self.next);
         &self.out

@@ -17,6 +17,7 @@
 //! blending, and MilkDrop 2's HLSL shaders (`warp_1=`/`comp_1=` blocks are
 //! ignored).
 
+pub mod composite;
 pub mod custom_shape;
 pub mod custom_wave;
 pub mod engine;
