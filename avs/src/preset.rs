@@ -24,8 +24,8 @@ use crate::effects::{
     ColorFade, ColorModifier, ColorReduction, Comment, CustomBpm, DotFountain, DotGrid, DotPlane,
     DynamicDistanceModifier, DynamicMovement, DynamicShift, FadeOut, FastBright, Grain,
     Interferences, Interleave, Invert, Mirror, Mosaic, Movement, MovingParticle, Multiplier, Nop,
-    OneTone, OscRing, OscStar, RotatingStars, RotoBlitter, Scatter, SetRenderMode, SimpleSpectrum,
-    Starfield, Superscope, Text, Timescope, Water,
+    OneTone, OscRing, OscStar, Picture, RotatingStars, RotoBlitter, Scatter, SetRenderMode,
+    SimpleSpectrum, Starfield, Superscope, Text, Timescope, Water,
 };
 use crate::font;
 use crate::framebuffer::rgb;
@@ -108,14 +108,21 @@ fn avs_color(c: i32) -> u32 {
     )
 }
 
-/// Load + parse a `.avs` file into a runnable effect list.
+/// Load + parse a `.avs` file into a runnable effect list. Asset-loading
+/// components (Picture) resolve file names against the preset's directory.
 pub fn load_file(path: &Path) -> Result<EffectList, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    parse(&bytes)
+    parse_in_dir(&bytes, path.parent())
 }
 
-/// Parse `.avs` bytes into the root effect list.
+/// Parse `.avs` bytes into the root effect list (no asset directory —
+/// Picture components load nothing).
 pub fn parse(bytes: &[u8]) -> Result<EffectList, String> {
+    parse_in_dir(bytes, None)
+}
+
+/// [`parse`], with a base directory for components that reference files.
+pub fn parse_in_dir(bytes: &[u8], dir: Option<&Path>) -> Result<EffectList, String> {
     let body = if let Some(b) = bytes.strip_prefix(SIGNATURE) {
         b
     } else if let Some(b) = bytes.strip_prefix(SIGNATURE_01) {
@@ -127,13 +134,13 @@ pub fn parse(bytes: &[u8]) -> Result<EffectList, String> {
     // The root is a render list: a mode byte (+ optional extension) then children.
     let mut r = Reader::new(body);
     read_list_header(&mut r);
-    let list = parse_children(&mut r);
+    let list = parse_children(&mut r, dir);
     if !list.effects.is_empty() {
         return Ok(list);
     }
     // Fallback: a few writers omit the root header — retry as a bare child stream.
     let mut r2 = Reader::new(body);
-    let list2 = parse_children(&mut r2);
+    let list2 = parse_children(&mut r2, dir);
     if list2.effects.is_empty() {
         return Err("no supported components in preset".into());
     }
@@ -152,7 +159,7 @@ fn read_list_header(r: &mut Reader) {
 }
 
 /// Read components until the buffer is exhausted, into an effect list.
-fn parse_children(r: &mut Reader) -> EffectList {
+fn parse_children(r: &mut Reader, dir: Option<&Path>) -> EffectList {
     let mut list = EffectList::new();
     while r.remaining() >= 8 {
         let Some(id) = r.i32() else { break };
@@ -177,13 +184,13 @@ fn parse_children(r: &mut Reader) -> EffectList {
                 // Nested Effect List: its config is itself a render list.
                 let mut nr = Reader::new(cfg);
                 read_list_header(&mut nr);
-                let child = parse_children(&mut nr);
+                let child = parse_children(&mut nr, dir);
                 list.push(Box::new(child));
             } else if let Some(effect) = build_ape(&ape, cfg) {
                 list.push(effect);
             }
             // else: unknown APE — skipped.
-        } else if let Some(effect) = build_builtin(id, cfg) {
+        } else if let Some(effect) = build_builtin(id, cfg, dir) {
             list.push(effect);
         }
     }
@@ -192,7 +199,7 @@ fn parse_children(r: &mut Reader) -> EffectList {
 
 /// Map a builtin component id (`initfx` order) + its config to an effect.
 /// Returns `None` for ids not yet supported (the caller skips them).
-fn build_builtin(id: i32, cfg: &[u8]) -> Option<Box<dyn Effect>> {
+fn build_builtin(id: i32, cfg: &[u8], dir: Option<&Path>) -> Option<Box<dyn Effect>> {
     match id {
         0 => Some(Box::new(SimpleSpectrum)),
         1 => Some(Box::new(DotPlane::default())),
@@ -228,7 +235,7 @@ fn build_builtin(id: i32, cfg: &[u8]) -> Option<Box<dyn Effect>> {
         31 => Some(Box::new(Water::default())),
         32 => Some(Box::new(Nop("AVI"))),
         33 => Some(Box::new(CustomBpm::from_config(cfg))),
-        34 => Some(Box::new(Nop("Picture"))),
+        34 => Some(Box::new(Picture::from_config(cfg, dir))),
         35 => Some(Box::new(parse_ddm(cfg))),
         36 => parse_superscope(cfg).map(|s| Box::new(s) as Box<dyn Effect>),
         37 => Some(Box::new(Invert)),

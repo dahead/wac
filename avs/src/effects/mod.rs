@@ -8,6 +8,7 @@ mod color;
 mod ddm;
 mod dmove;
 mod movement;
+mod picture;
 mod render;
 mod sim;
 mod stack;
@@ -21,6 +22,7 @@ pub use color::{ColorModifier, Grain, Mosaic};
 pub use ddm::DynamicDistanceModifier;
 pub use dmove::DynamicMovement;
 pub use movement::Movement;
+pub use picture::Picture;
 pub use render::{
     BassSpin, DotFountain, DotGrid, DotPlane, Interferences, MovingParticle, OscRing, OscStar,
     RotatingStars, SimpleSpectrum, Starfield, Timescope,
@@ -41,9 +43,8 @@ pub(crate) fn cfg_ints(cfg: &[u8]) -> impl Iterator<Item = i32> + '_ {
         .map(|c| i32::from_le_bytes(c.try_into().expect("chunk of 4")))
 }
 
-/// A recognised-but-unrendered component (assets/engine-state effects we don't
-/// model yet: Picture, AVI, SVP). Keeps the preset structure intact while
-/// doing nothing.
+/// A recognised-but-unrendered component (effects we don't model yet: AVI,
+/// SVP). Keeps the preset structure intact while doing nothing.
 #[derive(Debug)]
 pub struct Nop(pub &'static str);
 

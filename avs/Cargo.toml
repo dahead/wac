@@ -17,10 +17,9 @@ raw-window-handle = { workspace = true }
 softbuffer = { workspace = true }
 tracing = { workspace = true }
 byteorder = { workspace = true }
-
-[dev-dependencies]
-# headless PNG dumps for the render-to-buffer check
-image = "0.25"
+# the Picture effect's image loader (BMP is all classic AVS supports; PNG/JPEG
+# are a friendly extension, and PNG also serves the headless shot example)
+image = { version = "0.25", default-features = false, features = ["bmp", "png", "jpeg"] }
 
 [lints]
 workspace = true
