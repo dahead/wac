@@ -10,8 +10,8 @@ is polish, fidelity, or platform follow-up.
   the shortcut isn't picked up on macOS (toggling from the settings panel still
   works).
 - **Some imported AVS presets render imperfectly.** The engine implements a
-  subset of AVS's effects; unported components (e.g. Dynamic Distance
-  Modifier, Custom BPM, Text, Picture) are skipped. The bundled presets
+  subset of AVS's effects; unported components (e.g. Custom BPM, Text,
+  Picture) are skipped. The bundled presets
   (`avs/presets/`) are built only from fully-supported components. (All 24
   built-in Movement modes — incl. slight fuzzify, blocky partial out,
   quadrant, 6-way kaleida — are now ported bit-exactly.)
@@ -37,8 +37,8 @@ is polish, fidelity, or platform follow-up.
   scrollable menu).
 - **Recursive preset scan.** The vis-plugin scans only the top level of the
   presets dir; recurse into subfolders for users who organize presets.
-- **Engine fidelity.** Port the remaining unimplemented components: Dynamic
-  Distance Modifier, Custom BPM, Text, Picture. (Done so far: bit-exact
+- **Engine fidelity.** Port the remaining unimplemented components: Custom
+  BPM, Text, Picture. (Done so far: Dynamic Distance Modifier; bit-exact
   blend/blur/blitter rounding incl. Blur's round-up mode; the global render
   mode honored by all BLEND_LINE-family draw effects; Movement rebuilt as the
   original's static per-pixel `trans_tab` — all 24 built-in modes, custom EEL

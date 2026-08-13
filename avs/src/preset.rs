@@ -22,10 +22,10 @@ use crate::effect::{Effect, EffectList};
 use crate::effects::{
     BassSpin, BlitterFB, Blur, Brightness, BufferSave, Bump, ChannelShift, ClearScreen, ColorClip,
     ColorFade, ColorModifier, ColorReduction, Comment, DotFountain, DotGrid, DotPlane,
-    DynamicMovement, DynamicShift, FadeOut, FastBright, Grain, Interferences, Interleave, Invert,
-    Mirror, Mosaic, Movement, MovingParticle, Multiplier, Nop, OneTone, OscRing, OscStar,
-    RotatingStars, RotoBlitter, Scatter, SetRenderMode, SimpleSpectrum, Starfield, Superscope,
-    Timescope, Water,
+    DynamicDistanceModifier, DynamicMovement, DynamicShift, FadeOut, FastBright, Grain,
+    Interferences, Interleave, Invert, Mirror, Mosaic, Movement, MovingParticle, Multiplier, Nop,
+    OneTone, OscRing, OscStar, RotatingStars, RotoBlitter, Scatter, SetRenderMode, SimpleSpectrum,
+    Starfield, Superscope, Timescope, Water,
 };
 use crate::framebuffer::rgb;
 
@@ -228,7 +228,7 @@ fn build_builtin(id: i32, cfg: &[u8]) -> Option<Box<dyn Effect>> {
         32 => Some(Box::new(Nop("AVI"))),
         33 => Some(Box::new(Nop("Custom BPM"))),
         34 => Some(Box::new(Nop("Picture"))),
-        35 => Some(Box::new(Nop("Dynamic Distance Modifier"))),
+        35 => Some(Box::new(parse_ddm(cfg))),
         36 => parse_superscope(cfg).map(|s| Box::new(s) as Box<dyn Effect>),
         37 => Some(Box::new(Invert)),
         38 => Some(Box::new(OneTone::default())),
@@ -321,6 +321,15 @@ fn parse_superscope(cfg: &[u8]) -> Option<Superscope> {
     }
     let mode = r.i32().unwrap_or(0);
     Superscope::from_config(&point, &frame, &beat, &init, colors, which_ch, mode).ok()
+}
+
+/// Dynamic Distance Modifier config: the 4 code blocks then blend + subpixel.
+fn parse_ddm(cfg: &[u8]) -> DynamicDistanceModifier {
+    let mut r = Reader::new(cfg);
+    let [point, frame, beat, init] = read_four_strings(&mut r);
+    let blend = r.i32().unwrap_or(0) != 0;
+    let subpixel = r.i32().unwrap_or(0) != 0;
+    DynamicDistanceModifier::from_config(&point, &frame, &beat, &init, blend, subpixel)
 }
 
 fn parse_dmove(cfg: &[u8]) -> Option<DynamicMovement> {

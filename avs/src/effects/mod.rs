@@ -4,6 +4,7 @@
 mod blit;
 mod blur;
 mod color;
+mod ddm;
 mod dmove;
 mod movement;
 mod render;
@@ -14,6 +15,7 @@ mod trans;
 pub use blit::{BlitterFB, RotoBlitter};
 pub use blur::{Blur, BlurLevel};
 pub use color::{ColorModifier, Grain, Mosaic};
+pub use ddm::DynamicDistanceModifier;
 pub use dmove::DynamicMovement;
 pub use movement::Movement;
 pub use render::{
