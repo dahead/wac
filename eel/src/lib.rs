@@ -1,5 +1,8 @@
-//! A reimplementation of `ns-eel`, the expression language AVS presets use for
-//! Superscope, Dynamic Movement, Dynamic Shift, Dynamic Distance Color Mod, etc.
+//! A reimplementation of `ns-eel`, the expression language Nullsoft's
+//! visualizers script with — AVS uses it for Superscope, Dynamic Movement,
+//! Dynamic Shift, Dynamic Distance Color Mod, etc.; MilkDrop for its
+//! per-frame/per-pixel preset equations. Shared by the `avs` and `milkdrop`
+//! plugin crates.
 //!
 //! The original is a tiny x86 JIT; this is a tree-walking interpreter over
 //! `f64`. A [`Context`] owns the shared, case-insensitive variable registers and
@@ -104,11 +107,7 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
                 out.push(Tok::Ident(src[start..i].to_ascii_lowercase()));
             }
             _ => {
-                let two = if i + 1 < b.len() {
-                    &src[i..i + 2]
-                } else {
-                    ""
-                };
+                let two = if i + 1 < b.len() { &src[i..i + 2] } else { "" };
                 let (tok, len) = match two {
                     "+=" => (Tok::PlusEq, 2),
                     "-=" => (Tok::MinusEq, 2),
@@ -183,14 +182,25 @@ enum Node {
     Not(Box<Node>),
     Bin(BinOp, Box<Node>, Box<Node>),
     /// `megabuf(i)` (global=false) / `gmegabuf(i)` read.
-    MemGet { global: bool, idx: Box<Node> },
+    MemGet {
+        global: bool,
+        idx: Box<Node>,
+    },
     /// `megabuf(i) = v` write.
-    MemSet { global: bool, idx: Box<Node>, val: Box<Node> },
+    MemSet {
+        global: bool,
+        idx: Box<Node>,
+        val: Box<Node>,
+    },
     If(Box<Node>, Box<Node>, Box<Node>),
     Loop(Box<Node>, Box<Node>),
     While(Box<Node>),
     Block(Vec<Node>),
-    GetOsc { band: Box<Node>, ch: Box<Node>, spec: bool },
+    GetOsc {
+        band: Box<Node>,
+        ch: Box<Node>,
+        spec: bool,
+    },
     Call1(fn(f64) -> f64, Box<Node>),
     Call2(fn(f64, f64) -> f64, Box<Node>, Box<Node>),
 }
@@ -585,20 +595,34 @@ impl Parser<'_> {
             }
             "megabuf" => {
                 want(1)?;
-                Ok(Node::MemGet { global: false, idx: arg(0) })
+                Ok(Node::MemGet {
+                    global: false,
+                    idx: arg(0),
+                })
             }
             "gmegabuf" => {
                 want(1)?;
-                Ok(Node::MemGet { global: true, idx: arg(0) })
+                Ok(Node::MemGet {
+                    global: true,
+                    idx: arg(0),
+                })
             }
             // `width` (arg 1) is a band-averaging window we don't model yet.
             "getosc" => {
                 want(3)?;
-                Ok(Node::GetOsc { band: arg(0), ch: arg(2), spec: false })
+                Ok(Node::GetOsc {
+                    band: arg(0),
+                    ch: arg(2),
+                    spec: false,
+                })
             }
             "getspec" => {
                 want(3)?;
-                Ok(Node::GetOsc { band: arg(0), ch: arg(2), spec: true })
+                Ok(Node::GetOsc {
+                    band: arg(0),
+                    ch: arg(2),
+                    spec: true,
+                })
             }
             "equal" => {
                 want(2)?;

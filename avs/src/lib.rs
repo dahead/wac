@@ -13,7 +13,9 @@ pub mod blend;
 pub mod builder;
 pub mod builtin_presets;
 mod draw;
-pub mod eel;
+// The EEL interpreter lives in its own crate (shared with `milkdrop`);
+// re-exported so `crate::eel::…` paths keep working.
+pub use eel;
 pub mod effect;
 pub mod effects;
 pub mod engine;

@@ -1,0 +1,13 @@
+[package]
+name = "eel"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+vis-api = { workspace = true }
+
+[lints]
+workspace = true
