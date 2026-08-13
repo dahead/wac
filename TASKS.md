@@ -37,8 +37,6 @@ is polish, fidelity, or platform follow-up.
   `r` random, Tab picker). A main-window Options entry could open the picker; a
   flat dropdown won't fit 40+ presets in the 116px window (needs the picker or a
   scrollable menu).
-- **Recursive preset scan.** The vis-plugin scans only the top level of the
-  presets dir; recurse into subfolders for users who organize presets.
 - **Engine fidelity.** Remaining unimplemented components: AVI, SVP. (Done
   so far: Dynamic Distance Modifier, Custom BPM, Text, Picture; bit-exact
   blend/blur/blitter rounding incl. Blur's round-up mode; the global render

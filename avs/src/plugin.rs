@@ -4,7 +4,7 @@
 //! own framebuffer. No use of wac's `render`/wgpu.
 
 use std::num::NonZeroU32;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use raw_window_handle::{
@@ -43,7 +43,8 @@ pub struct AvsPlugin {
     surface: Option<Surface<DispWrap, WinWrap>>,
     _context: Option<Context<DispWrap>>,
     presets_dir: PathBuf,
-    /// Sorted `.avs` filenames found in `presets_dir` (refreshed on `init`).
+    /// Sorted `.avs` paths relative to `presets_dir`, including subfolders
+    /// (refreshed on `init`).
     preset_names: Vec<String>,
     /// Index into `preset_names` of the loaded preset, if any.
     current: Option<usize>,
@@ -91,19 +92,31 @@ impl AvsPlugin {
         }
     }
 
-    /// Re-scan `presets_dir` for `.avs` files into `preset_names` (sorted).
+    /// Re-scan `presets_dir` recursively for `.avs` files into `preset_names`
+    /// (paths relative to `presets_dir`, sorted — subfolders let users keep
+    /// preset packs organized). Depth-capped against symlink cycles.
     fn refresh_presets(&mut self) {
-        let mut names = Vec::new();
-        if let Ok(rd) = std::fs::read_dir(&self.presets_dir) {
+        fn walk(dir: &Path, base: &Path, depth: u32, names: &mut Vec<String>) {
+            if depth > 8 {
+                return;
+            }
+            let Ok(rd) = std::fs::read_dir(dir) else {
+                return;
+            };
             for e in rd.flatten() {
                 let p = e.path();
-                if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("avs"))
-                    && let Some(name) = p.file_name().and_then(|n| n.to_str())
+                if p.is_dir() {
+                    walk(&p, base, depth + 1, names);
+                } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("avs"))
+                    && let Ok(rel) = p.strip_prefix(base)
+                    && let Some(name) = rel.to_str()
                 {
                     names.push(name.to_string());
                 }
             }
         }
+        let mut names = Vec::new();
+        walk(&self.presets_dir, &self.presets_dir, 0, &mut names);
         names.sort();
         self.preset_names = names;
     }
@@ -397,5 +410,35 @@ fn draw_picker(
             0x00B0_B0B0
         };
         font::draw_text(buf, w, h, x0, ry, &format!("{prefix}{label}"), color, scale);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preset_scan_recurses_into_subfolders() {
+        let dir = std::env::temp_dir().join(format!("wac-avs-scan-{}", std::process::id()));
+        let sub = dir.join("pack/deep");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(dir.join("b.avs"), b"x").unwrap();
+        std::fs::write(dir.join("a.AVS"), b"x").unwrap(); // case-insensitive ext
+        std::fs::write(dir.join("skip.txt"), b"x").unwrap();
+        std::fs::write(sub.join("c.avs"), b"x").unwrap();
+
+        let mut p = AvsPlugin::new();
+        p.presets_dir = dir.clone();
+        p.refresh_presets();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(
+            p.preset_names,
+            vec![
+                "a.AVS".to_string(),
+                "b.avs".to_string(),
+                format!("pack{0}deep{0}c.avs", std::path::MAIN_SEPARATOR),
+            ]
+        );
     }
 }
