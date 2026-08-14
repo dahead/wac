@@ -1,7 +1,6 @@
 use crate::pseudo_random;
 use crate::tracks::track_stub;
 use audio::AudioEngine;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use winit::dpi::LogicalSize;
 use winit::keyboard::{Key, NamedKey};
@@ -92,10 +91,7 @@ impl App {
         else {
             return;
         };
-        let mut text = String::from("#EXTM3U\n");
-        for t in &self.playlist.tracks {
-            text.push_str(&format!("#EXTINF:-1,{}\n{}\n", t.title, t.path.display()));
-        }
+        let text = crate::m3u::render(&self.playlist.tracks, &path);
         if let Err(e) = std::fs::write(&path, text) {
             tracing::warn!(path = %path.display(), error = %e, "failed to save playlist");
         }
@@ -113,21 +109,9 @@ impl App {
             tracing::warn!(path = %path.display(), "failed to read playlist");
             return;
         };
-        let base = path.parent();
-        let tracks: Vec<Track> = text
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .map(|l| {
-                let p = PathBuf::from(l);
-                // Resolve relative entries against the playlist's directory.
-                let p = if p.is_absolute() {
-                    p
-                } else {
-                    base.map_or_else(|| p.clone(), |b| b.join(&p))
-                };
-                track_stub(p)
-            })
+        let tracks: Vec<Track> = crate::m3u::parse(&text, path.parent())
+            .into_iter()
+            .map(track_stub)
             .collect();
         self.request_meta(&tracks);
         self.playlist.clear();

@@ -24,6 +24,7 @@ mod dock;
 mod eq_window;
 mod eqf;
 mod hotkeys;
+mod m3u;
 mod main_window;
 mod menu;
 mod mpris;
