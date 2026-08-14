@@ -6,17 +6,13 @@ is polish, fidelity, or platform follow-up.
 
 ## Known issues
 
-- **`.m3u` playlists do not survive crossing platforms.** `save_playlist`
-  writes native absolute paths (`C:\…` on Windows, `/home/…` on Linux) and
-  `load_playlist` classifies them with `Path::is_absolute()`, which is
-  platform-specific — verified with a probe binary on both OSes: Windows says
-  `/home/…` is relative, Linux says `C:\…` is relative. The foreign path is
-  then joined to the playlist's own directory, yielding garbage like
-  `/home/dh/lists/C:\Users\dh\song.mp3`, and every track silently drops.
-  Same-platform save→load is unaffected. Fixing it properly means writing
-  paths relative to the playlist file when possible (which also makes lists
-  portable between machines), and treating a foreign-looking absolute path as
-  absolute so it fails cleanly instead of resolving to nonsense.
+- ~~`.m3u` playlists do not survive crossing platforms.~~ Fixed (2026-08-14):
+  the format moved to `app/src/m3u.rs` (pure `render`/`parse` beside `eqf.rs`,
+  unit-tested without the `rfd` dialogs). Saves now use paths relative to the
+  playlist file when the track sits under it, so a list travelling with its
+  music works on any machine or OS; loads recognise absolute paths in either
+  platform's form and convert Winamp's `\` separators. 8 tests, green on Linux
+  and Windows. Still unexercised through the GUI dialogs on Windows.
 - **Snap/dock: initial layout docks the wrong window.** On first start the
   playlist comes up docked to the main window but the EQ does not, where
   Winamp docks both. Seen on Windows 2026-08-14.
