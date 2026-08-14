@@ -3,7 +3,8 @@
 A cross-platform audio player (**Linux/Wayland, Windows, macOS**) that loads classic
 **Winamp 2.x** `.wsz` skins and reproduces the original interface: the frameless skinned main
 window, the 10-band equalizer, the playlist editor, the spectrum/oscilloscope visualizer, and a
-separate **AVS** effects-visualizer window.
+separate visualizer window running **AVS** (Advanced Visualization Studio) or **MilkDrop** —
+both reimplemented in Rust as loadable plugins.
 
 WAC reads the same `.wsz` skin files Winamp used. A large archive is available from the
 **[Winamp Skin Museum](https://skins.webamp.org/)**, and **[webamp.org](https://webamp.org/)** is a
@@ -12,6 +13,8 @@ browser-based reimplementation that serves as the reference for the skin format.
 <p align="center">
   <img src="docs/screenshot.png" alt="WAC main window, equalizer, and playlist, all skinned with the bundled cyber.wsz skin" width="315">
 </p>
+
+More screenshots (all windows, both bundled skins, MilkDrop): [`SCREENSHOTS.md`](SCREENSHOTS.md).
 
 ---
 
@@ -22,27 +25,47 @@ browser-based reimplementation that serves as the reference for the skin format.
 - **Audio playback** of MP3, FLAC, Ogg/Vorbis, MP4/AAC/ALAC, WAV and AIFF, with play / pause /
   stop / previous / next, a draggable seek bar, and a volume slider, driven by the skin's buttons.
 - **Metadata tags.** Reads title / artist / album tags (ID3v1/v2, Vorbis comments, MP4 atoms, …)
-  and shows tracks as "Artist – Title", falling back to the file name. Read-only — tags are never
-  modified.
+  and shows tracks as "Artist – Title", falling back to the file name (four title formats are
+  selectable in the settings panel). Read-only — tags are never modified.
 - **Multi-track playlist.** Add files or folders, multi-select (Ctrl/Shift-click), reorder by
-  dragging, sort, crop, and save/load `.m3u` playlists. Auto-advances through the queue.
-- **10-band graphic equalizer** with a preamp and on/off bypass, at Winamp's frequency bands.
-- **Visualizer.** A spectrum analyzer and an oscilloscope, colored from the skin's palette. Click
-  the display to cycle Spectrum → Scope → Off.
-- **AVS visualizer.** A separate Advanced Visualization Studio window with effect-based presets
-  (oscilloscope, spectrum, lissajous, spiral, vortex, tunnel — plus loadable `.avs` preset files).
-  Cycle presets with `←` / `→`, pick randomly with `r`, and open the scrollable picker with `Tab`.
+  dragging, sort, crop, save/load portable `.m3u` playlists, and jump-to-file search (`j`).
+  Auto-advances through the queue, with shuffle and repeat.
+- **10-band graphic equalizer** with a preamp, on/off bypass, the classic preset list (Flat,
+  Rock, Techno, …), `.EQF` preset load/save, per-track auto presets, and a response-curve graph
+  you can draw on directly.
+- **ReplayGain** (off / track / album, with an adjustable preamp).
+- **Crossfade and fades.** Track-change crossfade, a separate manual-skip crossfade length,
+  fade-in on play, and fade-out on stop/pause — each individually configurable.
+- **Output control.** Pick the output device and the output buffer length in the settings panel.
+- **Visualizer.** A spectrum analyzer (with peak-hold) and an oscilloscope, colored from the
+  skin's palette. Click the display to cycle Spectrum → Scope → Off.
+- **AVS visualizer.** A pure-Rust reimplementation of Nullsoft AVS 2.81d in a separate window:
+  effect-tree presets scripted with the original expression language, loadable `.avs` preset
+  files, and an on-screen preset picker.
+- **MilkDrop visualizer.** A pure-Rust MilkDrop reimplementation in the same plugin window:
+  classic `.milk` presets — including MilkDrop 2 shader presets, whose HLSL runs on the GPU via a
+  built-in HLSL→WGSL translator — with preset auto-switching and soft-cut blending. Bundled
+  presets included; the ~550 classic presets are one `scripts/fetch-presets.sh` (Windows:
+  `fetch-presets.ps1`) away.
 - **DSP effects.** ~16 built-in effects (gain, bass/treble, overdrive, bitcrusher, echo, chorus,
   flanger, phaser, reverb, compressor, limiter, noise gate, stereo widener, vocal remover, mono),
   plus loading of external `.so` plugins.
+- **Media keys & MPRIS.** OS-wide media-key hotkeys (Windows / macOS / Linux-X11), and on Linux an
+  MPRIS interface on the session bus (`org.mpris.MediaPlayer2.wac`) — this is how Wayland media
+  keys, `playerctl`, and desktop applets control the player.
+- **Single-instance mode.** A second launch forwards its files to the running player and exits;
+  an "enqueue vs play" setting decides what opening a file does.
+- **Window snap/dock.** Winamp-style magnetic edge-snapping between the windows (Windows / macOS /
+  Linux-X11; inert on Wayland, which forbids client positioning).
 - **Skin hot-swap.** Press `s` to cycle through the skins in the folder without restarting.
 - **Main display** with a song-title marquee, an elapsed/remaining time toggle, a live bitrate
   (kbps, tracking VBR) and sample-rate (kHz) readout, and mono/stereo and play-state indicators.
 - **Double size.** Press `Ctrl`+`D` (or toggle it in the settings panel) to render every window at
   2×.
-- **Shade mode** collapses the player to a slim title bar.
-- **State persistence.** Volume, EQ settings, visualizer mode, current skin, playlist, and the
-  position within the current track are restored on the next launch.
+- **Shade mode** collapses the main window and the EQ to slim title bars (the main shade keeps a
+  mini transport + seek bar, the EQ shade mini volume/balance sliders).
+- **State persistence.** Volume, EQ settings, visualizer mode, current skin, playlist, window
+  layout, and the position within the current track are restored on the next launch.
 
 ---
 
@@ -85,9 +108,11 @@ make build          # or: cargo build --release
 make install
 ```
 
-`make install` places the `wac` binary on your path, downloads the default skins to
-`~/.local/share/wac/skins`, and adds a desktop launcher. For a system-wide install, use
-`sudo PREFIX=/usr/local make install`. Remove it with `make uninstall`.
+`make install` places the `wac` binary on your path, downloads two public default skins to
+`~/.local/share/wac/skins`, adds a desktop launcher, and installs the AVS visualizer plugin and
+its presets under `~/.config/wac/vis/` (the MilkDrop plugin currently ships via the portable
+archives — see below). For a system-wide install, use `sudo PREFIX=/usr/local make install`.
+Remove it with `make uninstall`.
 
 ### Run without installing
 
@@ -176,7 +201,7 @@ immediately. Without `--play`, the playlist from the previous session is restore
   play, **drag** to reorder, and **scroll** to navigate. The window is **drag-resizable** from its
   bottom-right corner.
 
-### Keyboard
+### Keyboard (main window)
 
 | Key            | Action                          |
 |----------------|---------------------------------|
@@ -188,12 +213,32 @@ immediately. Without `--play`, the playlist from the previous session is restore
 | `Space`        | Toggle play / pause             |
 | `↑` / `↓`      | Volume up / down                |
 | `→` / `←`      | Seek forward / back 5 seconds   |
-| `.` / `,`      | Seek forward / back 1 second    |
-| `+` / `-`      | Seek forward / back 1 second    |
+| `.` / `+`      | Seek forward 1 second           |
+| `,` / `-`      | Seek back 1 second              |
 | `R`            | Toggle repeat                   |
 | `J`            | Jump to file (type to search the playlist; Enter plays) |
+| `K`            | Open / close the visualizer plugin window (AVS / MilkDrop) |
 | `S`            | Cycle to the next skin          |
 | `Ctrl`+`D`     | Toggle double size              |
+
+While a menu is open, `↑` / `↓` move the selection, `Enter` invokes it, and `Esc` dismisses.
+In the playlist window, `Delete` removes the selected tracks and `Ctrl`+`A` selects all.
+
+### Keyboard (visualizer window)
+
+| Key            | Action                          |
+|----------------|---------------------------------|
+| `Tab`          | Toggle the on-screen preset picker (`↑` / `↓` select, `Enter` loads) |
+| `←` / `→`      | Previous / next preset          |
+| `Y` / `U`      | Previous / next preset (classic AVS bindings; `P` / `N` also work) |
+| `R` / `Space`  | Random preset                   |
+| `Esc`          | Close the picker, leave fullscreen, then close the window |
+
+**Double-click** the visualizer window to toggle borderless fullscreen.
+
+The OS-wide **media keys** (play/pause, stop, next, previous) also control WAC where the platform
+allows global key grabs (Windows, macOS, Linux/X11). On Wayland, use MPRIS instead — the
+compositor's media keys, `playerctl`, and desktop applets all reach WAC through it.
 
 ---
 
@@ -218,8 +263,34 @@ ships no region mask).
 
 ## Equalizer
 
-Open the EQ window from the **Options → Equalizer** menu (the Options button on the main window). It provides a preamp, 10 band
-sliders (±12 dB), and an **ON** toggle to bypass it. Changes apply immediately.
+Open the EQ window with the main window's **EQ** button or from the **Options → Equalizer** menu.
+It provides a preamp, 10 band sliders (±12 dB), and an **ON** toggle to bypass it; changes apply
+immediately. You can also draw the response curve directly onto the graph with the mouse.
+
+The **PRESETS** button opens a menu with the classic Winamp presets (Flat, Rock, Techno, …),
+**Load file… / Save file…** for `.EQF` preset files, **Save preset for this file** (a per-track
+preset stored under `~/.config/wac/eq_presets/`), and **Set as default**. With **AUTO** enabled,
+each track change loads that track's saved preset (or the default) automatically.
+
+## Visualizers
+
+The main-window display has a built-in **spectrum analyzer / oscilloscope** — click it to cycle
+Spectrum → Scope → Off.
+
+The full visualizers live in a separate window: press `k` (or **Options → Vis Presets**) to open
+it. Two plugins ship with WAC, selectable via the settings panel's **VIS PLUGIN** row:
+
+- **AVS** — a reimplementation of Nullsoft Advanced Visualization Studio 2.81d. Bundled `.avs`
+  presets are installed on first run; drop more into `~/.config/wac/vis/avs/presets/`.
+- **MilkDrop** — a reimplementation of MilkDrop, including MilkDrop 2 shader presets (their HLSL
+  is translated to WGSL and runs on the GPU). Presets auto-switch with soft-cut blending. Bundled
+  presets are installed on first run; fetch the ~550 classic MilkDrop presets with
+  `scripts/fetch-presets.sh` (Windows: `scripts/fetch-presets.ps1`; add `--cream` for the ~9700
+  community presets of the Cream of the Crop pack).
+
+Both are ordinary vis plugins (`.so`/`.dll` cdylibs) loaded from `vis/` beside the binary or from
+`~/.config/wac/vis/` — third-party plugins implementing the `vis-api` crate's `VisPlugin` trait
+load the same way.
 
 ## DSP plugins
 
@@ -235,16 +306,25 @@ exported with its `export_plugin!` macro.
 
 ## Configuration
 
-WAC stores its state in:
+WAC stores its state in `~/.config/wac/config.toml` (Windows: `%APPDATA%\wac`, macOS:
+`~/Library/Application Support/wac`). This includes volume, EQ settings, ReplayGain / crossfade /
+output options, visualizer mode and plugin, selected skin, the double-size flag, the playlist,
+window positions, and the position within the current track. It is written on exit and restored on
+launch; command-line options (such as `--play`) override the saved values for that session.
+
+The full layout of the config directory:
 
 ```
-~/.config/wac/config.toml
+~/.config/wac/
+├── config.toml               # all settings + session state
+├── plugins/                  # external DSP plugins (.so / .dll)
+├── vis/                      # external visualizer plugins (.so / .dll)
+│   ├── avs/presets/          # .avs presets (bundled ones self-seed here)
+│   └── milkdrop/
+│       ├── presets/          # .milk presets (bundled + fetched packs)
+│       └── textures/         # custom preset textures
+└── eq_presets/               # per-track EQ presets (<file-stem>.eqf)
 ```
-
-This includes volume, EQ settings, visualizer mode, selected skin, the double-size flag, the
-playlist, and the position within the current track. It is written on exit and restored on launch;
-command-line options (such as `--play`) override the saved values for that session. External DSP
-plugins are loaded from `~/.config/wac/plugins/`.
 
 ---
 
@@ -262,7 +342,7 @@ Open tasks and backlog are in [`TASKS.md`](TASKS.md).
 - **[webamp.org](https://webamp.org/)** — browser-based Winamp reimplementation and reference for
   the `.wsz` skin format.
 - **[Winamp Skin Museum](https://skins.webamp.org/)** — archive of skins.
-- Built with Rust, `winit`, `wgpu`, `symphonia`, `cpal`, and `rustfft`.
+- Built with Rust, `winit`, `wgpu`, `symphonia`, `cpal`, `rustfft`, and `rubato`.
 
 WAC is an independent project and is not affiliated with or endorsed by Winamp or its rights
 holders.

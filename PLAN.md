@@ -1,3 +1,9 @@
+> **Historical document.** This is the original pre-project milestone sketch, kept
+> for reference. All milestones shipped long ago and several "out of scope" items
+> (non-MP3 formats, five windows, MilkDrop/AVS plugin visualizers, Windows/macOS
+> builds) have since been implemented. See `README.md` for what the app does today
+> and `TASKS.md` for the live backlog.
+
 Winamp-Skinned MP3 Player — Plan
 Stack: Rust · winit · wgpu · symphonia · cpal
 Milestones

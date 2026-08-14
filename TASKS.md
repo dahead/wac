@@ -103,6 +103,13 @@ is polish, fidelity, or platform follow-up.
   default to the user config dir, so they run fine from the unpacked archive),
   and the INSTALL file explains it. Takes effect in the archives with the next
   packaging pass.
+- **`install.sh` lags the packaging scripts.** It installs only the AVS vis
+  plugin (no `libmilkdrop.so` + presets), and it fetches the two public museum
+  skins instead of also installing the bundled `cyber.wsz`/`wac.wsz` — its
+  "skins aren't committed" comment predates the bundled skins. Bring it to
+  parity with `scripts/package.sh` (both vis plugins with their preset sets,
+  bundled skins installed as the defaults). Found 2026-08-14 during a docs
+  pass.
 - **Windows install/uninstall scripts.** `scripts/install.ps1` /
   `uninstall.ps1` (Start-menu shortcut + deploy `avs.dll`/presets), to match the
   Linux `install.sh`/`uninstall.sh`. The release zip is portable (run in place),
