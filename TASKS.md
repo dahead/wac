@@ -35,11 +35,21 @@ is polish, fidelity, or platform follow-up.
   `wac_vis_create` present; MilkDrop's `md2shot` renders all five bundled
   presets plus a soft-cut blend frame on DX12 (MD2 HLSL→WGSL path included).
   WASAPI audio confirmed separately on real hardware.
-  **Still open** — all need an interactive desktop session (a headless SSH
-  session has no valid wgpu surface: `Surface::configure → Invalid surface`):
-  live windowed rendering, `%APPDATA%\wac` config/preset self-seeding on first
-  run, in-app `.dll` vis-plugin load, single-instance via named pipe, menus,
-  dragging/snap-dock, and media-key hotkeys.
+  Also verified **live on the VM desktop** (launched into the interactive
+  console session, screenshots captured back): all three skinned windows
+  render frameless and region-shaped, docked exactly per the saved
+  `main_pos`/`eq_pos`/`pl_pos` — so `set_outer_position` works on Windows;
+  first run writes `%APPDATA%\wac\config.toml`; both vis plugins load in-app
+  from `vis\` beside the binary and self-seed their presets into
+  `%APPDATA%\wac\vis\{avs,milkdrop}\presets\`; the AVS and MilkDrop vis
+  windows both open (`k`) with the configured plugin; 4 global media-key
+  hotkeys register; and single-instance works — a second launch forwards its
+  file over the named pipe and exits 0 while the primary enqueues it.
+  **Still open** (needs a human at the machine): menus/flyouts, keyboard
+  shortcuts, `Ctrl+D`, shade modes, drag + snap-dock interaction, playlist
+  drag-resize, vis fullscreen/Tab picker, and anything audible. Note both vis
+  canvases render black on the VM because it has no audio device (silence →
+  no waveform); that is consistent but unconfirmed until tested with sound.
 - **Windows install/uninstall scripts.** `scripts/install.ps1` /
   `uninstall.ps1` (Start-menu shortcut + deploy `avs.dll`/presets), to match the
   Linux `install.sh`/`uninstall.sh`. The release zip is portable (run in place),
