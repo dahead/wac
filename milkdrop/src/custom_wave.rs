@@ -11,6 +11,7 @@ use eel::{Context, Program, VarRef};
 use vis_api::{VIS_POINTS, VisData};
 
 use crate::preset::WaveCode;
+use crate::sound::{NUM_FREQUENCIES, Sound};
 use crate::vars::FrameInputs;
 use crate::wave::{line, plot, smooth_wave};
 
@@ -150,6 +151,7 @@ impl CustomWave {
         w: usize,
         h: usize,
         data: &VisData,
+        sound: &Sound,
         inp: &FrameInputs,
         wave_scale: f64,
         alpha_mult: f64,
@@ -169,21 +171,23 @@ impl CustomWave {
         }
         let n = nsamples as usize;
 
-        // Fetch + smooth the source data (waveform ±128, spectrum mapped
-        // back from wac's log-scaled bytes to a linear magnitude — an
-        // approximation of the original's raw FFT scale).
+        // Fetch + smooth the source data — `m_sound.fWaveform` (±128 floats)
+        // or `m_sound.fSpectrum` (the plugin-side FFT of the damped
+        // waveform), exactly the two arrays the original reads.
         let max_samples = if self.code.spectrum {
-            512
+            NUM_FREQUENCIES as i32
         } else {
             WAVEFORM_SAMPLES
         };
         let fetch = |ch: usize, idx: i32| -> f64 {
-            let i = idx.clamp(0, VIS_POINTS as i32 - 1) as usize;
             if self.code.spectrum {
-                let s = data.spectrum[ch][i] as f64 / 255.0;
-                10f64.powf(s * 4.0 - 2.5)
+                let i = idx.clamp(0, NUM_FREQUENCIES as i32 - 1) as usize;
+                sound.spectrum[ch][i] as f64
             } else {
-                data.waveform[ch][i] as f64 - 128.0
+                // The waveform buffer is 576 wide; only 480 are "valid" but
+                // sep offsets may reach past them, like the original.
+                let i = idx.clamp(0, VIS_POINTS as i32 - 1) as usize;
+                sound.waveform[ch][i] as f64
             }
         };
         let sep = self.code.sep;

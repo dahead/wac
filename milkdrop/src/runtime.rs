@@ -8,7 +8,8 @@ use vis_api::VisData;
 use crate::custom_shape::CustomShape;
 use crate::custom_wave::CustomWave;
 use crate::preset::MilkPreset;
-use crate::vars::{AudioLevels, FrameInputs, Vars};
+use crate::sound::Sound;
+use crate::vars::{FrameInputs, Vars};
 use crate::warp::{MESH_X, MESH_Y};
 
 pub struct PresetRuntime {
@@ -38,7 +39,7 @@ impl PresetRuntime {
     /// run `per_frame_init`, capture `q1..q8`, and build the custom
     /// wave/shape contexts (their init code runs now, seeing the post-init
     /// q values — the original's RecompileExpressions at load).
-    pub fn new(preset: MilkPreset, levels: &AudioLevels, time: f64) -> Result<Self, String> {
+    pub fn new(preset: MilkPreset, levels: &Sound, time: f64) -> Result<Self, String> {
         let mut vars = Vars::new(&preset);
         let prog_init = vars.ctx.compile(&preset.per_frame_init)?;
         let prog_frame = vars.ctx.compile(&preset.per_frame)?;
@@ -94,7 +95,7 @@ impl PresetRuntime {
     pub fn run_frame(
         &mut self,
         data: &VisData,
-        levels: &AudioLevels,
+        levels: &Sound,
         w: usize,
         h: usize,
         time: f64,
@@ -120,7 +121,7 @@ impl PresetRuntime {
     #[allow(clippy::too_many_arguments)]
     pub fn frame_inputs(
         &self,
-        levels: &AudioLevels,
+        levels: &Sound,
         time: f64,
         fps: f64,
         frame: u64,
@@ -146,7 +147,7 @@ impl PresetRuntime {
 #[allow(clippy::too_many_arguments)]
 fn seed_inputs(
     v: &mut Vars,
-    levels: &AudioLevels,
+    levels: &Sound,
     w: usize,
     h: usize,
     time: f64,

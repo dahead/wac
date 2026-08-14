@@ -59,8 +59,11 @@ cycling (`←`/`→`/`r`). Remaining, roughly in fidelity-impact order:
   fetch/smoothing (480-sample waveform / 512-bin spectrum, two-pass
   smoothing, SmoothWave doubling), dots/thick/additive draw modes, and
   gouraud-shaded (optionally textured) n-gon shapes with borders and
-  `instance`/`num_inst`. Spectrum values are mapped back from wac's
-  log-scaled bytes — an approximation of the original's raw FFT scale.
+  `instance`/`num_inst`. The former spectrum-scale approximation is gone:
+  `fft.rs`/`sound.rs` port the original's fft.cpp + AnalyzeNewSound + the
+  plugin-side `mysound` pass, so custom spectrum waves read the real
+  `fSpectrum` floats and bass/mid/treb(+`_att`) are the original's
+  `imm_rel`/`avg_rel` band levels.
 - ~~Verify the warp transform against the MilkDrop source.~~ Done: diffed
   against vis_milk2's `milkdropfs.cpp`/`plugin.cpp`. Ripple constants were
   already exact; fixed `rad` (unnormalized, aspect-scaled), `ang` (y-up

@@ -19,7 +19,7 @@ use crate::composite;
 use crate::motion;
 use crate::preset::MilkPreset;
 use crate::runtime::PresetRuntime;
-use crate::vars::AudioLevels;
+use crate::sound::Sound;
 use crate::warp::{self, MESH_X, MESH_Y, WarpParams};
 use crate::wave::{self, WaveParams};
 
@@ -47,7 +47,7 @@ pub struct MilkEngine {
     cur: PresetRuntime,
     /// The outgoing preset + blend clock/pattern during a soft cut.
     blending: Option<(PresetRuntime, BlendState)>,
-    levels: AudioLevels,
+    sound: Sound,
     /// Global clock — NOT reset on preset switches (like `GetTime()`).
     time: f64,
     frame_count: u64,
@@ -79,10 +79,10 @@ impl std::fmt::Debug for MilkEngine {
 impl MilkEngine {
     /// New engine loaded with the built-in default preset.
     pub fn new(w: usize, h: usize) -> Self {
-        let levels = AudioLevels::default();
+        let sound = Sound::default();
         let preset = crate::preset::parse(crate::seed::PRESETS[0].1);
         // The built-in preset is a compile-checked constant.
-        let cur = PresetRuntime::new(preset, &levels, 0.0).expect("bundled preset compiles");
+        let cur = PresetRuntime::new(preset, &sound, 0.0).expect("bundled preset compiles");
         Self {
             w: w.max(1),
             h: h.max(1),
@@ -91,7 +91,7 @@ impl MilkEngine {
             out: vec![0; w.max(1) * h.max(1)],
             cur,
             blending: None,
-            levels,
+            sound,
             time: 0.0,
             frame_count: 0,
             preset_start_time: 0.0,
@@ -138,7 +138,7 @@ impl MilkEngine {
         preset: MilkPreset,
         blend_time: f64,
     ) -> Result<(), String> {
-        let new_rt = PresetRuntime::new(preset, &self.levels, self.time)?;
+        let new_rt = PresetRuntime::new(preset, &self.sound, self.time)?;
         let old_rt = std::mem::replace(&mut self.cur, new_rt);
         if blend_time >= 0.001 {
             let (aspx, aspy) = aspect(self.w, self.h);
@@ -181,7 +181,7 @@ impl MilkEngine {
         // adaptive threshold, which doubles on a cut and decays back to the
         // base with a halflife (the exact constants of the original).
         if fps > 1.0 && !self.hard_cuts_disabled {
-            let loud = self.levels.bass() + self.levels.mid() + self.levels.treb();
+            let loud = self.sound.bass() + self.sound.mid() + self.sound.treb();
             if loud > self.hard_cut_thresh * 3.0 {
                 if self.pending_cut.is_none() {
                     self.pending_cut = Some(0.0);
@@ -214,7 +214,7 @@ impl MilkEngine {
         self.time += dt;
         self.frame_count += 1;
         let fps = 1.0 / dt;
-        self.levels.update(data);
+        self.sound.update(data, fps);
         self.update_timers(fps);
 
         // `progress` runs 0..1 from the preset load to the scheduled switch.
@@ -229,7 +229,7 @@ impl MilkEngine {
                 let lerp = b.progress.clamp(0.0, 1.0);
                 self.cur.run_frame(
                     data,
-                    &self.levels,
+                    &self.sound,
                     w,
                     h,
                     time,
@@ -238,12 +238,12 @@ impl MilkEngine {
                     progress,
                     Some((&old_rt.vars, lerp)),
                 );
-                old_rt.run_frame(data, &self.levels, w, h, time, fps, frame, progress, None);
+                old_rt.run_frame(data, &self.sound, w, h, time, fps, frame, progress, None);
                 blend::mix_vars(&mut self.cur.vars, &old_rt.vars, b.progress);
             }
             None => {
                 self.cur
-                    .run_frame(data, &self.levels, w, h, time, fps, frame, progress, None);
+                    .run_frame(data, &self.sound, w, h, time, fps, frame, progress, None);
             }
         }
 
@@ -312,7 +312,7 @@ impl MilkEngine {
         let wave_scale = self.blended_scalar("fwavescale", 1.0);
         let cur_inputs =
             self.cur
-                .frame_inputs(&self.levels, self.time, fps, self.frame_count, progress);
+                .frame_inputs(&self.sound, self.time, fps, self.frame_count, progress);
         // Incoming preset draws at `progress` alpha, outgoing at `1-progress`.
         let alpha_new = self.blending.as_ref().map_or(1.0, |(_, b)| b.progress);
         for s in &mut self.cur.custom_shapes {
@@ -321,7 +321,7 @@ impl MilkEngine {
         if let Some((old_rt, b)) = &mut self.blending {
             let alpha_old = 1.0 - b.progress;
             let old_inputs =
-                old_rt.frame_inputs(&self.levels, self.time, fps, self.frame_count, progress);
+                old_rt.frame_inputs(&self.sound, self.time, fps, self.frame_count, progress);
             for s in &mut old_rt.custom_shapes {
                 s.draw(&mut self.next, self.w, self.h, data, &old_inputs, alpha_old);
             }
@@ -332,6 +332,7 @@ impl MilkEngine {
                 self.w,
                 self.h,
                 data,
+                &self.sound,
                 &cur_inputs,
                 wave_scale,
                 alpha_new,
@@ -340,7 +341,7 @@ impl MilkEngine {
         if let Some((old_rt, b)) = &mut self.blending {
             let alpha_old = 1.0 - b.progress;
             let old_inputs =
-                old_rt.frame_inputs(&self.levels, self.time, fps, self.frame_count, progress);
+                old_rt.frame_inputs(&self.sound, self.time, fps, self.frame_count, progress);
             let old_scale = old_rt.preset.get("fwavescale", 1.0);
             for cw in &mut old_rt.custom_waves {
                 cw.draw(
@@ -348,6 +349,7 @@ impl MilkEngine {
                     self.w,
                     self.h,
                     data,
+                    &self.sound,
                     &old_inputs,
                     old_scale,
                     alpha_old,
@@ -377,7 +379,7 @@ impl MilkEngine {
             mod_start: self.blended_scalar("fmodwavealphastart", 0.75),
             mod_end: self.blended_scalar("fmodwavealphaend", 0.95),
             time: self.time,
-            imm_rel: [self.levels.bass(), self.levels.mid(), self.levels.treb()],
+            imm_rel: [self.sound.bass(), self.sound.mid(), self.sound.treb()],
             blending: self.blending.is_some(),
         };
         let old_wave = self
@@ -469,8 +471,6 @@ mod tests {
             let s = (i as f64 * 0.15).sin();
             d.waveform[0][i] = (128.0 + s * 90.0) as u8;
             d.waveform[1][i] = (128.0 - s * 90.0) as u8;
-            d.spectrum[0][i] = 120;
-            d.spectrum[1][i] = 120;
         }
         d
     }
@@ -679,11 +679,9 @@ mod tests {
             e.render(&silent, 1.0 / 60.0);
             e.take_pending_cut();
         }
-        let mut d = VisData::default();
-        for i in 0..vis_api::VIS_POINTS {
-            d.spectrum[0][i] = 255;
-            d.spectrum[1][i] = 255;
-        }
+        // A loud tone: after a silent long-average, the first analyzed frame
+        // sends the relative band levels far past the threshold.
+        let d = loud_data();
         let mut fired = None;
         for _ in 0..5 {
             e.render(&d, 1.0 / 60.0);

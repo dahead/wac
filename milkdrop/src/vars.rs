@@ -1,9 +1,8 @@
 //! The MilkDrop EEL variable registry (one [`eel::Context`] per loaded preset,
-//! shared by the init/frame/pixel code blocks) and the bass/mid/treb audio
-//! levels the equations read.
+//! shared by the init/frame/pixel code blocks). The bass/mid/treb levels the
+//! equations read live in [`crate::sound`].
 
 use eel::{Context, VarRef};
-use vis_api::{VIS_POINTS, VisData};
 
 use crate::preset::MilkPreset;
 
@@ -251,66 +250,4 @@ pub struct FrameInputs {
     /// The main context's `q1..q8` as of *after* the preset's `per_frame`
     /// code ran (that's what the original copies into each wave/shape VM).
     pub q: [f64; 8],
-}
-
-/// Bass/mid/treb levels derived from the host's 576-point spectrum, normalized
-/// so each hovers around 1.0 (MilkDrop convention), plus attenuated (smoothed)
-/// versions.
-#[derive(Debug, Clone)]
-pub struct AudioLevels {
-    /// Long-running per-band average the immediate value is normalized by.
-    long_avg: [f64; 3],
-    /// Smoothed (attenuated) normalized levels.
-    att: [f64; 3],
-    /// Immediate normalized levels.
-    pub imm: [f64; 3],
-}
-
-impl Default for AudioLevels {
-    fn default() -> Self {
-        Self {
-            long_avg: [0.1; 3],
-            att: [1.0; 3],
-            imm: [1.0; 3],
-        }
-    }
-}
-
-impl AudioLevels {
-    /// Band edges in spectrum bins (bass / mid / treb).
-    const BANDS: [(usize, usize); 3] = [(0, 24), (24, 140), (140, 480)];
-
-    pub fn update(&mut self, data: &VisData) {
-        for (b, (lo, hi)) in Self::BANDS.iter().enumerate() {
-            let mut sum = 0.0;
-            for i in *lo..(*hi).min(VIS_POINTS) {
-                sum += (data.spectrum[0][i] as f64 + data.spectrum[1][i] as f64) * 0.5;
-            }
-            let raw = sum / (hi - lo) as f64 / 255.0;
-            // Slow-moving long average keeps imm centred on ~1.0 whatever the
-            // material's overall loudness (MilkDrop does the same).
-            self.long_avg[b] = self.long_avg[b] * 0.992 + raw * 0.008;
-            self.imm[b] = raw / self.long_avg[b].max(0.001);
-            self.att[b] = self.att[b] * 0.8 + self.imm[b] * 0.2;
-        }
-    }
-
-    pub fn bass(&self) -> f64 {
-        self.imm[0]
-    }
-    pub fn mid(&self) -> f64 {
-        self.imm[1]
-    }
-    pub fn treb(&self) -> f64 {
-        self.imm[2]
-    }
-    pub fn bass_att(&self) -> f64 {
-        self.att[0]
-    }
-    pub fn mid_att(&self) -> f64 {
-        self.att[1]
-    }
-    pub fn treb_att(&self) -> f64 {
-        self.att[2]
-    }
 }
