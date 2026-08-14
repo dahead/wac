@@ -28,6 +28,7 @@ fn wgsl_ty(ty: Ty) -> &'static str {
         Ty::Mat2 => "mat2x2f",
         Ty::Mat3 => "mat3x3f",
         Ty::Mat4 => "mat4x4f",
+        Ty::Mat2x3 => "mat2x3f",
     }
 }
 
@@ -422,6 +423,17 @@ impl Emitter {
         }
     }
 
+    /// Coerce a condition to bool — HLSL truth-tests numeric scalars
+    /// against zero (`if (mask)`).
+    fn condition(&self, expr: String, ty: Ty) -> Result<String, String> {
+        match ty {
+            Ty::Bool => Ok(expr),
+            Ty::Float => Ok(format!("(({expr}) != 0.0)")),
+            Ty::Int => Ok(format!("(({expr}) != 0)")),
+            _ => Err("condition must be a bool or scalar".into()),
+        }
+    }
+
     /// The common type of two operands under HLSL promotion.
     fn common(a: Ty, b: Ty) -> Result<Ty, String> {
         if a == b {
@@ -519,7 +531,7 @@ impl Emitter {
                 let is = self.coerce(is, it, Ty::Int)?;
                 let out = match bt {
                     Ty::Mat2 => Ty::Vec2,
-                    Ty::Mat3 => Ty::Vec3,
+                    Ty::Mat3 | Ty::Mat2x3 => Ty::Vec3,
                     Ty::Mat4 => Ty::Vec4,
                     Ty::Vec2 | Ty::Vec3 | Ty::Vec4 => Ty::Float,
                     _ => return Err("indexing a scalar".into()),
@@ -532,6 +544,10 @@ impl Emitter {
                     // -(a > b): the comparison acts as 0/1.
                     let s = self.coerce(s, Ty::Bool, Ty::Float)?;
                     return Ok((format!("-({s})"), Ty::Float));
+                }
+                if *op == "-" && matches!(t, Ty::Mat2 | Ty::Mat3 | Ty::Mat4 | Ty::Mat2x3) {
+                    // WGSL has no unary minus on matrices.
+                    return Ok((format!("(({s}) * -1.0)"), t));
                 }
                 if *op == "!" && t != Ty::Bool {
                     // HLSL !x on a number tests against zero.
@@ -550,9 +566,7 @@ impl Emitter {
             Expr::Binary(op, a, b) => self.binary(op, a, b),
             Expr::Ternary(c, a, b) => {
                 let (cs, ct) = self.expr(c)?;
-                if ct != Ty::Bool {
-                    return Err("ternary condition must be bool".into());
-                }
+                let cs = self.condition(cs, ct)?;
                 let (as_, at) = self.expr(a)?;
                 let (bs, bt) = self.expr(b)?;
                 let common = Self::common(at, bt)?;
@@ -576,11 +590,13 @@ impl Emitter {
             }
             "==" | "!=" | "<" | ">" | "<=" | ">=" => {
                 let common = Self::common(at, bt)?;
-                if common.lanes() != Some(1) {
-                    return Err("vector comparisons are not supported".into());
-                }
                 let as_ = self.coerce(as_, at, common)?;
                 let bs = self.coerce(bs, bt, common)?;
+                if common.lanes().is_some_and(|l| l > 1) {
+                    // Vector comparisons act as component-wise 0/1 masks in
+                    // HLSL arithmetic; convert the WGSL bool vector to float.
+                    return Ok((format!("{}(({as_}) {op} ({bs}))", wgsl_ty(common)), common));
+                }
                 Ok((format!("(({as_}) {op} ({bs}))"), Ty::Bool))
             }
             _ => {
@@ -633,6 +649,28 @@ impl Emitter {
                         }
                         _ => return Err(format!("bad operands for *: {at:?}, {bt:?}")),
                     },
+                    // HLSL matrix ± scalar is component-wise; WGSL has no
+                    // such operator, so splat the scalar into a matrix.
+                    _ if matches!(op, "+" | "-" | "/") => {
+                        let comps = |m: Ty| match m {
+                            Ty::Mat2 => Some(4usize),
+                            Ty::Mat3 => Some(9),
+                            Ty::Mat4 => Some(16),
+                            Ty::Mat2x3 => Some(6),
+                            _ => None,
+                        };
+                        if let (Some(n), Some(1)) = (comps(at), bt.lanes()) {
+                            let s = self.coerce(bs, bt, Ty::Float)?;
+                            bs = format!("{}({})", wgsl_ty(at), vec![s; n].join(", "));
+                            at
+                        } else if let (Some(1), Some(n)) = (at.lanes(), comps(bt)) {
+                            let s = self.coerce(as_, at, Ty::Float)?;
+                            as_ = format!("{}({})", wgsl_ty(bt), vec![s; n].join(", "));
+                            bt
+                        } else {
+                            return Err(format!("bad operands for {op}: {at:?}, {bt:?}"));
+                        }
+                    }
                     _ => return Err(format!("bad operands for {op}: {at:?}, {bt:?}")),
                 };
                 Ok((format!("(({as_}) {op} ({bs}))"), out))
@@ -648,6 +686,38 @@ impl Emitter {
         }
         // Type constructors.
         if let Some(ty) = Ty::from_name(name) {
+            // Matrix constructors flatten their args to scalar components in
+            // argument order — HLSL allows e.g. float2x2(some_float4). The
+            // argument-identical order keeps the transposed-`mul` convention
+            // intact (see the module doc).
+            if let Some(n) = match ty {
+                Ty::Mat2 => Some(4usize),
+                Ty::Mat3 => Some(9),
+                Ty::Mat4 => Some(16),
+                Ty::Mat2x3 => Some(6),
+                _ => None,
+            } {
+                let mut comps = Vec::new();
+                for a in args {
+                    let (s, t) = self.expr(a)?;
+                    match t.lanes() {
+                        Some(1) => comps.push(self.coerce(s, t, Ty::Float)?),
+                        Some(l) => {
+                            for c in "xyzw".chars().take(l as usize) {
+                                comps.push(format!("({s}).{c}"));
+                            }
+                        }
+                        None => return Err(format!("matrix arg of type {t:?}")),
+                    }
+                }
+                if comps.len() != n {
+                    return Err(format!(
+                        "{name} constructor needs {n} components, got {}",
+                        comps.len()
+                    ));
+                }
+                return Ok((format!("{}({})", wgsl_ty(ty), comps.join(", ")), ty));
+            }
             if args.len() == 1 {
                 let (s, t) = self.expr(&args[0])?;
                 return Ok((self.coerce(s, t, ty)?, ty));
@@ -721,6 +791,11 @@ impl Emitter {
             }
             "lum" => {
                 let (cs, ct) = self.one_arg(args, name)?;
+                // lum is a macro in the original — dot(x, float3(.32,.49,.29))
+                // — so a float2 arg implicitly truncates the weight vector.
+                if ct == Ty::Vec2 {
+                    return Ok((format!("dot({cs}, vec2f(0.32, 0.49))"), Ty::Float));
+                }
                 let cs = self.coerce(cs, ct, Ty::Vec3)?;
                 return Ok((format!("lum({cs})"), Ty::Float));
             }
@@ -730,10 +805,17 @@ impl Emitter {
                 }
                 let (as_, at) = self.expr(&args[0])?;
                 let (bs, bt) = self.expr(&args[1])?;
+                // HLSL mul(vector, vector) is the dot product.
+                if at.lanes().is_some_and(|l| l > 1) && at == bt {
+                    return Ok((format!("dot({as_}, {bs})"), Ty::Float));
+                }
                 let out = match (at, bt) {
                     (Ty::Vec2, Ty::Mat2) | (Ty::Mat2, Ty::Vec2) => Ty::Vec2,
                     (Ty::Vec3, Ty::Mat3) | (Ty::Mat3, Ty::Vec3) => Ty::Vec3,
                     (Ty::Vec4, Ty::Mat4) | (Ty::Mat4, Ty::Vec4) => Ty::Vec4,
+                    // HLSL float2x3: mul(m, v3) → v2, mul(v2, m) → v3.
+                    (Ty::Mat2x3, Ty::Vec3) => Ty::Vec2,
+                    (Ty::Vec2, Ty::Mat2x3) => Ty::Vec3,
                     (Ty::Mat2, Ty::Mat2) => Ty::Mat2,
                     (Ty::Mat3, Ty::Mat3) => Ty::Mat3,
                     (Ty::Mat4, Ty::Mat4) => Ty::Mat4,
@@ -802,6 +884,12 @@ impl Emitter {
                         ty = t;
                     }
                     parts.push(s);
+                }
+                // HLSL normalize(scalar) is x * rsqrt(x*x) (≈ sign); WGSL's
+                // normalize only takes vectors.
+                if name == "normalize" && ty.lanes() == Some(1) {
+                    let s = self.coerce(parts.remove(0), ty, Ty::Float)?;
+                    return Ok((format!("(({s}) * inverseSqrt(({s}) * ({s})))"), Ty::Float));
                 }
                 return Ok((format!("{name}({})", parts.join(", ")), ty));
             }
@@ -926,9 +1014,7 @@ impl Emitter {
             Stmt::Assign(lhs, op, rhs) => self.assign(lhs, op, rhs, out, indent)?,
             Stmt::If(cond, then, els) => {
                 let (cs, ct) = self.expr(cond)?;
-                if ct != Ty::Bool {
-                    return Err("if condition must be bool".into());
-                }
+                let cs = self.condition(cs, ct)?;
                 out.push_str(&format!("{pad}if ({cs}) {{\n"));
                 self.stmts(then, out, indent + 1)?;
                 if els.is_empty() {
@@ -945,9 +1031,7 @@ impl Emitter {
                 self.scopes.push(HashMap::new());
                 self.stmt(init, out, indent)?;
                 let (cs, ct) = self.expr(cond)?;
-                if ct != Ty::Bool {
-                    return Err("for condition must be bool".into());
-                }
+                let cs = self.condition(cs, ct)?;
                 out.push_str(&format!("{pad}loop {{\n"));
                 out.push_str(&format!("{pad}    if (!({cs})) {{ break; }}\n"));
                 self.stmts(body, out, indent + 1)?;
@@ -957,9 +1041,7 @@ impl Emitter {
             }
             Stmt::While(cond, body) => {
                 let (cs, ct) = self.expr(cond)?;
-                if ct != Ty::Bool {
-                    return Err("while condition must be bool".into());
-                }
+                let cs = self.condition(cs, ct)?;
                 out.push_str(&format!("{pad}while ({cs}) {{\n"));
                 self.stmts(body, out, indent + 1)?;
                 out.push_str(&format!("{pad}}}\n"));
@@ -996,6 +1078,20 @@ impl Emitter {
     ) -> Result<Option<String>, String> {
         match init {
             Some(Expr::Call(name, items)) if name == "__braces" => {
+                let lanes = ty.lanes().unwrap_or(1) as usize;
+                // HLSL brace lists flatten: `float4 s[4] = { 16 scalars }`.
+                if lanes > 1 && items.len() == n as usize * lanes {
+                    let mut parts = Vec::new();
+                    for group in items.chunks(lanes) {
+                        let mut comps = Vec::new();
+                        for it in group {
+                            let (es, et) = self.expr(it)?;
+                            comps.push(self.coerce(es, et, Ty::Float)?);
+                        }
+                        parts.push(format!("{}({})", wgsl_ty(ty), comps.join(", ")));
+                    }
+                    return Ok(Some(parts.join(", ")));
+                }
                 if items.len() != n as usize {
                     return Err(format!(
                         "array initializer has {} items, expected {n}",

@@ -15,6 +15,9 @@ pub enum Ty {
     Mat2,
     Mat3,
     Mat4,
+    /// HLSL `float2x3` (2 rows × 3 columns) — argument-identical to WGSL's
+    /// `mat2x3f` (2 columns × 3 rows) under the transposed-`mul` convention.
+    Mat2x3,
 }
 
 impl Ty {
@@ -25,10 +28,17 @@ impl Ty {
             "float3" | "half3" | "double3" => Ty::Vec3,
             "float4" | "half4" | "double4" => Ty::Vec4,
             "int" | "int1" => Ty::Int,
+            // Int vectors run as float vectors; declarations truncate their
+            // initializer (see `decl_after_type`) to keep HLSL's float→int
+            // cast semantics.
+            "int2" => Ty::Vec2,
+            "int3" => Ty::Vec3,
+            "int4" => Ty::Vec4,
             "bool" | "bool1" => Ty::Bool,
             "float2x2" => Ty::Mat2,
             "float3x3" => Ty::Mat3,
             "float4x4" => Ty::Mat4,
+            "float2x3" => Ty::Mat2x3,
             _ => return None,
         })
     }
@@ -317,8 +327,19 @@ impl Parser {
             if let Some(ty) = Ty::from_name(&kw)
                 && matches!(self.peek2(), Some(Tok::Ident(_)))
             {
+                let int_vec = kw.starts_with("int") && ty.lanes().is_some_and(|l| l > 1);
                 self.pos += 1;
-                return self.decl_after_type(ty);
+                let stmt = self.decl_after_type(ty)?;
+                // `int2 k = e` truncates like HLSL's float→int cast.
+                if int_vec && let Stmt::Decl(ty, mut decls) = stmt {
+                    for d in &mut decls {
+                        if let Some(e) = d.init.take() {
+                            d.init = Some(Expr::Call("trunc".into(), vec![e]));
+                        }
+                    }
+                    return Ok(Stmt::Decl(ty, decls));
+                }
+                return Ok(stmt);
             }
         }
         let mut chain = vec![self.simple_stmt_no_semi()?];
@@ -399,6 +420,7 @@ impl Parser {
 
     /// Assignment / expression / increment, without the trailing `;`.
     fn simple_stmt_no_semi(&mut self) -> Result<Stmt, String> {
+        let start = self.pos;
         let lhs = self.expr_unary_postfix()?;
         let op = match self.peek() {
             Some(Tok::Punct("=")) => "",
@@ -428,7 +450,16 @@ impl Parser {
                     },
                 ));
             }
-            _ => return Ok(Stmt::Expr(lhs)),
+            _ => {
+                if matches!(self.peek(), Some(Tok::Punct(";" | "," | "}")) | None) {
+                    return Ok(Stmt::Expr(lhs));
+                }
+                // A bare expression statement continuing past the
+                // unary/postfix prefix — e.g. `1 - ret*(1-ret);`, a no-op
+                // fxc accepted. Reparse as a full expression.
+                self.pos = start;
+                return Ok(Stmt::Expr(self.expr()?));
+            }
         };
         self.pos += 1;
         let rhs = self.expr()?;
