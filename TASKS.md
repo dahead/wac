@@ -171,9 +171,18 @@ cycling (`←`/`→`/`r`). Remaining, roughly in fidelity-impact order:
   each bar and decays ~0.03/tick (~1.7 s full-scale at the 50 ms redraw tick),
   drawn as a 1px cap per bar in viscolor index 23 (`--shot` shows synthetic
   caps).
-- **Keyboard navigation for menus.** Menus open by GUI-button click; add
-  ↑/↓/Enter/Esc to drive an open menu (`menu.rs`: `move_sel` + `selected_action`;
-  per-window key interception for the Options/EQ-preset/playlist-flyout menus).
+- ~~Keyboard navigation for menus.~~ Done: while a menu is open, ↑/↓ move the
+  selection (wrapping, skipping disabled rows), Enter invokes it, Esc
+  dismisses — on the main Options menu, the EQ presets dropdown, and the
+  playlist button flyouts (`menu.rs`: `move_sel`/`selected_action`; per-window
+  keyboard interception ahead of the normal shortcut handling).
+- ~~Vis-window random-preset hotkey.~~ Done: Space jumps to a random preset
+  (the classic AVS binding; inert while the Tab picker is open), and y/u step
+  prev/next like the original. `r` still works.
+- ~~Song-title fade-in.~~ Done: the main-display marquee (normal + shade)
+  fades the title in over ~0.8 s whenever the shown title changes (track
+  change, or tags completing on the current track), restarting the marquee
+  scroll; ticks keep repainting through the fade even when paused.
 
 ## Future features (Winamp parity)
 

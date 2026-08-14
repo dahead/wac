@@ -62,6 +62,8 @@ use view::View;
 
 /// Position-bar/visualizer refresh interval while playing (~20 fps).
 const TICK: Duration = Duration::from_millis(50);
+/// Length of the song-title fade-in after the shown title changes.
+pub(crate) const TITLE_FADE: Duration = Duration::from_millis(800);
 
 /// Minimum interval between geometry (position/size) auto-saves, so a window
 /// drag's stream of `Moved` events coalesces into at most one config write per
@@ -270,6 +272,10 @@ struct App {
     marquee_px: f32,
     /// While dragging the title: `(cursor_x_at_grab, marquee_px_at_grab)`.
     marquee_grab: Option<(f32, f32)>,
+    /// Track title last shown in the marquee (detects song changes).
+    title_shown: String,
+    /// When the shown title last changed; drives the title fade-in.
+    title_fade: Instant,
     /// Whether the main window is collapsed to shade mode.
     shaded: bool,
     /// Whether the EQ / playlist windows are collapsed to shade mode.
@@ -439,6 +445,8 @@ impl App {
             viz_peaks: Vec::new(),
             marquee_px: 0.0,
             marquee_grab: None,
+            title_shown: String::new(),
+            title_fade: Instant::now(),
             shaded: false,
             eq_shaded: false,
             pl_shaded: false,
@@ -1121,6 +1129,12 @@ impl ApplicationHandler<UserEvent> for App {
                         Key::Named(NamedKey::ArrowLeft) => self.vis_input(VisInput::Prev),
                         Key::Named(NamedKey::ArrowRight) => self.vis_input(VisInput::Next),
                         Key::Named(NamedKey::Enter) => self.vis_input(VisInput::Confirm),
+                        // Space = jump to a random preset (the classic AVS
+                        // hotkey); inert while the picker is open so it can't
+                        // yank the list mid-browse.
+                        Key::Named(NamedKey::Space) if !picker => {
+                            self.vis_input(VisInput::Random);
+                        }
                         Key::Named(NamedKey::Escape) => {
                             if picker {
                                 self.vis_input(VisInput::Cancel);
@@ -1144,6 +1158,9 @@ impl ApplicationHandler<UserEvent> for App {
                             "r" | "R" => self.vis_input(VisInput::Random),
                             "n" | "N" => self.vis_input(VisInput::Next),
                             "p" | "P" => self.vis_input(VisInput::Prev),
+                            // Classic AVS also binds y/u to prev/next.
+                            "y" | "Y" => self.vis_input(VisInput::Prev),
+                            "u" | "U" => self.vis_input(VisInput::Next),
                             _ => {}
                         },
                         _ => {}
@@ -1323,6 +1340,16 @@ impl ApplicationHandler<UserEvent> for App {
             }
         }
 
+        // Keep repainting while the song-title fade-in runs, so a title change
+        // right before a pause/stop still fades all the way in.
+        if !playing && self.title_fade.elapsed() < TITLE_FADE {
+            if let Some(v) = &self.main {
+                v.request_redraw();
+            }
+            let tick = now + TICK;
+            wake = Some(wake.map_or(tick, |w| w.min(tick)));
+        }
+
         // Drive the visualization plugin at a fixed ~30 fps while its window is
         // open. Gate `request_redraw` on the schedule: calling it every iteration
         // posts an immediate repaint that defeats the `WaitUntil`, free-running
@@ -1434,6 +1461,7 @@ fn main() {
         let demo = main_window::Display {
             title: "wac - shade mode",
             title_color: [0.0, 1.0, 0.0, 1.0],
+            title_alpha: 1.0,
             marquee_px: 0.0,
             time_secs: 125,
             time_negative: false,

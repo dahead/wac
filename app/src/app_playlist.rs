@@ -259,9 +259,40 @@ impl App {
 
     pub(crate) fn pl_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
         let (w, h) = self.pl_size;
-        // An open flyout menu intercepts cursor/click input.
+        // An open flyout menu intercepts cursor/click/keyboard input.
         if let Some(open) = self.pl_menu {
             match &event {
+                WindowEvent::KeyboardInput { event, .. }
+                    if event.state == ElementState::Pressed =>
+                {
+                    use playlist_window::FLYOUT_LEN;
+                    match &event.logical_key {
+                        Key::Named(NamedKey::ArrowUp) => {
+                            self.pl_menu_hover = Some(
+                                self.pl_menu_hover
+                                    .map_or(FLYOUT_LEN - 1, |i| (i + FLYOUT_LEN - 1) % FLYOUT_LEN),
+                            );
+                        }
+                        Key::Named(NamedKey::ArrowDown) => {
+                            self.pl_menu_hover =
+                                Some(self.pl_menu_hover.map_or(0, |i| (i + 1) % FLYOUT_LEN));
+                        }
+                        Key::Named(NamedKey::Enter) => {
+                            if let Some(i) = self.pl_menu_hover {
+                                self.pl_menu = None;
+                                self.pl_menu_hover = None;
+                                self.playlist_flyout(open, i, event_loop);
+                            }
+                        }
+                        Key::Named(NamedKey::Escape) => {
+                            self.pl_menu = None;
+                            self.pl_menu_hover = None;
+                        }
+                        _ => {}
+                    }
+                    self.redraw_pl();
+                    return;
+                }
                 WindowEvent::CursorMoved { position, .. } => {
                     if let Some(v) = self.pl.as_mut() {
                         v.set_cursor(*position);

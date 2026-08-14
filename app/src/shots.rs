@@ -137,6 +137,7 @@ pub(crate) fn save_screenshot(skin: &Skin, path: &std::path::Path, pressed: Opti
                 c[2] as f32 / 255.0,
                 1.0,
             ],
+            title_alpha: 1.0,
             marquee_px: 0.0,
             time_secs: 95, // 1:35
             time_negative: env_flag("WAC_TIME_NEG"),

@@ -1,6 +1,7 @@
 use audio::AudioEngine;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::keyboard::{Key, NamedKey};
 
 use crate::App;
 use crate::eq_window;
@@ -246,9 +247,37 @@ impl App {
     }
 
     pub(crate) fn eq_event(&mut self, event: WindowEvent) {
-        // An open presets dropdown intercepts cursor/click input.
+        // An open presets dropdown intercepts cursor/click/keyboard input.
         if self.eq_menu.is_some() {
             match &event {
+                WindowEvent::KeyboardInput { event, .. }
+                    if event.state == ElementState::Pressed =>
+                {
+                    match &event.logical_key {
+                        Key::Named(NamedKey::ArrowUp) => {
+                            if let Some(m) = self.eq_menu.as_mut() {
+                                m.move_sel(-1);
+                            }
+                        }
+                        Key::Named(NamedKey::ArrowDown) => {
+                            if let Some(m) = self.eq_menu.as_mut() {
+                                m.move_sel(1);
+                            }
+                        }
+                        Key::Named(NamedKey::Enter) => {
+                            let preset =
+                                self.eq_menu.as_ref().and_then(menu::Menu::selected_action);
+                            self.eq_menu = None;
+                            if let Some(i) = preset {
+                                self.eq_preset_action(i);
+                            }
+                        }
+                        Key::Named(NamedKey::Escape) => self.eq_menu = None,
+                        _ => {}
+                    }
+                    self.redraw_eq();
+                    return;
+                }
                 WindowEvent::CursorMoved { position, .. } => {
                     if let Some(v) = self.eq.as_mut() {
                         v.set_cursor(*position);

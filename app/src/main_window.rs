@@ -554,12 +554,13 @@ pub fn shade_sprites(d: &Display) -> Vec<render::Sprite<'static>> {
     let mut out = Vec::new();
     push_sprite(&mut out, "MAIN_SHADE_BACKGROUND_SELECTED", 0.0, 0.0);
 
-    // Mini song-title marquee (small text font, tinted like the main display).
+    // Mini song-title marquee (small text font, tinted like the main display,
+    // fading in when the song changes).
     push_marquee(
         &mut out,
         d.title,
         d.marquee_px,
-        d.title_color,
+        title_tint(d),
         SHADE_TITLE_X,
         SHADE_TITLE_Y,
         SHADE_TITLE_W,
@@ -677,6 +678,8 @@ pub struct Display<'a> {
     pub title: &'a str,
     /// Tint for the title/number text (the font is a tintable mask).
     pub title_color: [f32; 4],
+    /// Title fade-in alpha in `[0, 1]` (1 = fully shown; ramps up on change).
+    pub title_alpha: f32,
     /// Horizontal marquee scroll offset in pixels.
     pub marquee_px: f32,
     /// Seconds shown in the time display.
@@ -748,16 +751,23 @@ pub fn display_sprites(out: &mut Vec<render::Sprite<'static>>, d: &Display) {
     push_sprite(out, mono, MONO.0, MONO.1);
     push_sprite(out, stereo, STEREO.0, STEREO.1);
 
-    // Song title (marquee, tinted; clipped to the title area).
+    // Song title (marquee, tinted; clipped to the title area; fades in when
+    // the song changes).
     push_marquee(
         out,
         d.title,
         d.marquee_px,
-        d.title_color,
+        title_tint(d),
         TITLE_X,
         TITLE_Y,
         TITLE_W,
     );
+}
+
+/// The title tint with the fade-in alpha folded in.
+fn title_tint(d: &Display) -> [f32; 4] {
+    let c = d.title_color;
+    [c[0], c[1], c[2], c[3] * d.title_alpha]
 }
 
 /// Draw a small (bitmap-font) integer left-aligned at `(x, y)`, tinted.

@@ -103,6 +103,33 @@ impl<A: Copy> Menu<A> {
             .map(|i| self.items[i].action)
     }
 
+    /// Move the keyboard selection by `delta` rows (wrapping), skipping
+    /// disabled items. The selection shares the mouse-hover highlight.
+    pub fn move_sel(&mut self, delta: i32) {
+        let n = self.items.len() as i32;
+        if n == 0 {
+            return;
+        }
+        // No selection yet: Down starts at the top row, Up at the bottom.
+        let mut i = self
+            .hovered
+            .map_or(if delta > 0 { -1 } else { 0 }, |i| i as i32);
+        for _ in 0..n {
+            i = (i + delta).rem_euclid(n);
+            if self.items[i as usize].enabled {
+                self.hovered = Some(i as usize);
+                return;
+            }
+        }
+    }
+
+    /// The action of the selected (highlighted) row, if it's enabled.
+    pub fn selected_action(&self) -> Option<A> {
+        self.hovered
+            .filter(|&i| self.items[i].enabled)
+            .map(|i| self.items[i].action)
+    }
+
     /// Sprites for the menu (panel, hover bar, labels).
     pub fn sprites(&self) -> Vec<Sprite<'static>> {
         let mut out = vec![Sprite::fill([self.x, self.y, self.w, self.height()], BG)];

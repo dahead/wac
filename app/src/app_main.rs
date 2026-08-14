@@ -118,6 +118,21 @@ impl App {
     }
 
     pub(crate) fn redraw_main(&mut self) {
+        // Title fade-in: when the shown track title changes (new song, or its
+        // tags completing), restart the fade and the marquee scroll.
+        let cur_title = self
+            .playlist
+            .current
+            .and_then(|i| self.playlist.tracks.get(i))
+            .map_or("wac", |t| t.title.as_str());
+        if cur_title != self.title_shown {
+            self.title_shown = cur_title.to_string();
+            self.title_fade = std::time::Instant::now();
+            self.marquee_px = 0.0;
+        }
+        let title_alpha =
+            (self.title_fade.elapsed().as_secs_f32() / crate::TITLE_FADE.as_secs_f32()).min(1.0);
+
         let ds = self.main_display_state();
         // Playback fraction for the shade-mode mini seek bar (the live scrub
         // value while dragging it, else the engine position).
@@ -138,6 +153,7 @@ impl App {
         let display = main_window::Display {
             title: &ds.title,
             title_color: ds.title_color,
+            title_alpha,
             marquee_px: self.marquee_px,
             time_secs: ds.time_secs,
             time_negative: ds.time_negative,
@@ -442,9 +458,36 @@ impl App {
     }
 
     pub(crate) fn main_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
-        // An open options menu intercepts cursor/click input.
+        // An open options menu intercepts cursor/click/keyboard input.
         if self.menu.is_some() {
             match &event {
+                WindowEvent::KeyboardInput { event, .. }
+                    if event.state == ElementState::Pressed =>
+                {
+                    match &event.logical_key {
+                        Key::Named(NamedKey::ArrowUp) => {
+                            if let Some(m) = self.menu.as_mut() {
+                                m.move_sel(-1);
+                            }
+                        }
+                        Key::Named(NamedKey::ArrowDown) => {
+                            if let Some(m) = self.menu.as_mut() {
+                                m.move_sel(1);
+                            }
+                        }
+                        Key::Named(NamedKey::Enter) => {
+                            let action = self.menu.as_ref().and_then(menu::Menu::selected_action);
+                            self.menu = None;
+                            if let Some(a) = action {
+                                self.invoke(a, event_loop);
+                            }
+                        }
+                        Key::Named(NamedKey::Escape) => self.menu = None,
+                        _ => {}
+                    }
+                    self.redraw_main();
+                    return;
+                }
                 WindowEvent::CursorMoved { position, .. } => {
                     if let Some(v) = self.main.as_mut() {
                         v.set_cursor(*position);
