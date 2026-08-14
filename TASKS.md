@@ -129,20 +129,22 @@ cycling (`←`/`→`/`r`). Remaining, roughly in fidelity-impact order:
   MD1 fixed pass — never a crash or black window. A fourth bundled preset
   ("wac - shader glow") exercises the shader path. Verification tools:
   `cargo run -p milkdrop --example md2shot -- <preset> <png>` (headless
-  offscreen render) and `--example hlsl_corpus -- <dir>` (translator coverage
-  over local presets — on a 100-preset community sample: warp 76/78, comp
-  71/78, with 8 of the 9 failures being custom-texture presets). Remaining
-  MD2 niceties, roughly in value order:
-  - **Custom preset textures** (`sampler_<name>` reading images from a
-    `textures/` dir beside the presets) — the biggest coverage gap (~10% of
-    community presets).
-  - **Dual-pipeline shader blending.** During a soft cut the original runs
-    *both* presets' warp/comp shaders with per-vertex blend-pattern alphas;
-    wac currently uses the incoming preset's shaders for the whole blend
-    (geometry/vars/mesh still crossfade properly).
-  - **MD1 presets through MD2 default shaders** on the GPU path (the original
-    always uses the shader pipeline when ps >= 2) — cosmetic difference only.
-  - HLSL arrays (`float x[4]`) — seen once in the corpus sample.
+  offscreen render; `--blend <preset2>` shoots a mid-soft-cut frame) and
+  `--example hlsl_corpus -- <dir>` (translator coverage over local presets).
+  The former MD2 niceties are **all done** (2026-08-14):
+  - ~~Custom preset textures.~~ Done: unknown `sampler_<name>`s become
+    group-1 bindings (FW/FC/PW/PC prefixes incl. reversed spellings,
+    `rand00..rand15` slots with prefix filters, `texsize_<name>`), loaded
+    from `textures/` beside/inside the presets dir then the presets dir
+    itself (jpg/png/tga/bmp, case-insensitive; missing → black + warning).
+  - ~~Dual-pipeline shader blending.~~ Done: soft cuts run *both* presets'
+    warp/comp shaders (old full, new alpha-blended by the per-vertex
+    blend-pattern alphas), each with its own uniforms/textures.
+  - ~~MD1 presets through MD2 default shaders.~~ Done: GenWarp/GenComp
+    PShaderText ported — the GPU path always runs the shader pipeline,
+    baking fixed-function params verbatim (incl. the %.2f decay-rounding
+    quirk). CPU backend unchanged.
+  - ~~HLSL arrays (`float x[4]`).~~ Done in the translator.
 - ~~Beat detection.~~ Done with the blending work: the original has no
   separate beat detector for hard cuts — its trigger is the summed relative
   loudness (bass+mid+treb, already computed plugin-side from the spectrum)
