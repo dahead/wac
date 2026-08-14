@@ -179,6 +179,12 @@ cycling (`←`/`→`/`r`). Remaining, roughly in fidelity-impact order:
 - ~~Vis-window random-preset hotkey.~~ Done: Space jumps to a random preset
   (the classic AVS binding; inert while the Tab picker is open), and y/u step
   prev/next like the original. `r` still works.
+- ~~Preset-switch feedback.~~ Done: every preset load (hotkey cycle/random,
+  picker confirm, MilkDrop auto-switch, host restore) flashes the preset name
+  as a 2.5 s toast in the vis window's bottom-left
+  (`vis_api::overlay::draw_toast`; content-only `fs_toast` overlay pass on
+  the MilkDrop GPU path), and an open Tab picker's highlight now follows the
+  loaded preset instead of going stale.
 - ~~Song-title fade-in.~~ Done: the main-display marquee (normal + shade)
   fades the title in over ~0.8 s whenever the shown title changes (track
   change, or tags completing on the current track), restarting the marquee

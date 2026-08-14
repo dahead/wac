@@ -54,6 +54,8 @@ pub struct AvsPlugin {
     picker_sel: usize,
     /// xorshift64 state for `Random` (seeded from wall-clock on `init`).
     rng: u64,
+    /// Preset-name toast shown after a switch: `(label, shown_at)`.
+    toast: Option<(String, Instant)>,
     w: u32,
     h: u32,
     last: Instant,
@@ -86,6 +88,7 @@ impl AvsPlugin {
             picker_open: false,
             picker_sel: 0,
             rng: 0x9E37_79B9_7F4A_7C15,
+            toast: None,
             w: 1,
             h: 1,
             last: Instant::now(),
@@ -131,6 +134,12 @@ impl AvsPlugin {
             Ok(list) => {
                 self.engine.set_preset(list);
                 self.current = Some(i);
+                // Keep the picker highlight on the loaded preset, and flash
+                // the name so hotkey switches have visible feedback.
+                if self.picker_open {
+                    self.picker_sel = i;
+                }
+                self.toast = Some((toast_label(&name), Instant::now()));
             }
             Err(e) => tracing::warn!("avs: failed to load preset {name}: {e}"),
         }
@@ -163,6 +172,11 @@ impl AvsPlugin {
         }
         self.load_index(idx);
     }
+}
+
+/// Toast label for a preset filename (drops the `.avs` suffix).
+fn toast_label(name: &str) -> String {
+    name.strip_suffix(".avs").unwrap_or(name).to_string()
 }
 
 /// `~/.config/wac/vis/avs/presets` (or the platform equivalent).
@@ -240,6 +254,13 @@ impl VisPlugin for AvsPlugin {
         {
             let n = buf.len().min(pixels.len());
             buf[..n].copy_from_slice(&pixels[..n]);
+            if self
+                .toast
+                .as_ref()
+                .is_some_and(|(_, t0)| t0.elapsed().as_secs_f32() >= vis_api::overlay::TOAST_SECS)
+            {
+                self.toast = None;
+            }
             if self.picker_open {
                 vis_api::overlay::draw_picker(
                     &mut buf,
@@ -250,6 +271,8 @@ impl VisPlugin for AvsPlugin {
                     self.current,
                     ".avs",
                 );
+            } else if let Some((text, _)) = &self.toast {
+                vis_api::overlay::draw_toast(&mut buf, self.w as usize, self.h as usize, text);
             }
             let _ = buf.present();
         }
@@ -265,6 +288,7 @@ impl VisPlugin for AvsPlugin {
             Ok(list) => {
                 self.engine.set_preset(list);
                 self.current = self.preset_names.iter().position(|n| n == name);
+                self.toast = Some((toast_label(name), Instant::now()));
                 true
             }
             Err(e) => {

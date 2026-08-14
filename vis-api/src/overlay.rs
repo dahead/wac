@@ -26,6 +26,34 @@ fn fill_rect(buf: &mut [u32], w: usize, h: usize, x: i32, y: i32, rw: i32, rh: i
     }
 }
 
+/// How long the plugins keep a preset-name toast on screen.
+pub const TOAST_SECS: f32 = 2.5;
+
+/// Draw a short-lived preset-name toast (bottom-left corner) over the live
+/// frame: a dark backing bar with the name in the shared bitmap font. The
+/// plugins show it for [`TOAST_SECS`] after a preset switch, so hotkey cycles
+/// (`←`/`→`, `y`/`u`, `r`, Space) give visible feedback.
+pub fn draw_toast(buf: &mut [u32], w: usize, h: usize, text: &str) {
+    let scale = 2usize;
+    let pad = 6i32;
+    let margin = 14i32;
+    let tw = font::text_width(text, scale) as i32;
+    let th = (font::GLYPH_H * scale) as i32;
+    let x0 = margin;
+    let y0 = h as i32 - margin - th;
+    fill_rect(
+        buf,
+        w,
+        h,
+        x0 - pad,
+        y0 - pad,
+        tw + 2 * pad,
+        th + 2 * pad,
+        0x0010_1820,
+    );
+    font::draw_text(buf, w, h, x0, y0, text, 0x00FF_FFFF, scale);
+}
+
 /// Draw the preset-picker overlay over the rendered frame: dim the background,
 /// then list the preset names with the highlighted (`sel`) row and a marker on
 /// the currently loaded (`current`) preset. `strip_ext` is the file extension
@@ -58,7 +86,7 @@ pub fn draw_picker(
         h,
         x0,
         y + row_h,
-        "up/down select  enter load  <- -> cycle  tab close",
+        "up/down select  enter load  <- -> cycle  r/space random  tab close",
         0x0080_8080,
         1,
     );
@@ -105,5 +133,30 @@ pub fn draw_picker(
             0x00B0_B0B0
         };
         font::draw_text(buf, w, h, x0, ry, &format!("{prefix}{label}"), color, scale);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toast_draws_into_bottom_left_without_touching_the_top() {
+        let (w, h) = (320usize, 240usize);
+        let mut buf = vec![0u32; w * h];
+        draw_toast(&mut buf, w, h, "my preset");
+        // Backing bar + glyphs land in the bottom-left quadrant…
+        let bottom_left = (h / 2..h).any(|y| (0..w / 2).any(|x| buf[y * w + x] != 0));
+        assert!(bottom_left, "toast drew nothing");
+        // …and the rest of the frame is untouched.
+        assert!((0..h / 2).all(|y| (0..w).all(|x| buf[y * w + x] == 0)));
+    }
+
+    #[test]
+    fn toast_clips_on_a_tiny_buffer() {
+        let (w, h) = (8usize, 8usize);
+        let mut buf = vec![0u32; w * h];
+        // Must not panic even when the text is far wider than the buffer.
+        draw_toast(&mut buf, w, h, "a very long preset name that cannot fit");
     }
 }
