@@ -1,5 +1,7 @@
 /target
-/dist
+# /dist is tracked: the release archives + SHA256SUMS are committed so the repo
+# itself offers prebuilt downloads. The staging dirs the package scripts create
+# under dist/ are temporary and self-deleting.
 **/*.rs.bk
 *.pdb
 

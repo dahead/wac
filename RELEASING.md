@@ -1,9 +1,38 @@
 # Releasing wac
 
-How to cut a tagged release on Codeberg with prebuilt Linux + Windows archives.
-Releases are created **manually in the Codeberg web UI** (no `tea`/forgejo CLI is
-set up); this repo only produces the artifacts. `dist/` is gitignored — the
-archives and checksums are never committed.
+How to cut a tagged release on Codeberg with prebuilt Linux + Windows + macOS
+archives. Releases are created **manually in the Codeberg web UI** (no
+`tea`/forgejo CLI is set up). The archives and `SHA256SUMS` are **committed
+under `dist/`** (not gitignored), so the repo itself offers the prebuilt
+downloads; the web release additionally attaches them to the tag.
+
+## Which script builds what
+
+Every platform builds **natively on its own machine** with a build script +
+a package script; `package.*` calls `build.*` itself, so one command per
+platform produces the archive:
+
+| Platform | Build script       | Package script (build + archive)  | Artifact |
+|----------|--------------------|-----------------------------------|----------|
+| Linux    | `scripts/build.sh` | `scripts/package.sh` (`make package`) | `dist/wac-<ver>-<arch>-linux.tar.gz` |
+| Windows  | `scripts/build.ps1`| `scripts/package.ps1`             | `dist\wac-<ver>-<arch>-windows.zip` |
+| macOS    | `scripts/build.sh` | `scripts/package.sh`              | `dist/wac-<ver>-<arch>-macos.tar.gz` |
+
+`build.sh`/`package.sh` are OS-aware (they detect macOS vs Linux), so it's two
+script pairs covering three platforms — plus one extra:
+
+- **`scripts/package-crossbuild-win.sh`** — optional Linux→Windows
+  cross-compile (`x86_64-pc-windows-gnu`), staging-identical to `package.ps1`.
+  Kept for Linux dev machines with the mingw toolchain installed. One-time
+  prereqs (Arch): `rustup target add x86_64-pc-windows-gnu` and
+  `sudo pacman -S mingw-w64-gcc`. The resulting `.exe` is a valid PE32+ but is
+  **not functionally tested on real Windows** by this process — the normal
+  Windows release path is a native build via `package.ps1`, like macOS.
+
+Every archive is run-in-place and contains: the binary, the two bundled skins,
+`demo.mp3`, the AVS + MilkDrop visualizer plugins under `vis/` with both
+bundled preset sets (`vis/avs/presets/`, `vis/milkdrop/presets/`), README, and
+an INSTALL note.
 
 ## 1. Version
 
@@ -13,39 +42,22 @@ read it. The git tag is `v<version>` (e.g. `v0.1.0`).
 
 ## 2. Build the archives
 
-Both scripts read the version from `Cargo.toml` and emit run-in-place archives
-under `dist/` (binary + the two skins + `demo.mp3` + AVS plugin/presets +
-README/INSTALL).
+Run the package script on each platform (see table above). Each run also
+**updates `dist/SHA256SUMS` automatically**: it replaces its own artifact's
+line and keeps the other platforms' lines, so building the three archives on
+three machines in any order converges on a complete, correct sums file.
+
+Verify at the end (Linux/macOS):
 
 ```bash
-scripts/package.sh            # -> dist/wac-<version>-<arch>-linux.tar.gz
-                              #    (on macOS: -macos.tar.gz; CoreAudio)
-scripts/package-win-cross.sh  # -> dist/wac-<version>-x86_64-windows.zip
+cd dist && sha256sum -c SHA256SUMS   # macOS: shasum -a 256 -c SHA256SUMS
 ```
 
-**Windows is cross-compiled from Linux** (`x86_64-pc-windows-gnu`). One-time prereqs:
+## 3. Commit the artifacts
 
-```bash
-rustup target add x86_64-pc-windows-gnu
-sudo pacman -S mingw-w64-gcc          # Arch; provides x86_64-w64-mingw32-gcc
-```
-
-The whole dependency chain is pure Rust for the Windows target (cpal→WASAPI,
-wgpu→windows-rs/ash, symphonia/zip/image), so the mingw linker is the only C
-tooling needed. The `.exe` builds as a valid PE32+ but is **not functionally
-tested on real Windows** by this process — say so in the release notes (or test
-it on Windows / in a container first). A native Windows build instead uses
-`scripts/package.ps1` (PowerShell).
-
-## 3. Checksums
-
-```bash
-cd dist
-sha256sum wac-<version>-*-linux.tar.gz wac-<version>-x86_64-windows.zip > SHA256SUMS
-sha256sum -c SHA256SUMS        # verify
-```
-
-Regenerate `SHA256SUMS` whenever you rebuild an archive — the hashes change.
+Commit the rebuilt archives + `SHA256SUMS` under `dist/` (from each build
+machine, or collected onto one). `dist/` is tracked; the temporary staging
+directories the scripts create there are self-deleting.
 
 ## 4. Tag
 
@@ -62,14 +74,16 @@ If you rebuilt the artifacts after tagging, move the tag onto the final commit:
 ## 5. Publish on Codeberg
 
 Codeberg → repo `dahead/wac` → **Releases → New Release** → select tag
-`v<version>` → paste release notes → attach all three files from `dist/`:
+`v<version>` → paste release notes → attach the archives + `SHA256SUMS` from
+`dist/`:
 
 - `wac-<version>-x86_64-linux.tar.gz`
 - `wac-<version>-x86_64-windows.zip`
+- `wac-<version>-<arch>-macos.tar.gz`
 - `SHA256SUMS`
 
 ## Notes content
 
 Keep a short feature summary, the download table, and per-platform run-in-place
-instructions (Linux: Wayland + ALSA at runtime; Windows: double-click `wac.exe`).
-See `dist/RELEASE_NOTES_v0.1.0.md` (generated, not committed) as a template.
+instructions (Linux: Wayland + ALSA at runtime; Windows: double-click `wac.exe`;
+macOS: CoreAudio). See `dist/RELEASE_NOTES_v0.1.0.md` as a template.

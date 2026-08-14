@@ -34,13 +34,18 @@ mkdir -p "$stage/skins" "$stage/vis"
 
 cp "$bin/wac.exe" "$stage/"
 
-# Visualizer plugin (AVS) — shipped under vis\ so the user can drop it into
-# %APPDATA%\wac\vis\ where the app loads vis plugins from.
+# Visualizer plugins (AVS + MilkDrop) — beside the binary so the app
+# auto-loads them from vis\.
 [[ -f "$bin/avs.dll" ]] && cp "$bin/avs.dll" "$stage/vis/"
-# Bundled AVS presets -> vis\avs\presets\ (also self-seeded on first run).
+[[ -f "$bin/milkdrop.dll" ]] && cp "$bin/milkdrop.dll" "$stage/vis/"
+# Bundled presets for both vis plugins (also self-seeded on first run).
 if compgen -G 'avs/presets/*.avs' >/dev/null; then
     mkdir -p "$stage/vis/avs/presets"
     cp avs/presets/*.avs "$stage/vis/avs/presets/"
+fi
+if compgen -G 'milkdrop/presets/*.milk' >/dev/null; then
+    mkdir -p "$stage/vis/milkdrop/presets"
+    cp milkdrop/presets/*.milk "$stage/vis/milkdrop/presets/"
 fi
 
 # The two skins WAC ships with (cyber is the default; wac is the branded skin).
@@ -62,13 +67,15 @@ On first launch (empty playlist) the bundled demo.mp3 is queued automatically �
 just press play to test audio + the visualizer. Play your own files with
   .\\wac.exe --play "C:\\path\\to\\song.mp3"
 
-The AVS visualizer plugin in vis\\ is auto-loaded from beside wac.exe — just open
-the AVS window from the main window. In it: <- -> cycle presets, r = random,
-Tab = picker, Enter = load. Presets self-seed into %APPDATA%\\wac\\vis\\avs\\presets\\.
+The AVS and MilkDrop visualizer plugins in vis\\ are auto-loaded from beside
+wac.exe — just open the vis window from the main window (the settings panel's
+VIS PLUGIN row switches between them). In it: <- -> cycle presets, r = random,
+Tab = picker, Enter = load. Presets self-seed into
+%APPDATA%\\wac\\vis\\avs\\presets\\ and %APPDATA%\\wac\\vis\\milkdrop\\presets\\.
 
 Config is stored in %APPDATA%\\wac\\config.toml. Drop extra .wsz skins in skins\\,
-DSP plugin .dll files in %APPDATA%\\wac\\plugins\\, and AVS presets (.avs) in
-%APPDATA%\\wac\\vis\\avs\\presets\\.
+DSP plugin .dll files in %APPDATA%\\wac\\plugins\\, and extra presets
+(.avs/.milk) in the vis preset folders above.
 
 Note: this build was cross-compiled on Linux (x86_64-pc-windows-gnu).
 EOF
@@ -78,6 +85,19 @@ rm -f "$zip"
 ( cd dist && zip -qr "$name.zip" "$name" )
 rm -rf "$stage"
 
+# Refresh this artifact's line in dist/SHA256SUMS, keeping other platforms'
+# lines (each platform's package script maintains its own entry).
+echo ">> updating dist/SHA256SUMS…"
+(
+    cd dist
+    touch SHA256SUMS
+    grep -v " $name.zip\$" SHA256SUMS >SHA256SUMS.tmp || true
+    sha256sum "$name.zip" >>SHA256SUMS.tmp
+    LC_ALL=C sort -k2 SHA256SUMS.tmp >SHA256SUMS
+    rm SHA256SUMS.tmp
+)
+
 echo
 echo "packaged: $zip"
 ls -lh "$zip"
+grep " $name.zip\$" dist/SHA256SUMS

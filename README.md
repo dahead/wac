@@ -132,9 +132,10 @@ pwsh scripts/package.ps1    # portable zip -> dist\wac-<ver>-x86_64-windows.zip
 ```
 
 The packaged zip is **run-in-place**: it contains `wac.exe`, the two bundled skins, `demo.mp3`,
-and the AVS plugin (`vis\avs.dll`, auto-loaded from beside the exe) with its presets. Unzip and
-double-click `wac.exe`. Config lives in `%APPDATA%\wac\config.toml`; drop extra `.wsz` skins in
-`skins\` and DSP plugin `.dll`s in `%APPDATA%\wac\plugins\`.
+and the AVS + MilkDrop visualizer plugins (`vis\avs.dll` / `vis\milkdrop.dll`, auto-loaded from
+beside the exe) with both preset sets. Unzip and double-click `wac.exe`. Config lives in
+`%APPDATA%\wac\config.toml`; drop extra `.wsz` skins in `skins\` and DSP plugin `.dll`s in
+`%APPDATA%\wac\plugins\`.
 
 ### macOS
 

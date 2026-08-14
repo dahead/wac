@@ -1,0 +1,27 @@
+[preset00]
+fRating=3.0
+fGammaAdj=2.0
+fDecay=0.98
+fWaveScale=1.0
+fWaveAlpha=0.8
+fWarpScale=1.5
+nWaveMode=0
+bAdditiveWaves=1
+nMotionVectorsX=8
+nMotionVectorsY=6
+mv_l=5
+mv_a=0.25
+mv_r=0.3
+mv_g=0.5
+mv_b=1.0
+zoom=1.045
+warp=0.12
+wave_x=0.5
+wave_y=0.5
+per_frame_1=dx = 0.004*sin(time*0.47);
+per_frame_2=dy = 0.004*cos(time*0.53);
+per_frame_3=rot = 0.01 + 0.02*treb_att;
+per_frame_4=wave_r = 0.7 + 0.3*sin(time*1.2);
+per_frame_5=wave_g = 0.4 + 0.2*sin(time*0.8+1.0);
+per_frame_6=wave_b = 1.0;
+per_pixel_1=zoom = zoom - rad*0.03;

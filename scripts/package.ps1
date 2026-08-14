@@ -3,7 +3,9 @@
     Build a release and assemble a distributable Windows zip under dist\.
 .DESCRIPTION
     Produces dist\wac-<version>-<arch>-windows.zip containing wac.exe, the
-    bundled skins, the example plugin DLL, and a README.
+    bundled skins, the demo track, the AVS + MilkDrop visualizer plugins with
+    both preset sets, and a README. Updates this artifact's line in
+    dist\SHA256SUMS (other platforms' lines are kept).
 .EXAMPLE
     pwsh scripts/package.ps1
 #>
@@ -30,17 +32,21 @@ New-Item -ItemType Directory -Force -Path "$stage\skins" | Out-Null
 New-Item -ItemType Directory -Force -Path "$stage\vis" | Out-Null
 
 Copy-Item target\release\wac.exe $stage\
-# Visualizer plugin (AVS). Shipped under vis\ so the installer/user can drop it
-# into %APPDATA%\wac\vis\ where the app loads vis plugins from.
+# Visualizer plugins (AVS + MilkDrop) — beside the binary so the app auto-loads
+# them from vis\.
 $vis = 'target\release\avs.dll'
 if (Test-Path $vis) { Copy-Item $vis $stage\vis\ }
 $vis2 = 'target\release\milkdrop.dll'
 if (Test-Path $vis2) { Copy-Item $vis2 $stage\vis\ }
-# Bundled AVS presets -> vis\avs\presets\ (the app also self-seeds these on first
+# Bundled presets for both vis plugins (the app also self-seeds these on first
 # run, but shipping them makes the files visible and editable).
 if (Test-Path avs\presets) {
     New-Item -ItemType Directory -Force -Path "$stage\vis\avs\presets" | Out-Null
     Copy-Item avs\presets\*.avs "$stage\vis\avs\presets\"
+}
+if (Test-Path milkdrop\presets) {
+    New-Item -ItemType Directory -Force -Path "$stage\vis\milkdrop\presets" | Out-Null
+    Copy-Item milkdrop\presets\*.milk "$stage\vis\milkdrop\presets\"
 }
 # The two skins WAC ships with (cyber is the default; wac is the branded skin).
 foreach ($s in 'cyber.wsz', 'wac.wsz') {
@@ -61,19 +67,35 @@ On first launch (empty playlist) the bundled demo.mp3 is queued automatically �
 just press play to test audio + the visualizer. Play your own files with
   .\wac.exe --play "C:\path\to\song.mp3"
 
-The AVS visualizer plugin in vis\ is auto-loaded from beside wac.exe — just open
-the AVS window from the main window. In it: <- -> cycle presets, r = random,
-Tab = picker, Enter = load. Presets self-seed into %APPDATA%\wac\vis\avs\presets\.
+The AVS and MilkDrop visualizer plugins in vis\ are auto-loaded from beside
+wac.exe — just open the vis window from the main window (the settings panel's
+VIS PLUGIN row switches between them). In it: <- -> cycle presets, r = random,
+Tab = picker, Enter = load. Presets self-seed into
+%APPDATA%\wac\vis\avs\presets\ and %APPDATA%\wac\vis\milkdrop\presets\.
 
 Config is stored in %APPDATA%\wac\config.toml. Drop extra .wsz skins in skins\,
-DSP plugin .dll files in %APPDATA%\wac\plugins\, and AVS presets (.avs) in
-%APPDATA%\wac\vis\avs\presets\.
+DSP plugin .dll files in %APPDATA%\wac\plugins\, and extra presets (.avs/.milk)
+in the vis preset folders above.
 "@ | Set-Content -Encoding UTF8 "$stage\INSTALL.txt"
 
 $zip = "dist\$name.zip"
 if (Test-Path $zip) { Remove-Item -Force $zip }
 Compress-Archive -Path $stage -DestinationPath $zip
 Remove-Item -Recurse -Force $stage
+
+# Refresh this artifact's line in dist\SHA256SUMS, keeping other platforms'
+# lines (each platform's package script maintains its own entry).
+Write-Host '>> updating dist\SHA256SUMS...'
+$sums = 'dist\SHA256SUMS'
+$hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+$lines = @()
+if (Test-Path $sums) {
+    $lines = Get-Content $sums | Where-Object { $_ -notmatch [regex]::Escape("$name.zip") + '$' }
+}
+$lines += "$hash  $name.zip"
+# LF-only, sorted by file name — matches what sha256sum writes on Linux/macOS.
+($lines | Sort-Object { ($_ -split '  ', 2)[1] }) -join "`n" | Set-Content -NoNewline -Encoding ascii $sums
+Add-Content -NoNewline -Encoding ascii $sums "`n"
 
 Write-Host ''
 Write-Host "packaged: $zip"
