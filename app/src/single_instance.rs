@@ -89,7 +89,10 @@ pub(crate) fn acquire(play: &[PathBuf]) -> std::io::Result<Role> {
 /// Run the primary's accept loop (on a background thread). Each connection sends
 /// a newline-separated list of absolute paths; we forward them to the event loop
 /// via `proxy`. Exits when the event loop is gone (`send_event` errors).
-pub(crate) fn serve(listener: interprocess::local_socket::Listener, proxy: EventLoopProxy<UserEvent>) {
+pub(crate) fn serve(
+    listener: interprocess::local_socket::Listener,
+    proxy: EventLoopProxy<UserEvent>,
+) {
     for conn in listener.incoming() {
         let Ok(mut stream) = conn else { continue };
         let mut buf = String::new();

@@ -39,7 +39,12 @@ pub(crate) fn positioning_supported() -> bool {
 pub(crate) fn view_rect(v: &View) -> Option<crate::dock::Rect> {
     let p = v.window.outer_position().ok()?;
     let s = v.window.outer_size();
-    Some(crate::dock::Rect::new(p.x, p.y, s.width as i32, s.height as i32))
+    Some(crate::dock::Rect::new(
+        p.x,
+        p.y,
+        s.width as i32,
+        s.height as i32,
+    ))
 }
 
 /// One on-screen window: its winit handle, wgpu renderer, scale, and cursor.
@@ -71,7 +76,12 @@ pub(crate) struct View {
 impl View {
     /// Create a frameless, transparent 275×116 window with its own renderer,
     /// preloaded with the skin's textures.
-    pub(crate) fn new(event_loop: &ActiveEventLoop, skin: &Skin, title: &str, ui_scale: f64) -> Self {
+    pub(crate) fn new(
+        event_loop: &ActiveEventLoop,
+        skin: &Skin,
+        title: &str,
+        ui_scale: f64,
+    ) -> Self {
         Self::sized(event_loop, skin, title, CANVAS_W, CANVAS_H, None, ui_scale)
     }
 
@@ -98,8 +108,8 @@ impl View {
             .with_visible(false)
             .with_inner_size(LogicalSize::new(cw as f64 * ui_scale, ch as f64 * ui_scale));
         if let Some((mw, mh)) = min {
-            attrs =
-                attrs.with_min_inner_size(LogicalSize::new(mw as f64 * ui_scale, mh as f64 * ui_scale));
+            attrs = attrs
+                .with_min_inner_size(LogicalSize::new(mw as f64 * ui_scale, mh as f64 * ui_scale));
         }
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
         let scale = window.scale_factor();

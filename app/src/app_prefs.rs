@@ -3,9 +3,9 @@ use std::time::Instant;
 
 use winit::event::{ElementState, MouseButton, WindowEvent};
 
-use crate::prefs_window;
 use crate::App;
 use crate::REPEAT_DELAY;
+use crate::prefs_window;
 
 impl App {
     pub(crate) fn redraw_prefs(&mut self) {

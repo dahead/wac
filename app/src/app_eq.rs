@@ -1,13 +1,13 @@
-use winit::dpi::LogicalSize;
 use audio::AudioEngine;
+use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, WindowEvent};
 
+use crate::App;
 use crate::eq_window;
 use crate::eqf;
-use crate::main_window::{CANVAS_W, CANVAS_H};
+use crate::main_window::{CANVAS_H, CANVAS_W};
 use crate::menu;
 use crate::shots::eq_graph_colors_f32;
-use crate::App;
 use crate::{EQ_PRESET_LOAD, EQ_PRESET_SAVE, EQ_PRESET_SAVE_FILE, EQ_PRESET_SET_DEFAULT};
 
 impl App {
@@ -163,7 +163,10 @@ impl App {
     /// no per-file preset). Persisted via config on exit.
     pub(crate) fn set_eq_default_preset(&mut self) {
         self.eq_default_preset = self.current_eq();
-        tracing::info!(set = self.eq_default_preset.is_some(), "EQ default preset updated");
+        tracing::info!(
+            set = self.eq_default_preset.is_some(),
+            "EQ default preset updated"
+        );
     }
 
     /// Apply EQ preset `i` to the engine (band gains, clamped to range).
@@ -342,7 +345,9 @@ impl App {
                             .current
                             .and_then(|i| self.playlist.tracks.get(i))
                             .map(|t| t.path.clone());
-                        if self.eq_auto && let Some(path) = path {
+                        if self.eq_auto
+                            && let Some(path) = path
+                        {
                             self.auto_apply_eq_preset(&path);
                         }
                         self.redraw_eq();

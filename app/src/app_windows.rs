@@ -2,12 +2,15 @@ use winit::dpi::PhysicalPosition;
 use winit::event_loop::ActiveEventLoop;
 use winit::window::WindowId;
 
+use crate::dock;
 use crate::prefs_window;
 use crate::settings_window;
-use crate::view::{View, DOCK_TOLERANCE, FIRST_RUN_EQ_POS, FIRST_RUN_MAIN_POS, FIRST_RUN_PL_POS, positioning_supported, view_rect};
-use crate::{App, Drag, WinKind};
 use crate::view::is_wayland;
-use crate::dock;
+use crate::view::{
+    DOCK_TOLERANCE, FIRST_RUN_EQ_POS, FIRST_RUN_MAIN_POS, FIRST_RUN_PL_POS, View,
+    positioning_supported, view_rect,
+};
+use crate::{App, Drag, WinKind};
 
 impl App {
     /// Current window magnification factor (2× in double-size mode, else 1×).
@@ -206,7 +209,11 @@ impl App {
     /// cursor moves past [`DRAG_THRESHOLD`]. Returns `true` if the `CursorMoved`
     /// belongs to the arming machinery and the caller should stop processing it
     /// (a titlebar press grabs nothing else, so swallowing it is safe).
-    pub(crate) fn promote_pending_drag(&mut self, id: WindowId, pos: PhysicalPosition<f64>) -> bool {
+    pub(crate) fn promote_pending_drag(
+        &mut self,
+        id: WindowId,
+        pos: PhysicalPosition<f64>,
+    ) -> bool {
         let Some((pid, press)) = self.pending_drag else {
             return false;
         };

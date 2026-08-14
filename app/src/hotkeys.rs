@@ -51,7 +51,10 @@ impl Hotkeys {
         if bindings.is_empty() {
             return None;
         }
-        tracing::info!(count = bindings.len(), "global media-key hotkeys registered");
+        tracing::info!(
+            count = bindings.len(),
+            "global media-key hotkeys registered"
+        );
         Some(Self {
             _manager: manager,
             bindings,

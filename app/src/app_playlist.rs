@@ -1,20 +1,20 @@
+use crate::pseudo_random;
 use crate::tracks::track_stub;
+use audio::AudioEngine;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+use winit::dpi::LogicalSize;
 use winit::keyboard::{Key, NamedKey};
 use winit::window::ResizeDirection;
-use winit::dpi::LogicalSize;
-use audio::AudioEngine;
-use std::time::{Duration, Instant};
-use crate::pseudo_random;
-use std::path::PathBuf;
 
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 
+use crate::App;
+use crate::main_window::Action;
 use crate::playlist_model::{Track, reindex};
 use crate::playlist_window;
 use crate::view::View;
-use crate::App;
-use crate::main_window::Action;
 
 impl App {
     /// Create the (resizable) playlist window at the persisted size.

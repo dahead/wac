@@ -233,7 +233,12 @@ pub fn shade_sprites(volume: f32, balance: f32) -> Vec<render::Sprite<'static>> 
     };
     push(&mut out, bthumb, bx, SHADE_THUMB_Y);
 
-    push(&mut out, "EQ_MAXIMIZE_BUTTON_ACTIVE", SHADE_RESTORE.0, SHADE_RESTORE.1);
+    push(
+        &mut out,
+        "EQ_MAXIMIZE_BUTTON_ACTIVE",
+        SHADE_RESTORE.0,
+        SHADE_RESTORE.1,
+    );
     push(&mut out, "EQ_CLOSE_BUTTON", SHADE_CLOSE.0, SHADE_CLOSE.1);
     out
 }

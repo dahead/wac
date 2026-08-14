@@ -3,6 +3,9 @@
 **/*.rs.bk
 *.pdb
 
+# JetBrains IDE state (RustRover).
+/.idea/
+
 # Local Claude Code working notes — not meant for the public repo.
 /CLAUDE.md
 

@@ -167,7 +167,10 @@ impl MetaLoader {
 /// Locate the bundled `demo.mp3`: next to the executable (the packaged layout),
 /// else `assets/demo.mp3` relative to the working dir (for `cargo run`).
 pub(crate) fn find_demo() -> Option<PathBuf> {
-    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(Path::to_path_buf))
+    {
         let exe_demo = dir.join("demo.mp3");
         if exe_demo.is_file() {
             return Some(exe_demo);
