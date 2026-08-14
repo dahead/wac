@@ -59,8 +59,6 @@ pub struct MilkPlugin {
     picker_sel: usize,
     /// xorshift64 state for `Random` (perturbed by wall-clock on `init`).
     rng: u64,
-    /// Preset-name toast shown after a switch: `(label, shown_at)`.
-    toast: Option<(String, Instant)>,
     w: u32,
     h: u32,
     last: Instant,
@@ -95,7 +93,6 @@ impl MilkPlugin {
             picker_open: false,
             picker_sel: 0,
             rng: 0x2545_F491_4F6C_DD1D,
-            toast: None,
             w: 1,
             h: 1,
             last: Instant::now(),
@@ -147,12 +144,11 @@ impl MilkPlugin {
             {
                 Ok(()) => {
                     self.current = Some(i);
-                    // Keep the picker highlight on the loaded preset, and
-                    // flash the name so hotkey switches have visible feedback.
+                    // Keep the picker highlight on the loaded preset (←/→
+                    // etc. still cycle while the picker is open).
                     if self.picker_open {
                         self.picker_sel = i;
                     }
-                    self.toast = Some((toast_label(&name), Instant::now()));
                 }
                 Err(e) => tracing::warn!("milkdrop: preset {name} failed to compile: {e}"),
             },
@@ -187,11 +183,6 @@ impl MilkPlugin {
         }
         self.load_index(idx, blend_time);
     }
-}
-
-/// Toast label for a preset filename (drops the `.milk` suffix).
-fn toast_label(name: &str) -> String {
-    name.strip_suffix(".milk").unwrap_or(name).to_string()
 }
 
 /// Custom-texture (`sampler_<name>`) search dirs: a `textures/` dir beside
@@ -305,39 +296,23 @@ impl VisPlugin for MilkPlugin {
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f64().min(0.1);
         self.last = now;
-        if self
-            .toast
-            .as_ref()
-            .is_some_and(|(_, t0)| t0.elapsed().as_secs_f32() >= vis_api::overlay::TOAST_SECS)
-        {
-            self.toast = None;
-        }
         if let Some(gpu) = &mut self.gpu {
             let plan = self.engine.plan(data, dt);
-            let scratch = (self.w as usize, self.h as usize);
-            // `(pixels, dim)` — the picker dims the whole frame, the toast
-            // composites content-only.
-            let overlay: Option<(&[u32], bool)> = if self.picker_open {
+            let overlay = self.picker_open.then(|| {
+                let n = (self.w as usize) * (self.h as usize);
                 self.overlay_scratch.clear();
-                self.overlay_scratch.resize(scratch.0 * scratch.1, 0);
+                self.overlay_scratch.resize(n, 0);
                 vis_api::overlay::draw_picker(
                     &mut self.overlay_scratch,
-                    scratch.0,
-                    scratch.1,
+                    self.w as usize,
+                    self.h as usize,
                     &self.preset_names,
                     self.picker_sel,
                     self.current,
                     ".milk",
                 );
-                Some((self.overlay_scratch.as_slice(), true))
-            } else if let Some((text, _)) = &self.toast {
-                self.overlay_scratch.clear();
-                self.overlay_scratch.resize(scratch.0 * scratch.1, 0);
-                vis_api::overlay::draw_toast(&mut self.overlay_scratch, scratch.0, scratch.1, text);
-                Some((self.overlay_scratch.as_slice(), false))
-            } else {
-                None
-            };
+                self.overlay_scratch.as_slice()
+            });
             let (pre, post) = self.engine.lists();
             gpu.render(&plan, pre, post, overlay);
             return;
@@ -358,8 +333,6 @@ impl VisPlugin for MilkPlugin {
                     self.current,
                     ".milk",
                 );
-            } else if let Some((text, _)) = &self.toast {
-                vis_api::overlay::draw_toast(&mut buf, self.w as usize, self.h as usize, text);
             }
             let _ = buf.present();
         }
@@ -375,7 +348,6 @@ impl VisPlugin for MilkPlugin {
             Ok(text) => match self.engine.set_preset(preset::parse(&text)) {
                 Ok(()) => {
                     self.current = self.preset_names.iter().position(|n| n == name);
-                    self.toast = Some((toast_label(name), Instant::now()));
                     true
                 }
                 Err(e) => {

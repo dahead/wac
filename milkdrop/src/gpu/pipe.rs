@@ -163,13 +163,6 @@ fn fs_main(in: VOut) -> @location(0) vec4f {
     let c = textureSampleLevel(t, s, in.uv, 0.0);
     return vec4f(c.rgb * c.a, max(c.a, 0.70));
 }
-
-@fragment
-fn fs_toast(in: VOut) -> @location(0) vec4f {
-    // Content-only variant (the preset-name toast): no full-frame dim.
-    let c = textureSampleLevel(t, s, in.uv, 0.0);
-    return vec4f(c.rgb * c.a, c.a);
-}
 "#;
 
 /// texture+sampler(+uniform) bind-group layout shared by every pass.

@@ -141,7 +141,6 @@ pub struct GpuRenderer {
     comp_bgl: wgpu::BindGroupLayout,
     comp_ubuf: wgpu::Buffer,
     overlay_pipe: wgpu::RenderPipeline,
-    toast_pipe: wgpu::RenderPipeline,
     overlay_tex: Option<Canvas>,
     /// MilkDrop 2 shader resources (noise, blur pyramid, pipeline cache).
     md2: md2::Md2Gpu,
@@ -352,19 +351,6 @@ impl GpuRenderer {
                 blend: Some(pipe::blend_premultiplied()),
             },
         );
-        let toast_pipe = pipe::make_pipeline(
-            &device,
-            &pipe::PipelineArgs {
-                label: "milk toast",
-                shader: &overlay_shader,
-                fs_entry: "fs_toast",
-                layouts: &[Some(&tex_bgl)],
-                vertex_layouts: &[],
-                topology: TriangleList,
-                format,
-                blend: Some(pipe::blend_premultiplied()),
-            },
-        );
 
         // Static warp grid indices; the vertex buffer is rewritten per frame.
         let mut indices: Vec<u32> = Vec::with_capacity(MESH_X * MESH_Y * 6);
@@ -461,7 +447,6 @@ impl GpuRenderer {
             comp_bgl,
             comp_ubuf,
             overlay_pipe,
-            toast_pipe,
             overlay_tex: None,
             md2,
         }
@@ -580,16 +565,14 @@ impl GpuRenderer {
         }
     }
 
-    /// Render one planned frame and present it. `overlay` is an overlay
-    /// scratch (`0x00RRGGBB`, zero = transparent) drawn over the composite,
-    /// paired with whether to dim the whole frame under it (the picker) or
-    /// composite content-only (the preset-name toast).
+    /// Render one planned frame and present it. `overlay` is the picker
+    /// scratch (`0x00RRGGBB`, zero = transparent) drawn over the composite.
     pub fn render(
         &mut self,
         plan: &FramePlan,
         pre: &DrawList,
         post: &DrawList,
-        overlay: Option<(&[u32], bool)>,
+        overlay: Option<&[u32]>,
     ) {
         let (w, h) = (self.config.width, self.config.height);
 
@@ -940,7 +923,7 @@ impl GpuRenderer {
                     1,
                 )
             });
-            let overlay_bind = overlay.map(|(px, dim)| (self.upload_overlay(px), dim));
+            let overlay_bind = overlay.map(|px| self.upload_overlay(px));
             let mut rpass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("milk comp"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -992,12 +975,8 @@ impl GpuRenderer {
                 rpass.set_bind_group(0, &comp_bind, &[]);
                 rpass.draw(0..3, 0..1);
             }
-            if let Some((bind, dim)) = &overlay_bind {
-                rpass.set_pipeline(if *dim {
-                    &self.overlay_pipe
-                } else {
-                    &self.toast_pipe
-                });
+            if let Some(bind) = &overlay_bind {
+                rpass.set_pipeline(&self.overlay_pipe);
                 rpass.set_bind_group(0, bind, &[]);
                 rpass.draw(0..3, 0..1);
             }
