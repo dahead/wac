@@ -35,7 +35,10 @@ mod tests {
             "shader_body\n{\n    ret = tex2D( sampler_main, uv ).xyz;\n    ret -= 0.004;\n}\n",
         )
         .unwrap();
-        assert!(out.contains("textureSampleLevel(t_main, s_fc, uv, 0.0).xyz"), "{out}");
+        assert!(
+            out.contains("textureSampleLevel(t_main, s_fc, uv, 0.0).xyz"),
+            "{out}"
+        );
         assert!(out.contains("ret = ((ret) - (vec3f(0.004)))") || out.contains("ret = "));
     }
 
@@ -87,6 +90,29 @@ mod tests {
         assert!(out.contains("(U.rot_s1) * (p)"), "{out}");
         assert!(out.contains("mix("), "{out}");
         assert!(out.contains("get_blur1(uv)"), "{out}");
+    }
+
+    #[test]
+    fn translates_arrays() {
+        let out = translate(
+            "shader_body {\n\
+             float w[4] = {1, 2, 0.5, 0.25};\n\
+             float3 acc = 0;\n\
+             for (int i=0; i<4; i++) acc += GetBlur1(uv) * w[i];\n\
+             w[0] = q1;\n\
+             ret = acc * w[0];\n}",
+        )
+        .unwrap();
+        assert!(
+            out.contains("var w: array<f32, 4> = array<f32, 4>(1.0, 2.0, 0.5, 0.25);"),
+            "{out}"
+        );
+        assert!(out.contains("w[i]"), "{out}");
+        assert!(out.contains("w[0] = U.qa.x;"), "{out}");
+        // Bare use of an array name (no index) is rejected.
+        assert!(translate("shader_body { float w[2] = {1,2}; ret = w; }").is_err());
+        // Wrong initializer length is rejected.
+        assert!(translate("shader_body { float w[3] = {1,2}; ret = 0; }").is_err());
     }
 
     #[test]

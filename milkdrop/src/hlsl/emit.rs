@@ -9,6 +9,14 @@ use std::collections::HashMap;
 
 use super::parse::{Expr, FnDef, Shader, Stmt, Ty};
 
+/// What a name in scope is bound to: a scalar/vector/matrix variable, or a
+/// fixed-size array (`float w[4]`) usable only through indexing.
+#[derive(Clone, Copy)]
+enum Bind {
+    Var(Ty),
+    Arr(Ty),
+}
+
 fn wgsl_ty(ty: Ty) -> &'static str {
     match ty {
         Ty::Float => "f32",
@@ -271,9 +279,9 @@ fn is_reserved(name: &str) -> bool {
 }
 
 pub struct Emitter {
-    /// name → (WGSL name, type). The WGSL name differs when a preset
+    /// name → (WGSL name, binding). The WGSL name differs when a preset
     /// redeclares a variable in the same scope (renamed to `name__N`).
-    scopes: Vec<HashMap<String, (String, Ty)>>,
+    scopes: Vec<HashMap<String, (String, Bind)>>,
     fns: HashMap<String, (Vec<Ty>, Ty)>,
     /// Include-file uniforms the preset has *written* (fxc treats constants
     /// as mutable globals) — reads after the first write use the local copy.
@@ -295,7 +303,7 @@ impl Emitter {
             ("ret", Ty::Vec3),
             ("hue_shader", Ty::Vec3),
         ] {
-            base.insert(n.to_string(), (n.to_string(), t));
+            base.insert(n.to_string(), (n.to_string(), Bind::Var(t)));
         }
         Self {
             scopes: vec![base],
@@ -305,13 +313,17 @@ impl Emitter {
         }
     }
 
-    fn lookup(&self, name: &str) -> Option<(String, Ty)> {
+    fn lookup(&self, name: &str) -> Option<(String, Bind)> {
         self.scopes.iter().rev().find_map(|s| s.get(name).cloned())
     }
 
     /// Bind `name`, returning the WGSL name — renamed when the preset
     /// redeclares an existing variable in the same scope (fxc tolerated it).
     fn declare(&mut self, name: &str, ty: Ty) -> String {
+        self.declare_bind(name, Bind::Var(ty))
+    }
+
+    fn declare_bind(&mut self, name: &str, bind: Bind) -> String {
         let taken = self.scopes.last().unwrap().contains_key(name) || is_reserved(name);
         let wgsl = if taken {
             self.tmp += 1;
@@ -322,7 +334,7 @@ impl Emitter {
         self.scopes
             .last_mut()
             .unwrap()
-            .insert(name.to_string(), (wgsl.clone(), ty));
+            .insert(name.to_string(), (wgsl.clone(), bind));
         wgsl
     }
 
@@ -400,8 +412,11 @@ impl Emitter {
                 }
             }
             Expr::Ident(name) => {
-                if let Some((wgsl, ty)) = self.lookup(name) {
-                    Ok((wgsl, ty))
+                if let Some((wgsl, bind)) = self.lookup(name) {
+                    match bind {
+                        Bind::Var(ty) => Ok((wgsl, ty)),
+                        Bind::Arr(..) => Err(format!("array {name:?} used without an index")),
+                    }
                 } else if let Some(hit) = self.materialized.get(name) {
                     Ok(hit.clone())
                 } else if let Some(hit) = builtin_ident(name) {
@@ -436,6 +451,14 @@ impl Emitter {
                 Ok((format!("{bs}.{m}"), Ty::vec_of(lanes)))
             }
             Expr::Index(base, idx) => {
+                // Array element access: `w[i]` on a declared `float w[4]`.
+                if let Expr::Ident(n) = &**base
+                    && let Some((wgsl, Bind::Arr(elem))) = self.lookup(n)
+                {
+                    let (is, it) = self.expr(idx)?;
+                    let is = self.coerce(is, it, Ty::Int)?;
+                    return Ok((format!("{wgsl}[{is}]"), elem));
+                }
                 let (bs, bt) = self.expr(base)?;
                 let (is, it) = self.expr(idx)?;
                 let is = self.coerce(is, it, Ty::Int)?;
@@ -790,8 +813,20 @@ impl Emitter {
         let pad = "    ".repeat(indent);
         match s {
             Stmt::Decl(ty, decls) => {
-                for (name, init) in decls {
-                    let init = match init {
+                for d in decls {
+                    if let Some(n) = d.arr {
+                        let init = self.array_init(*ty, n, d.init.as_ref())?;
+                        let wgsl = self.declare_bind(&d.name, Bind::Arr(*ty));
+                        let aty = format!("array<{}, {n}>", wgsl_ty(*ty));
+                        match init {
+                            Some(es) => {
+                                out.push_str(&format!("{pad}var {wgsl}: {aty} = {aty}({es});\n"))
+                            }
+                            None => out.push_str(&format!("{pad}var {wgsl}: {aty};\n")),
+                        }
+                        continue;
+                    }
+                    let init = match &d.init {
                         Some(Expr::Call(n, items)) if n == "__braces" => {
                             let mut parts = Vec::new();
                             for it in items {
@@ -810,7 +845,7 @@ impl Emitter {
                         }
                         None => None,
                     };
-                    let wgsl = self.declare(name, *ty);
+                    let wgsl = self.declare(&d.name, *ty);
                     match init {
                         Some(es) => {
                             out.push_str(&format!("{pad}var {wgsl}: {} = {es};\n", wgsl_ty(*ty)));
@@ -882,6 +917,34 @@ impl Emitter {
             }
         }
         Ok(())
+    }
+
+    /// The element list of an `{a, b, …}` array initializer, coerced to the
+    /// element type (`None` when there's no initializer).
+    fn array_init(
+        &mut self,
+        ty: Ty,
+        n: u32,
+        init: Option<&Expr>,
+    ) -> Result<Option<String>, String> {
+        match init {
+            Some(Expr::Call(name, items)) if name == "__braces" => {
+                if items.len() != n as usize {
+                    return Err(format!(
+                        "array initializer has {} items, expected {n}",
+                        items.len()
+                    ));
+                }
+                let mut parts = Vec::new();
+                for it in items {
+                    let (es, et) = self.expr(it)?;
+                    parts.push(self.coerce(es, et, ty)?);
+                }
+                Ok(Some(parts.join(", ")))
+            }
+            Some(_) => Err("array initializer must be a {…} list".into()),
+            None => Ok(None),
+        }
     }
 
     fn assign(
@@ -957,10 +1020,20 @@ impl Emitter {
         let mut prologue = String::new();
         for g in &sh.globals {
             let Stmt::Decl(ty, decls) = g else { continue };
-            for (name, init) in decls {
-                let wgsl = self.declare(name, *ty);
+            for d in decls {
+                if let Some(n) = d.arr {
+                    let init = self.array_init(*ty, n, d.init.as_ref())?;
+                    let wgsl = self.declare_bind(&d.name, Bind::Arr(*ty));
+                    let aty = format!("array<{}, {n}>", wgsl_ty(*ty));
+                    fns.push_str(&format!("var<private> {wgsl}: {aty};\n"));
+                    if let Some(es) = init {
+                        prologue.push_str(&format!("{wgsl} = {aty}({es});\n"));
+                    }
+                    continue;
+                }
+                let wgsl = self.declare(&d.name, *ty);
                 fns.push_str(&format!("var<private> {wgsl}: {};\n", wgsl_ty(*ty)));
-                if let Some(e) = init {
+                if let Some(e) = &d.init {
                     let (es, et) = self.expr(e)?;
                     let es = self.coerce(es, et, *ty)?;
                     prologue.push_str(&format!("{wgsl} = {es};\n"));

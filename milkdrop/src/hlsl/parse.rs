@@ -72,10 +72,18 @@ pub enum Expr {
     Index(Box<Expr>, Box<Expr>),
 }
 
+/// One declared name: `x`, `x = e`, or `x[4] = {..}` (fixed-size array).
+#[derive(Debug, Clone)]
+pub struct Declarator {
+    pub name: String,
+    pub arr: Option<u32>,
+    pub init: Option<Expr>,
+}
+
 #[derive(Debug, Clone)]
 pub enum Stmt {
     /// `float3 a = e, b = e2;` (init optional).
-    Decl(Ty, Vec<(String, Option<Expr>)>),
+    Decl(Ty, Vec<Declarator>),
     /// `lhs op= rhs` — op is "" for plain `=`; lhs is Ident or Member.
     Assign(Expr, &'static str, Expr),
     If(Expr, Vec<Stmt>, Vec<Stmt>),
@@ -334,11 +342,30 @@ impl Parser {
         }
     }
 
-    /// Declarators after the type keyword: `a = e, b, c = e2 ;`.
+    /// Declarators after the type keyword: `a = e, b, c = e2 ;` — each name
+    /// optionally with a fixed array size (`w[4]`).
     fn decl_after_type(&mut self, ty: Ty) -> Result<Stmt, String> {
         let mut decls = Vec::new();
         loop {
             let name = self.ident()?;
+            let arr = if self.eat_punct("[") {
+                let n = match self.next()? {
+                    Tok::Num {
+                        text,
+                        is_float: false,
+                    } => text
+                        .parse::<u32>()
+                        .map_err(|_| format!("bad array size {text:?}"))?,
+                    t => return Err(format!("array size must be an int literal, found {t:?}")),
+                };
+                if n == 0 || n > 256 {
+                    return Err(format!("unsupported array size {n}"));
+                }
+                self.expect("]")?;
+                Some(n)
+            } else {
+                None
+            };
             let init = if self.eat_punct("=") {
                 if self.eat_punct("{") {
                     // Brace initializer list: {a, b, ...} — constructor sugar.
@@ -361,7 +388,7 @@ impl Parser {
             } else {
                 None
             };
-            decls.push((name, init));
+            decls.push(Declarator { name, arr, init });
             if !self.eat_punct(",") {
                 break;
             }
