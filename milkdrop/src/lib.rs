@@ -11,12 +11,16 @@
 //! equation lines, interpreted by the shared [`eel`] crate.
 //!
 //! **Scope:** the warp/composite core (verified against the original
-//! milkdropfs.cpp), all 8 basic wave modes, inner/outer borders, `q1..q8`,
+//! milkdropfs.cpp), all 8 basic wave modes, inner/outer borders, `q1..q32`,
 //! custom waves/shapes (`wavecode_`/`shapecode_` with their own EEL contexts
 //! and `t1..t8`), video echo + the composite post filters, motion vectors,
-//! and preset auto-switching with soft-cut blending (timed switches, manual
-//! cuts, optional on-beat hard cuts). Not yet ported: MilkDrop 2's HLSL
-//! shaders (`warp_1=`/`comp_1=` blocks are ignored).
+//! preset auto-switching with soft-cut blending (timed switches, manual
+//! cuts, optional on-beat hard cuts), and **MilkDrop 2 preset shaders**:
+//! on the wgpu backend ([`gpu`]), `warp_N=`/`comp_N=` HLSL blocks translate
+//! to WGSL ([`hlsl`]) and run with the original's uniform set, noise
+//! textures, and blur pyramid ([`gpu::md2`]). The CPU/softbuffer backend
+//! remains the fallback (and the test path) and renders MD2 presets through
+//! the MD1 fixed pipeline.
 
 pub mod blend;
 pub mod border;

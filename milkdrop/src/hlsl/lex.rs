@@ -49,8 +49,31 @@ pub fn lex(src: &str) -> Result<Vec<Tok>, String> {
     // Collect object-like #defines, drop those lines, then substitute.
     let mut defines: Vec<(String, String)> = Vec::new();
     let mut code = String::with_capacity(src.len());
+    // Minimal conditional support: literal `#if 0` / `#if 1` blocks.
+    let mut keep_stack: Vec<bool> = Vec::new();
     for line in src.lines() {
         let t = line.trim_start();
+        if let Some(cond) = t.strip_prefix("#if") {
+            match cond.trim() {
+                "0" => keep_stack.push(false),
+                "1" => keep_stack.push(true),
+                other => return Err(format!("unsupported #if {other}")),
+            }
+            continue;
+        }
+        if t.starts_with("#else") {
+            if let Some(k) = keep_stack.last_mut() {
+                *k = !*k;
+            }
+            continue;
+        }
+        if t.starts_with("#endif") {
+            keep_stack.pop();
+            continue;
+        }
+        if keep_stack.iter().any(|k| !k) {
+            continue;
+        }
         if let Some(rest) = t.strip_prefix("#define") {
             let rest = rest.trim();
             let name: String = rest
@@ -131,6 +154,15 @@ pub fn lex(src: &str) -> Result<Vec<Tok>, String> {
             }
             if text.starts_with('.') {
                 text.insert(0, '0');
+            }
+            // WGSL rejects leading zeros on integer literals (02 → 2).
+            if !is_float && text.len() > 1 && text.starts_with('0') {
+                let trimmed = text.trim_start_matches('0');
+                text = if trimmed.is_empty() {
+                    "0".into()
+                } else {
+                    trimmed.into()
+                };
             }
             toks.push(Tok::Num { text, is_float });
             continue;

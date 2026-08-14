@@ -35,7 +35,7 @@ mod tests {
             "shader_body\n{\n    ret = tex2D( sampler_main, uv ).xyz;\n    ret -= 0.004;\n}\n",
         )
         .unwrap();
-        assert!(out.contains("tex_main(uv).xyz"));
+        assert!(out.contains("textureSampleLevel(t_main, s_fc, uv, 0.0).xyz"), "{out}");
         assert!(out.contains("ret = ((ret) - (vec3f(0.004)))") || out.contains("ret = "));
     }
 

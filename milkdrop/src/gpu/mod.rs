@@ -88,7 +88,10 @@ fn make_canvas(device: &wgpu::Device, w: u32, h: u32, label: &str) -> Canvas {
 pub struct GpuRenderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    surface: wgpu::Surface<'static>,
+    /// `None` in offscreen (headless verification) mode.
+    surface: Option<wgpu::Surface<'static>>,
+    /// The render target in offscreen mode.
+    offscreen: Option<Canvas>,
     config: wgpu::SurfaceConfiguration,
     // Feedback ping-pong + the snapshot source for textured shapes.
     canvas: [Canvas; 2],
@@ -186,7 +189,46 @@ impl GpuRenderer {
             view_formats: vec![],
         };
         surface.configure(&device, &config);
+        Ok(Self::build(device, queue, Some(surface), config))
+    }
 
+    /// Headless renderer: no window/surface — frames render into an
+    /// offscreen canvas readable via [`read_offscreen`](Self::read_offscreen)
+    /// (the vis equivalent of the app's `--shot` tools).
+    pub fn new_offscreen(w: u32, h: u32) -> Result<Self, String> {
+        let desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        let instance = wgpu::Instance::new(desc.with_env());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            force_fallback_adapter: false,
+            compatible_surface: None,
+        }))
+        .map_err(|e| format!("adapter: {e}"))?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("milkdrop offscreen device"),
+            ..Default::default()
+        }))
+        .map_err(|e| format!("device: {e}"))?;
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: pipe::CANVAS_FORMAT,
+            width: w.max(1),
+            height: h.max(1),
+            present_mode: wgpu::PresentMode::AutoVsync,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+            view_formats: vec![],
+        };
+        Ok(Self::build(device, queue, None, config))
+    }
+
+    fn build(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        surface: Option<wgpu::Surface<'static>>,
+        config: wgpu::SurfaceConfiguration,
+    ) -> Self {
+        let format = config.format;
         let sampler = |mode: wgpu::AddressMode, label: &str| {
             device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some(label),
@@ -324,11 +366,15 @@ impl GpuRenderer {
         ];
         let snap = make_canvas(&device, config.width, config.height, "milk snap");
         let md2 = md2::Md2Gpu::new(&device, &queue, format, config.width, config.height);
+        let offscreen = surface
+            .is_none()
+            .then(|| make_canvas(&device, config.width, config.height, "milk offscreen"));
 
-        Ok(Self {
+        Self {
             device,
             queue,
             surface,
+            offscreen,
             config,
             canvas,
             snap,
@@ -351,13 +397,23 @@ impl GpuRenderer {
             overlay_pipe,
             overlay_tex: None,
             md2,
-        })
+        }
     }
 
     pub fn resize(&mut self, w: u32, h: u32) {
         self.config.width = w.max(1);
         self.config.height = h.max(1);
-        self.surface.configure(&self.device, &self.config);
+        if let Some(surface) = &self.surface {
+            surface.configure(&self.device, &self.config);
+        }
+        if self.offscreen.is_some() {
+            self.offscreen = Some(make_canvas(
+                &self.device,
+                self.config.width,
+                self.config.height,
+                "milk offscreen",
+            ));
+        }
         self.canvas = [
             make_canvas(&self.device, w, h, "milk canvas 0"),
             make_canvas(&self.device, w, h, "milk canvas 1"),
@@ -518,21 +574,28 @@ impl GpuRenderer {
         );
 
         use wgpu::CurrentSurfaceTexture as Cst;
-        let frame = match self.surface.get_current_texture() {
-            Cst::Success(t) | Cst::Suboptimal(t) => t,
-            Cst::Outdated | Cst::Lost => {
-                // Reconfigure and drop this frame; the next one presents.
-                self.surface.configure(&self.device, &self.config);
-                return;
-            }
-            other => {
-                tracing::warn!(?other, "milkdrop gpu: dropped frame");
-                return;
-            }
+        let frame = match &self.surface {
+            Some(surface) => match surface.get_current_texture() {
+                Cst::Success(t) | Cst::Suboptimal(t) => Some(t),
+                Cst::Outdated | Cst::Lost => {
+                    // Reconfigure and drop this frame; the next one presents.
+                    surface.configure(&self.device, &self.config);
+                    return;
+                }
+                other => {
+                    tracing::warn!(?other, "milkdrop gpu: dropped frame");
+                    return;
+                }
+            },
+            None => None,
         };
-        let sview = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
+        let sview = match (&frame, &self.offscreen) {
+            (Some(f), _) => f
+                .texture
+                .create_view(&wgpu::TextureViewDescriptor::default()),
+            (None, Some(c)) => c.tex.create_view(&wgpu::TextureViewDescriptor::default()),
+            (None, None) => return,
+        };
 
         let mkbuf = |conv: &Converted, label: &str| -> Option<wgpu::Buffer> {
             (!conv.verts.is_empty()).then(|| {
@@ -736,8 +799,59 @@ impl GpuRenderer {
         }
 
         self.queue.submit([enc.finish()]);
-        frame.present();
+        if let Some(frame) = frame {
+            frame.present();
+        }
         self.cur = dst;
+    }
+
+    /// Read the offscreen target back as tightly-packed RGBA8 rows
+    /// (offscreen mode only).
+    pub fn read_offscreen(&self) -> Option<Vec<u8>> {
+        let c = self.offscreen.as_ref()?;
+        let (w, h) = (self.config.width, self.config.height);
+        let unpadded = 4 * w;
+        let padded = unpadded.div_ceil(256) * 256;
+        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("milk readback"),
+            size: (padded * h) as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut enc = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("milk readback"),
+            });
+        enc.copy_texture_to_buffer(
+            c.tex.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(h),
+                },
+            },
+            c.tex.size(),
+        );
+        self.queue.submit([enc.finish()]);
+        let slice = readback.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        self.device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+        rx.recv().ok()?.ok()?;
+        let data = slice.get_mapped_range();
+        let mut out = Vec::with_capacity((unpadded * h) as usize);
+        for row in 0..h {
+            let start = (row * padded) as usize;
+            out.extend_from_slice(&data[start..start + unpadded as usize]);
+        }
+        drop(data);
+        readback.unmap();
+        Some(out)
     }
 
     /// Upload the picker scratch (`0x00RRGGBB`, zero = transparent) into the

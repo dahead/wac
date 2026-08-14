@@ -125,6 +125,52 @@ pub const PRESETS: &[(&str, &str)] = &[
          wave_0_per_point2=y = 0.5 + (0.5+value1)*t1*sin(sample*6.283 + time*0.6);\n\
          wave_0_per_point3=r = 0.4+0.6*sample; g = 0.9-0.5*sample; b = 0.8; a = 0.85;\n",
     ),
+    (
+        // A MilkDrop 2 preset: warp + composite pixel shaders (GPU path;
+        // falls back to the MD1 pipeline on the CPU/softbuffer backend).
+        "wac - shader glow.milk",
+        "[preset00]\n\
+         MILKDROP_PRESET_VERSION=201\n\
+         PSVERSION=2\n\
+         PSVERSION_WARP=2\n\
+         PSVERSION_COMP=2\n\
+         fRating=3.0\n\
+         fGammaAdj=1.0\n\
+         fDecay=1.0\n\
+         fWaveScale=1.2\n\
+         fWaveAlpha=0.8\n\
+         nWaveMode=0\n\
+         bAdditiveWaves=1\n\
+         zoom=1.0\n\
+         warp=0\n\
+         b1n=0\n\
+         b1x=1\n\
+         b2n=0\n\
+         b2x=1\n\
+         per_frame_1=q1 = 0.5 + 0.5*sin(time*0.7);\n\
+         per_frame_2=q2 = bass_att;\n\
+         per_frame_3=wave_r = 0.6 + 0.4*sin(time*1.1);\n\
+         per_frame_4=wave_g = 0.6 + 0.4*sin(time*0.8+2.0);\n\
+         per_frame_5=wave_b = 1.0;\n\
+         warp_1=`shader_body\n\
+         warp_2=`{\n\
+         warp_3=`    float2 uv2 = uv - 0.5;\n\
+         warp_4=`    float ang2 = atan2(uv2.y, uv2.x);\n\
+         warp_5=`    float3 n = tex2D(sampler_noise_lq, uv*2 + rand_frame.xy).xyz;\n\
+         warp_6=`    uv2 = uv + 0.004*(n.xy - 0.5) + 0.002*float2(cos(ang2+time), sin(ang2+time))*q2;\n\
+         warp_7=`    float3 crisp = tex2D(sampler_main, uv2).xyz;\n\
+         warp_8=`    ret = lerp(crisp, GetBlur1(uv), 0.12*q1);\n\
+         warp_9=`    ret *= 0.97;\n\
+         warp_10=`}\n\
+         comp_1=`shader_body\n\
+         comp_2=`{\n\
+         comp_3=`    float3 a = GetPixel(uv);\n\
+         comp_4=`    float3 b = GetBlur2(uv);\n\
+         comp_5=`    ret = a + 0.35*b*q1;\n\
+         comp_6=`    ret *= hue_shader;\n\
+         comp_7=`    ret *= saturate(1.2 - rad);\n\
+         comp_8=`}\n",
+    ),
 ];
 
 /// Write the bundled presets into `dir` unless already present (never

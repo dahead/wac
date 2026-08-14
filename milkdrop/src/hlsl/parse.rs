@@ -20,12 +20,12 @@ pub enum Ty {
 impl Ty {
     pub fn from_name(name: &str) -> Option<Ty> {
         Some(match name {
-            "float" | "half" | "double" => Ty::Float,
+            "float" | "half" | "double" | "float1" | "half1" | "double1" => Ty::Float,
             "float2" | "half2" | "double2" => Ty::Vec2,
             "float3" | "half3" | "double3" => Ty::Vec3,
             "float4" | "half4" | "double4" => Ty::Vec4,
-            "int" => Ty::Int,
-            "bool" => Ty::Bool,
+            "int" | "int1" => Ty::Int,
+            "bool" | "bool1" => Ty::Bool,
             "float2x2" => Ty::Mat2,
             "float3x3" => Ty::Mat3,
             "float4x4" => Ty::Mat4,
@@ -175,6 +175,19 @@ impl Parser {
                     let Some(Tok::Ident(tyname)) = self.peek().cloned() else {
                         return Err(format!("unexpected preamble token {:?}", self.peek()));
                     };
+                    // Sampler/texture declarations bind preset textures by
+                    // name; the declaration itself carries no information.
+                    if matches!(
+                        tyname.as_str(),
+                        "sampler" | "sampler2D" | "sampler3D" | "texture" | "Texture2D"
+                    ) {
+                        while !self.eat_punct(";") {
+                            if self.next().is_err() {
+                                return Err("unterminated sampler declaration".into());
+                            }
+                        }
+                        continue;
+                    }
                     let Some(ty) = Ty::from_name(&tyname) else {
                         return Err(format!("unknown preamble type {tyname:?}"));
                     };
@@ -211,6 +224,7 @@ impl Parser {
                             body,
                         });
                     } else {
+                        self.pos += 1;
                         let d = self.decl_after_type(ty)?;
                         sh.globals.push(d);
                     }
@@ -299,9 +313,17 @@ impl Parser {
                 return self.decl_after_type(ty);
             }
         }
-        let s = self.simple_stmt_no_semi()?;
+        let mut chain = vec![self.simple_stmt_no_semi()?];
+        // fxc accepts the comma operator between statements: `a = x, b = y;`.
+        while self.eat_punct(",") {
+            chain.push(self.simple_stmt_no_semi()?);
+        }
         self.expect(";")?;
-        Ok(s)
+        Ok(if chain.len() == 1 {
+            chain.pop().unwrap()
+        } else {
+            Stmt::Block(chain)
+        })
     }
 
     fn stmt_or_block(&mut self) -> Result<Vec<Stmt>, String> {
@@ -318,7 +340,24 @@ impl Parser {
         loop {
             let name = self.ident()?;
             let init = if self.eat_punct("=") {
-                Some(self.expr()?)
+                if self.eat_punct("{") {
+                    // Brace initializer list: {a, b, ...} — constructor sugar.
+                    let mut items = Vec::new();
+                    loop {
+                        items.push(self.expr()?);
+                        if !self.eat_punct(",") {
+                            break;
+                        }
+                        // Tolerate a trailing comma before '}'.
+                        if matches!(self.peek(), Some(Tok::Punct("}"))) {
+                            break;
+                        }
+                    }
+                    self.expect("}")?;
+                    Some(Expr::Call("__braces".into(), items))
+                } else {
+                    Some(self.expr()?)
+                }
             } else {
                 None
             };
@@ -454,7 +493,11 @@ impl Parser {
                     let e = self.expr_unary_postfix()?;
                     return Ok(Expr::Cast(ty, Box::new(e)));
                 }
-                let e = self.expr()?;
+                let mut e = self.expr()?;
+                // fxc's comma operator inside parens: value is the last expr.
+                while self.eat_punct(",") {
+                    e = self.expr()?;
+                }
                 self.expect(")")?;
                 Ok(e)
             }

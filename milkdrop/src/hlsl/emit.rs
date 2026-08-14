@@ -112,24 +112,39 @@ fn builtin_ident(name: &str) -> Option<(String, Ty)> {
     }
 }
 
-/// `tex2D`/`tex3D` sampler name → (WGSL helper, expected coord lanes).
-fn sampler_helper(name: &str) -> Option<(&'static str, u8)> {
-    Some(match name {
-        "sampler_main" | "sampler_fc_main" | "sampler_FC_main" => ("tex_main", 2),
-        "sampler_pc_main" | "sampler_PC_main" => ("tex_main_pc", 2),
-        "sampler_fw_main" | "sampler_FW_main" => ("tex_main_fw", 2),
-        "sampler_pw_main" | "sampler_PW_main" => ("tex_main_pw", 2),
-        "sampler_noise_lq" => ("tex_noise_lq", 2),
-        "sampler_noise_lq_lite" => ("tex_noise_lq_lite", 2),
-        "sampler_noise_mq" => ("tex_noise_mq", 2),
-        "sampler_noise_hq" => ("tex_noise_hq", 2),
-        "sampler_noisevol_lq" => ("tex_noisevol_lq", 3),
-        "sampler_noisevol_hq" => ("tex_noisevol_hq", 3),
-        "sampler_blur1" => ("tex_blur1", 2),
-        "sampler_blur2" => ("tex_blur2", 2),
-        "sampler_blur3" => ("tex_blur3", 2),
+/// `tex2D`/`tex3D` sampler name → (texture global, sampler global, coord
+/// lanes). Names follow `sampler_[fc|pc|fw|pw_]<texture>`: an optional
+/// filtered/point × clamp/wrap prefix, then the texture name. Defaults:
+/// main/blur clamp+filtered, noise wrap+filtered. Custom preset textures
+/// (anything else) are unsupported → Err → MD1 fallback.
+fn sampler_helper(name: &str) -> Option<(&'static str, &'static str, u8)> {
+    let rest = name.strip_prefix("sampler_")?;
+    let lower = rest.to_ascii_lowercase();
+    let (mode, tex) = match lower.split_once('_') {
+        Some((m @ ("fc" | "pc" | "fw" | "pw"), t)) => (Some(m.to_string()), t.to_string()),
+        _ => (None, lower.clone()),
+    };
+    let (tex_global, default_smp, lanes): (&'static str, &'static str, u8) = match tex.as_str() {
+        "main" => ("t_main", "s_fc", 2),
+        "noise_lq" => ("t_noise_lq", "s_fw", 2),
+        "noise_lq_lite" => ("t_noise_lq_lite", "s_fw", 2),
+        "noise_mq" => ("t_noise_mq", "s_fw", 2),
+        "noise_hq" => ("t_noise_hq", "s_fw", 2),
+        "noisevol_lq" => ("t_noisevol_lq", "s_fw", 3),
+        "noisevol_hq" => ("t_noisevol_hq", "s_fw", 3),
+        "blur1" => ("t_blur1", "s_fc", 2),
+        "blur2" => ("t_blur2", "s_fc", 2),
+        "blur3" => ("t_blur3", "s_fc", 2),
         _ => return None,
-    })
+    };
+    let smp = match mode.as_deref() {
+        Some("fc") => "s_fc",
+        Some("pc") => "s_pc",
+        Some("fw") => "s_fw",
+        Some("pw") => "s_pw",
+        _ => default_smp,
+    };
+    Some((tex_global, smp, lanes))
 }
 
 /// Component-wise intrinsics that keep their name (result = widest arg).
@@ -166,9 +181,103 @@ const SAME_NAME: &[&str] = &[
     "trunc",
 ];
 
+/// The written variable at the root of an assignment target.
+fn assign_root(e: &Expr) -> Option<String> {
+    match e {
+        Expr::Ident(n) => Some(n.clone()),
+        Expr::Member(b, _) | Expr::Index(b, _) => assign_root(b),
+        _ => None,
+    }
+}
+
+/// WGSL keywords/builtins and header globals a preset variable must not
+/// shadow (renamed on declaration).
+fn is_reserved(name: &str) -> bool {
+    const RESERVED: &[&str] = &[
+        "mod",
+        "loop",
+        "let",
+        "var",
+        "const",
+        "fn",
+        "break",
+        "continue",
+        "return",
+        "switch",
+        "case",
+        "default",
+        "struct",
+        "discard",
+        "enable",
+        "override",
+        "ptr",
+        "ref",
+        "alias",
+        "bitcast",
+        "true",
+        "false",
+        "while",
+        "for",
+        "if",
+        "else",
+        "fract",
+        "mix",
+        "select",
+        "filter",
+        "final",
+        "private",
+        "function",
+        "workgroup",
+        "uniform",
+        "storage",
+        "sample",
+        "f32",
+        "i32",
+        "u32",
+        "f16",
+        "bool",
+        "vec2",
+        "vec3",
+        "vec4",
+        "vec2f",
+        "vec3f",
+        "vec4f",
+        "mat2x2f",
+        "mat3x3f",
+        "mat4x4f",
+        "U",
+        "t_main",
+        "s_fc",
+        "s_pc",
+        "s_fw",
+        "s_pw",
+        "lum",
+        "in",
+        "out",
+        "xn",
+        "yu",
+        "yfrac",
+    ];
+    RESERVED.contains(&name)
+        || name.starts_with("t_noise")
+        || name.starts_with("t_blur")
+        || name.starts_with("t_noisevol")
+        || name.starts_with("get_blur")
+        || name.starts_with("tex_")
+        || name.starts_with("fn_")
+        || name.starts_with("p_")
+        || name.starts_with("_swz")
+        || name.starts_with("texture")
+}
+
 pub struct Emitter {
-    scopes: Vec<HashMap<String, Ty>>,
+    /// name → (WGSL name, type). The WGSL name differs when a preset
+    /// redeclares a variable in the same scope (renamed to `name__N`).
+    scopes: Vec<HashMap<String, (String, Ty)>>,
     fns: HashMap<String, (Vec<Ty>, Ty)>,
+    /// Include-file uniforms the preset has *written* (fxc treats constants
+    /// as mutable globals) — reads after the first write use the local copy.
+    materialized: HashMap<String, (String, Ty)>,
     tmp: u32,
 }
 
@@ -178,25 +287,43 @@ impl Emitter {
     pub fn new() -> Self {
         let mut base = HashMap::new();
         // Wrapper-provided locals.
-        base.insert("uv".to_string(), Ty::Vec2);
-        base.insert("uv_orig".to_string(), Ty::Vec2);
-        base.insert("rad".to_string(), Ty::Float);
-        base.insert("ang".to_string(), Ty::Float);
-        base.insert("ret".to_string(), Ty::Vec3);
-        base.insert("hue_shader".to_string(), Ty::Vec3);
+        for (n, t) in [
+            ("uv", Ty::Vec2),
+            ("uv_orig", Ty::Vec2),
+            ("rad", Ty::Float),
+            ("ang", Ty::Float),
+            ("ret", Ty::Vec3),
+            ("hue_shader", Ty::Vec3),
+        ] {
+            base.insert(n.to_string(), (n.to_string(), t));
+        }
         Self {
             scopes: vec![base],
             fns: HashMap::new(),
+            materialized: HashMap::new(),
             tmp: 0,
         }
     }
 
-    fn lookup(&self, name: &str) -> Option<Ty> {
-        self.scopes.iter().rev().find_map(|s| s.get(name).copied())
+    fn lookup(&self, name: &str) -> Option<(String, Ty)> {
+        self.scopes.iter().rev().find_map(|s| s.get(name).cloned())
     }
 
-    fn declare(&mut self, name: &str, ty: Ty) {
-        self.scopes.last_mut().unwrap().insert(name.to_string(), ty);
+    /// Bind `name`, returning the WGSL name — renamed when the preset
+    /// redeclares an existing variable in the same scope (fxc tolerated it).
+    fn declare(&mut self, name: &str, ty: Ty) -> String {
+        let taken = self.scopes.last().unwrap().contains_key(name) || is_reserved(name);
+        let wgsl = if taken {
+            self.tmp += 1;
+            format!("{name}__{}", self.tmp)
+        } else {
+            name.to_string()
+        };
+        self.scopes
+            .last_mut()
+            .unwrap()
+            .insert(name.to_string(), (wgsl.clone(), ty));
+        wgsl
     }
 
     /// Coerce `expr` from `from` to `to` (int→float, scalar→vector splat).
@@ -205,6 +332,12 @@ impl Emitter {
             return Ok(expr);
         }
         match (from, to) {
+            // HLSL bools act as 0/1 in arithmetic.
+            (Ty::Bool, Ty::Float) => Ok(format!("f32({expr})")),
+            (Ty::Bool, Ty::Vec2 | Ty::Vec3 | Ty::Vec4) => {
+                Ok(format!("{}(f32({expr}))", wgsl_ty(to)))
+            }
+            (Ty::Bool, Ty::Int) => Ok(format!("i32({expr})")),
             (Ty::Int, Ty::Float) => {
                 if expr.chars().all(|c| c.is_ascii_digit()) {
                     Ok(format!("{expr}.0"))
@@ -234,11 +367,20 @@ impl Emitter {
         if a == b {
             return Ok(a);
         }
+        // Bools act as 0/1 scalars when mixed into arithmetic.
+        if a == Ty::Bool {
+            return Self::common(Ty::Float, b);
+        }
+        if b == Ty::Bool {
+            return Self::common(a, Ty::Float);
+        }
         let (la, lb) = (a.lanes(), b.lanes());
         match (la, lb) {
             (Some(1), Some(1)) => Ok(Ty::Float), // int/float mix
             (Some(1), Some(_)) => Ok(b),
             (Some(_), Some(1)) => Ok(a),
+            // HLSL implicitly truncates to the narrower vector.
+            (Some(x), Some(y)) => Ok(Ty::vec_of(x.min(y))),
             _ => Err(format!("incompatible types {a:?} and {b:?}")),
         }
     }
@@ -258,8 +400,10 @@ impl Emitter {
                 }
             }
             Expr::Ident(name) => {
-                if let Some(ty) = self.lookup(name) {
-                    Ok((name.clone(), ty))
+                if let Some((wgsl, ty)) = self.lookup(name) {
+                    Ok((wgsl, ty))
+                } else if let Some(hit) = self.materialized.get(name) {
+                    Ok(hit.clone())
                 } else if let Some(hit) = builtin_ident(name) {
                     Ok(hit)
                 } else {
@@ -275,6 +419,18 @@ impl Emitter {
                     return Err(format!("unsupported member .{m}"));
                 }
                 if bt.lanes().is_none_or(|l| l < 2) {
+                    // HLSL allows scalar.x / scalar.xxx (identity / splat).
+                    if bt.lanes() == Some(1) && m.chars().all(|c| c == 'x' || c == 'r') {
+                        return if lanes == 1 {
+                            Ok((bs, bt))
+                        } else {
+                            let f = self.coerce(bs, bt, Ty::Float)?;
+                            Ok((
+                                format!("{}({f})", wgsl_ty(Ty::vec_of(lanes))),
+                                Ty::vec_of(lanes),
+                            ))
+                        };
+                    }
                     return Err(format!("swizzle .{m} on non-vector {bt:?}"));
                 }
                 Ok((format!("{bs}.{m}"), Ty::vec_of(lanes)))
@@ -294,6 +450,19 @@ impl Emitter {
             }
             Expr::Unary(op, inner) => {
                 let (s, t) = self.expr(inner)?;
+                if *op == "-" && t == Ty::Bool {
+                    // -(a > b): the comparison acts as 0/1.
+                    let s = self.coerce(s, Ty::Bool, Ty::Float)?;
+                    return Ok((format!("-({s})"), Ty::Float));
+                }
+                if *op == "!" && t != Ty::Bool {
+                    // HLSL !x on a number tests against zero.
+                    if t.lanes() != Some(1) {
+                        return Err("! on a vector is not supported".into());
+                    }
+                    let zero = if t == Ty::Int { "0" } else { "0.0" };
+                    return Ok((format!("(({s}) == {zero})"), Ty::Bool));
+                }
                 Ok((format!("{op}({s})"), t))
             }
             Expr::Cast(ty, inner) => {
@@ -342,6 +511,14 @@ impl Emitter {
                 let mut as_ = as_;
                 let mut bs = bs;
                 let (mut at, mut bt) = (at, bt);
+                if at == Ty::Bool {
+                    as_ = self.coerce(as_, Ty::Bool, Ty::Float)?;
+                    at = Ty::Float;
+                }
+                if bt == Ty::Bool {
+                    bs = self.coerce(bs, Ty::Bool, Ty::Float)?;
+                    bt = Ty::Float;
+                }
                 if at == Ty::Int && bt != Ty::Int && bt.lanes().is_some() {
                     as_ = self.coerce(as_, Ty::Int, Ty::Float)?;
                     at = Ty::Float;
@@ -355,10 +532,27 @@ impl Emitter {
                     (Some(1), Some(_)) => bt,
                     (Some(_), Some(1)) => at,
                     (Some(x), Some(y)) if x == y => at,
-                    // matrix * vector (rare in raw operator form).
+                    // HLSL implicitly truncates the wider vector (X3206).
+                    (Some(x), Some(y)) if x > y => {
+                        as_ = self.coerce(as_, at, bt)?;
+                        bt
+                    }
+                    (Some(x), Some(y)) if x < y => {
+                        bs = self.coerce(bs, bt, at)?;
+                        at
+                    }
+                    // matrix * vector / matrix * scalar.
                     _ if op == "*" => match (at, bt) {
                         (Ty::Mat2, Ty::Vec2) | (Ty::Mat3, Ty::Vec3) | (Ty::Mat4, Ty::Vec4) => bt,
                         (Ty::Vec2, Ty::Mat2) | (Ty::Vec3, Ty::Mat3) | (Ty::Vec4, Ty::Mat4) => at,
+                        (Ty::Mat2 | Ty::Mat3 | Ty::Mat4, Ty::Float | Ty::Int) => {
+                            bs = self.coerce(bs, bt, Ty::Float)?;
+                            at
+                        }
+                        (Ty::Float | Ty::Int, Ty::Mat2 | Ty::Mat3 | Ty::Mat4) => {
+                            as_ = self.coerce(as_, at, Ty::Float)?;
+                            bt
+                        }
                         _ => return Err(format!("bad operands for *: {at:?}, {bt:?}")),
                     },
                     _ => return Err(format!("bad operands for {op}: {at:?}, {bt:?}")),
@@ -369,6 +563,11 @@ impl Emitter {
     }
 
     fn call(&mut self, name: &str, args: &[Expr]) -> EResult {
+        // Brace initializer lists get their type from the declaration; the
+        // Decl emitter rewrites them into a typed constructor first.
+        if name == "__braces" {
+            return Err("brace initializer outside a declaration".into());
+        }
         // Type constructors.
         if let Some(ty) = Ty::from_name(name) {
             if args.len() == 1 {
@@ -388,26 +587,35 @@ impl Emitter {
             }
             return Ok((format!("{}({})", wgsl_ty(ty), parts.join(", ")), ty));
         }
-        // Texture fetches.
-        if matches!(name, "tex2D" | "tex2d" | "tex3D" | "tex3d") {
+        // Texture fetches. tex2Dbias/tex2Dlod take float4 coords whose extra
+        // components (bias/lod) are meaningless here (no mip chain) — drop
+        // them like the include file's own fallbacks do.
+        if matches!(
+            name,
+            "tex2D" | "tex2d" | "tex3D" | "tex3d" | "tex2Dbias" | "tex2Dlod" | "tex3Dbias"
+        ) {
             let [Expr::Ident(sampler), coord] = args else {
                 return Err(format!("{name} needs (sampler, coords)"));
             };
-            let Some((helper, lanes)) = sampler_helper(sampler) else {
+            let Some((tex, smp, lanes)) = sampler_helper(sampler) else {
                 return Err(format!("unknown sampler {sampler:?}"));
             };
             let (cs, ct) = self.expr(coord)?;
+            let want = Ty::vec_of(lanes);
             let cs = if ct.lanes() == Some(lanes) {
                 cs
-            } else if ct == Ty::Vec3 && lanes == 2 {
-                // tex3D on a 2D texture: the include-file fallback drops z.
-                format!("({cs}).xy")
+            } else if ct.lanes().is_some_and(|l| l > lanes) {
+                // Extra components (tex3D-on-2D fallback, bias/lod) drop.
+                self.coerce(cs, ct, want)?
             } else if ct == Ty::Vec2 && lanes == 3 {
                 format!("vec3f({cs}, 0.0)")
             } else {
-                self.coerce(cs, ct, Ty::vec_of(lanes))?
+                self.coerce(cs, ct, want)?
             };
-            return Ok((format!("{helper}({cs})"), Ty::Vec4));
+            return Ok((
+                format!("textureSampleLevel({tex}, {smp}, {cs}, 0.0)"),
+                Ty::Vec4,
+            ));
         }
         match name {
             "GetMain" | "GetPixel" => {
@@ -583,17 +791,34 @@ impl Emitter {
         match s {
             Stmt::Decl(ty, decls) => {
                 for (name, init) in decls {
-                    match init {
+                    let init = match init {
+                        Some(Expr::Call(n, items)) if n == "__braces" => {
+                            let mut parts = Vec::new();
+                            for it in items {
+                                let (es, et) = self.expr(it)?;
+                                parts.push(if et == Ty::Int {
+                                    self.coerce(es, Ty::Int, Ty::Float)?
+                                } else {
+                                    es
+                                });
+                            }
+                            Some(format!("{}({})", wgsl_ty(*ty), parts.join(", ")))
+                        }
                         Some(e) => {
                             let (es, et) = self.expr(e)?;
-                            let es = self.coerce(es, et, *ty)?;
-                            out.push_str(&format!("{pad}var {name}: {} = {es};\n", wgsl_ty(*ty)));
+                            Some(self.coerce(es, et, *ty)?)
+                        }
+                        None => None,
+                    };
+                    let wgsl = self.declare(name, *ty);
+                    match init {
+                        Some(es) => {
+                            out.push_str(&format!("{pad}var {wgsl}: {} = {es};\n", wgsl_ty(*ty)));
                         }
                         None => {
-                            out.push_str(&format!("{pad}var {name}: {};\n", wgsl_ty(*ty)));
+                            out.push_str(&format!("{pad}var {wgsl}: {};\n", wgsl_ty(*ty)));
                         }
                     }
-                    self.declare(name, *ty);
                 }
             }
             Stmt::Assign(lhs, op, rhs) => self.assign(lhs, op, rhs, out, indent)?,
@@ -649,7 +874,11 @@ impl Emitter {
                 out.push_str(&format!("{pad}_ = {es};\n"));
             }
             Stmt::Block(body) => {
-                self.stmts(body, out, indent)?;
+                if !body.is_empty() {
+                    out.push_str(&format!("{pad}{{\n"));
+                    self.stmts(body, out, indent + 1)?;
+                    out.push_str(&format!("{pad}}}\n"));
+                }
             }
         }
         Ok(())
@@ -676,6 +905,20 @@ impl Emitter {
             };
             Expr::Binary(op, Box::new(lhs.clone()), Box::new(rhs.clone()))
         };
+        // Writing to an include-file uniform: fxc treats shader constants as
+        // mutable globals, so stage a local copy on first write.
+        if let Some(root) = assign_root(lhs)
+            && self.lookup(&root).is_none()
+            && !self.materialized.contains_key(&root)
+            && let Some((uexpr, uty)) = builtin_ident(&root)
+        {
+            if matches!(uty, Ty::Mat2 | Ty::Mat3 | Ty::Mat4) {
+                return Err(format!("cannot write to matrix uniform {root}"));
+            }
+            let local = format!("m_{root}");
+            out.push_str(&format!("{pad}var {local}: {} = {uexpr};\n", wgsl_ty(uty)));
+            self.materialized.insert(root, (local, uty));
+        }
         match lhs {
             Expr::Member(base, sw) if sw.len() > 1 => {
                 // WGSL forbids swizzle lvalues: stage through a temp.
@@ -707,19 +950,36 @@ impl Emitter {
 
     /// Emit the whole shader body (plus preamble functions/globals).
     pub fn emit(&mut self, sh: &Shader) -> Result<String, String> {
-        // User functions become module-level WGSL functions — emitted first
-        // into a separate chunk the caller prepends outside the entry point.
+        // Preamble globals become module-level `var<private>`s (functions
+        // may reference them); their initializers can read per-frame
+        // uniforms, so they run in a body prologue.
         let mut fns = String::new();
+        let mut prologue = String::new();
+        for g in &sh.globals {
+            let Stmt::Decl(ty, decls) = g else { continue };
+            for (name, init) in decls {
+                let wgsl = self.declare(name, *ty);
+                fns.push_str(&format!("var<private> {wgsl}: {};\n", wgsl_ty(*ty)));
+                if let Some(e) = init {
+                    let (es, et) = self.expr(e)?;
+                    let es = self.coerce(es, et, *ty)?;
+                    prologue.push_str(&format!("{wgsl} = {es};\n"));
+                }
+            }
+        }
+        // User functions become module-level WGSL functions — emitted into a
+        // separate chunk the caller hoists outside the entry point.
         for f in &sh.fns {
             self.emit_fn(f, &mut fns)?;
         }
-        let mut body = String::new();
-        // Globals become locals at the top of the entry point (they may read
-        // per-frame uniforms).
-        for g in &sh.globals {
-            self.stmt(g, &mut body, 0)?;
+        let mut body = prologue;
+        // The body shares one WGSL brace level with nothing else; the base
+        // scope already holds the globals, so redeclarations rename.
+        self.scopes.push(HashMap::new());
+        for st in &sh.body {
+            self.stmt(st, &mut body, 0)?;
         }
-        self.stmts(&sh.body, &mut body, 0)?;
+        self.scopes.pop();
         if fns.is_empty() {
             Ok(body)
         } else {
@@ -751,7 +1011,7 @@ impl Emitter {
         self.scopes.push(HashMap::new());
         for (t, n) in &f.params {
             out.push_str(&format!("    var {n} = p_{n};\n"));
-            self.declare(n, *t);
+            let _ = self.declare(n, *t);
         }
         let mut body = String::new();
         self.stmts(&f.body, &mut body, 1)?;
