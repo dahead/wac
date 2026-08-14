@@ -36,7 +36,15 @@ pub struct Menu<A> {
 impl<A: Copy> Menu<A> {
     /// Open a menu at `(px, py)`, clamped to fit within `canvas`.
     pub fn new(px: f32, py: f32, items: Vec<Item<A>>, canvas: (f32, f32)) -> Self {
-        Self::build(px, py, items, canvas, ROW_H)
+        // Fall back to the compact row height when the list wouldn't fit the
+        // canvas at full height (e.g. the main options menu in the 116px
+        // window).
+        let row_h = if items.len() as f32 * ROW_H + 2.0 * PAD_Y > canvas.1 {
+            ROW_H_COMPACT
+        } else {
+            ROW_H
+        };
+        Self::build(px, py, items, canvas, row_h)
     }
 
     /// Like [`Menu::new`] but with a tighter row height, so a long list still

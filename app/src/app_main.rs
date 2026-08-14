@@ -685,6 +685,11 @@ impl App {
             it("DSP Plugins", MenuAction::TogglePrefs, true),
             it("Settings", MenuAction::ToggleSettings, true),
             it(
+                "Vis Presets",
+                MenuAction::VisPresets,
+                !self.vis_host.is_empty(),
+            ),
+            it(
                 "Next Skin",
                 MenuAction::NextSkin,
                 !self.skin_paths.is_empty(),
@@ -781,6 +786,17 @@ impl App {
             MenuAction::TogglePlaylist => self.toggle_window(event_loop, WinKind::Playlist),
             MenuAction::TogglePrefs => self.toggle_window(event_loop, WinKind::Prefs),
             MenuAction::ToggleSettings => self.toggle_window(event_loop, WinKind::Settings),
+            MenuAction::VisPresets => {
+                // The picker can't fit as a flyout in the 116px main window;
+                // open/focus the vis window with its own picker showing.
+                if self.vis_window.is_none() {
+                    self.toggle_vis_window(event_loop);
+                }
+                if let Some(w) = &self.vis_window {
+                    w.focus_window();
+                }
+                self.vis_input(vis_api::VisInput::TogglePicker);
+            }
             MenuAction::NextSkin => self.cycle_skin(),
             MenuAction::Shade => self.toggle_shade(),
             MenuAction::Quit => event_loop.exit(),

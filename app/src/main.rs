@@ -128,6 +128,8 @@ enum MenuAction {
     TogglePlaylist,
     TogglePrefs,
     ToggleSettings,
+    /// Open the vis window (if closed) with its preset picker showing.
+    VisPresets,
     NextSkin,
     Shade,
     Quit,
