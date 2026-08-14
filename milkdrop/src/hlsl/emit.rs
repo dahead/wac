@@ -120,18 +120,27 @@ fn builtin_ident(name: &str) -> Option<(String, Ty)> {
     }
 }
 
-/// `tex2D`/`tex3D` sampler name → (texture global, sampler global, coord
-/// lanes). Names follow `sampler_[fc|pc|fw|pw_]<texture>`: an optional
-/// filtered/point × clamp/wrap prefix, then the texture name. Defaults:
-/// main/blur clamp+filtered, noise wrap+filtered. Custom preset textures
-/// (anything else) are unsupported → Err → MD1 fallback.
+/// Split a lowercased sampler root into (sampler mode, texture name): the
+/// optional two-letter filtered/point × clamp/wrap prefix (the original also
+/// accepts the reversed spellings, e.g. `WF_` for `FW_`) and the rest.
+fn sampler_mode(lower: &str) -> (Option<&'static str>, String) {
+    match lower.split_once('_') {
+        Some(("fc" | "cf", t)) => (Some("s_fc"), t.to_string()),
+        Some(("pc" | "cp", t)) => (Some("s_pc"), t.to_string()),
+        Some(("fw" | "wf", t)) => (Some("s_fw"), t.to_string()),
+        Some(("pw" | "wp", t)) => (Some("s_pw"), t.to_string()),
+        _ => (None, lower.to_string()),
+    }
+}
+
+/// `tex2D`/`tex3D` built-in sampler name → (texture global, sampler global,
+/// coord lanes). Names follow `sampler_[fc|pc|fw|pw_]<texture>`. Defaults:
+/// main/blur clamp+filtered, noise wrap+filtered. Anything else is a custom
+/// preset texture, handled by [`Emitter::custom_tex`].
 fn sampler_helper(name: &str) -> Option<(&'static str, &'static str, u8)> {
     let rest = name.strip_prefix("sampler_")?;
     let lower = rest.to_ascii_lowercase();
-    let (mode, tex) = match lower.split_once('_') {
-        Some((m @ ("fc" | "pc" | "fw" | "pw"), t)) => (Some(m.to_string()), t.to_string()),
-        _ => (None, lower.clone()),
-    };
+    let (mode, tex) = sampler_mode(&lower);
     let (tex_global, default_smp, lanes): (&'static str, &'static str, u8) = match tex.as_str() {
         "main" => ("t_main", "s_fc", 2),
         "noise_lq" => ("t_noise_lq", "s_fw", 2),
@@ -145,14 +154,23 @@ fn sampler_helper(name: &str) -> Option<(&'static str, &'static str, u8)> {
         "blur3" => ("t_blur3", "s_fc", 2),
         _ => return None,
     };
-    let smp = match mode.as_deref() {
-        Some("fc") => "s_fc",
-        Some("pc") => "s_pc",
-        Some("fw") => "s_fw",
-        Some("pw") => "s_pw",
-        _ => default_smp,
-    };
-    Some((tex_global, smp, lanes))
+    Some((tex_global, mode.unwrap_or(default_smp), lanes))
+}
+
+/// Normalize a custom-texture root: `rand00`..`rand15` (with an optional
+/// `_prefix` filename filter) are the original's random-texture slots.
+fn split_rand(root: &str) -> (String, Option<String>) {
+    let is_rand = root.len() >= 6
+        && root.starts_with("rand")
+        && root[4..6].chars().all(|c| c.is_ascii_digit())
+        && matches!(root.as_bytes().get(6), None | Some(b'_'))
+        && root[4..6].parse::<u32>().is_ok_and(|n| n <= 15);
+    if is_rand {
+        let prefix = root.get(7..).filter(|p| !p.is_empty()).map(String::from);
+        (root[..6].to_string(), prefix)
+    } else {
+        (root.to_string(), None)
+    }
 }
 
 /// Component-wise intrinsics that keep their name (result = widest arg).
@@ -267,6 +285,8 @@ fn is_reserved(name: &str) -> bool {
         "yfrac",
     ];
     RESERVED.contains(&name)
+        || name == "CT"
+        || name.starts_with("t_cust")
         || name.starts_with("t_noise")
         || name.starts_with("t_blur")
         || name.starts_with("t_noisevol")
@@ -286,13 +306,16 @@ pub struct Emitter {
     /// Include-file uniforms the preset has *written* (fxc treats constants
     /// as mutable globals) — reads after the first write use the local copy.
     materialized: HashMap<String, (String, Ty)>,
+    /// Custom textures referenced so far (index = group-1 binding − 1);
+    /// seeded by the caller so a preset's warp and comp shaders share it.
+    texs: Vec<super::TexRef>,
     tmp: u32,
 }
 
 type EResult = Result<(String, Ty), String>;
 
 impl Emitter {
-    pub fn new() -> Self {
+    pub fn new_with_textures(texs: Vec<super::TexRef>) -> Self {
         let mut base = HashMap::new();
         // Wrapper-provided locals.
         for (n, t) in [
@@ -309,8 +332,33 @@ impl Emitter {
             scopes: vec![base],
             fns: HashMap::new(),
             materialized: HashMap::new(),
+            texs,
             tmp: 0,
         }
+    }
+
+    pub fn take_textures(&mut self) -> Vec<super::TexRef> {
+        std::mem::take(&mut self.texs)
+    }
+
+    /// Register (or find) the custom texture `root` and return its index.
+    /// The first-seen rand-prefix filter wins, like the original's one-slot
+    /// `RandTexName` table.
+    fn custom_tex(&mut self, root: &str, rand_prefix: Option<String>) -> Result<usize, String> {
+        if let Some(i) = self.texs.iter().position(|t| t.root == root) {
+            return Ok(i);
+        }
+        if self.texs.len() >= super::MAX_CUSTOM_TEXS {
+            return Err(format!(
+                "too many custom textures (max {})",
+                super::MAX_CUSTOM_TEXS
+            ));
+        }
+        self.texs.push(super::TexRef {
+            root: root.to_string(),
+            rand_prefix,
+        });
+        Ok(self.texs.len() - 1)
     }
 
     fn lookup(&self, name: &str) -> Option<(String, Bind)> {
@@ -421,6 +469,13 @@ impl Emitter {
                     Ok(hit.clone())
                 } else if let Some(hit) = builtin_ident(name) {
                     Ok(hit)
+                } else if let Some(rest) = name.strip_prefix("texsize_") {
+                    // Custom-texture texsize (w, h, 1/w, 1/h) from the CT
+                    // uniform array in group 1. Rand slots resolve by slot,
+                    // prefix or not (the original's RandTexName table).
+                    let (root, rand_prefix) = split_rand(&rest.to_ascii_lowercase());
+                    let i = self.custom_tex(&root, rand_prefix)?;
+                    Ok((format!("CT[{i}]"), Ty::Vec4))
                 } else {
                     Err(format!("unknown identifier {name:?}"))
                 }
@@ -620,8 +675,20 @@ impl Emitter {
             let [Expr::Ident(sampler), coord] = args else {
                 return Err(format!("{name} needs (sampler, coords)"));
             };
-            let Some((tex, smp, lanes)) = sampler_helper(sampler) else {
-                return Err(format!("unknown sampler {sampler:?}"));
+            let (tex, smp, lanes) = match sampler_helper(sampler) {
+                Some((t, s, l)) => (t.to_string(), s, l),
+                None => {
+                    // A custom preset texture (loaded from disk by the GPU
+                    // backend). Defaults to bilinear+wrap, like the original.
+                    let Some(rest) = sampler.strip_prefix("sampler_") else {
+                        return Err(format!("unknown sampler {sampler:?}"));
+                    };
+                    let lower = rest.to_ascii_lowercase();
+                    let (mode, root) = sampler_mode(&lower);
+                    let (root, rand_prefix) = split_rand(&root);
+                    let i = self.custom_tex(&root, rand_prefix)?;
+                    (format!("t_cust{i}"), mode.unwrap_or("s_fw"), 2)
+                }
             };
             let (cs, ct) = self.expr(coord)?;
             let want = Ty::vec_of(lanes);

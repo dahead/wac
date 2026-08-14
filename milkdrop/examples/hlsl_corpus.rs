@@ -8,13 +8,20 @@
 use milkdrop::gpu::md2_wgsl;
 use milkdrop::{hlsl, preset};
 
-fn check(kind: &str, warp: bool, text: &str, name: &str, stats: &mut (u32, u32)) {
+fn check(
+    kind: &str,
+    warp: bool,
+    text: &str,
+    name: &str,
+    stats: &mut (u32, u32),
+    texs: &mut Vec<hlsl::TexRef>,
+) {
     if text.trim().is_empty() {
         return;
     }
-    match hlsl::translate(text) {
+    match hlsl::translate_collect(text, texs) {
         Ok(body) => {
-            let src = md2_wgsl::assemble(warp, &body);
+            let src = md2_wgsl::assemble(warp, &body, texs.len());
             #[allow(clippy::result_large_err)]
             let validated = naga::front::wgsl::parse_str(&src).map(|m| {
                 naga::valid::Validator::new(Default::default(), naga::valid::Capabilities::all())
@@ -70,8 +77,24 @@ fn main() {
             md1 += 1;
             continue;
         }
-        check("warp", true, &p.warp_shader, &name, &mut warp_stats);
-        check("comp", false, &p.comp_shader, &name, &mut comp_stats);
+        // Warp and comp share one custom-texture table, like the renderer.
+        let mut texs = Vec::new();
+        check(
+            "warp",
+            true,
+            &p.warp_shader,
+            &name,
+            &mut warp_stats,
+            &mut texs,
+        );
+        check(
+            "comp",
+            false,
+            &p.comp_shader,
+            &name,
+            &mut comp_stats,
+            &mut texs,
+        );
     }
     println!(
         "\n{} presets ({md1} MD1) — warp: {}/{} ok, comp: {}/{} ok",

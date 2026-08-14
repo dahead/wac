@@ -13,6 +13,7 @@ pub mod md2;
 pub mod md2_wgsl;
 pub mod noise;
 pub mod pipe;
+pub mod textures;
 
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use wgpu::util::DeviceExt;
@@ -400,6 +401,11 @@ impl GpuRenderer {
         }
     }
 
+    /// Where `sampler_<name>` custom textures load from (first hit wins).
+    pub fn set_texture_dirs(&mut self, dirs: Vec<std::path::PathBuf>) {
+        self.md2.set_texture_dirs(dirs);
+    }
+
     pub fn resize(&mut self, w: u32, h: u32) {
         self.config.width = w.max(1);
         self.config.height = h.max(1);
@@ -617,7 +623,7 @@ impl GpuRenderer {
         // MD1 pass when unavailable.
         let (md2_warp, md2_comp) = match &plan.md2 {
             Some(f) => {
-                let (has_warp, has_comp) = self.md2.ensure_pipelines(&self.device, f);
+                let (has_warp, has_comp) = self.md2.ensure_pipelines(&self.device, &self.queue, f);
                 if has_warp || has_comp {
                     self.md2
                         .write_uniform(&self.queue, f, w, h, shade_corners_raw(f.time_global));
@@ -666,6 +672,9 @@ impl GpuRenderer {
             });
             rpass.set_pipeline(self.md2.warp_pipeline().expect("checked above"));
             rpass.set_bind_group(0, &bind, &[]);
+            if let Some(custom) = self.md2.custom_bind() {
+                rpass.set_bind_group(1, custom, &[]);
+            }
             rpass.set_vertex_buffer(0, self.warp_vbuf.slice(..));
             rpass.set_index_buffer(self.warp_ibuf.slice(..), wgpu::IndexFormat::Uint32);
             rpass.draw_indexed(0..self.warp_index_count, 0, 0..1);
@@ -786,6 +795,9 @@ impl GpuRenderer {
             if let Some(bind) = &md2_comp_bind {
                 rpass.set_pipeline(self.md2.comp_pipeline().expect("checked above"));
                 rpass.set_bind_group(0, bind, &[]);
+                if let Some(custom) = self.md2.custom_bind() {
+                    rpass.set_bind_group(1, custom, &[]);
+                }
             } else {
                 rpass.set_pipeline(&self.comp_pipe);
                 rpass.set_bind_group(0, &comp_bind, &[]);

@@ -22,6 +22,9 @@ tracing = { workspace = true }
 wgpu = "29.0.3"
 pollster = "0.4.0"
 bytemuck = { version = "1.25.0", features = ["derive"] }
+# Custom preset textures (sampler_<name>): decode the original's on-disk
+# formats (dds/dib excluded — no decoder). png also serves md2shot's output.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tga", "bmp"] }
 
 [lints]
 workspace = true
@@ -29,4 +32,3 @@ workspace = true
 [dev-dependencies]
 # WGSL validation of translated preset shaders without a GPU device.
 naga = { version = "29.0", features = ["wgsl-in"] }
-image = { version = "0.25", default-features = false, features = ["png"] }

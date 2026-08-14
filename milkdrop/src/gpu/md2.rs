@@ -5,6 +5,7 @@
 
 use super::md2_wgsl;
 use super::pipe::{self, CANVAS_FORMAT};
+use super::textures::TexCache;
 use crate::blend::Rng;
 use crate::md2::Md2Frame;
 
@@ -89,14 +90,22 @@ pub struct Md2Gpu {
     blur_pipes: [wgpu::RenderPipeline; 2],
     blur_bgl: wgpu::BindGroupLayout,
     blur_ubufs: [wgpu::Buffer; 6],
-    /// (preset id, warp pipeline, comp pipeline) — `None` pipelines mean
+    /// Compiled pipelines for the current preset — `None` pipelines mean
     /// translation/compilation failed (MD1 fallback for that stage).
-    cache: Option<(
-        u64,
-        Option<wgpu::RenderPipeline>,
-        Option<wgpu::RenderPipeline>,
-    )>,
+    cache: Option<PresetPipes>,
+    /// Disk-loaded `sampler_<name>` textures (group 1).
+    tex_cache: TexCache,
     surface_format: wgpu::TextureFormat,
+}
+
+/// One preset's compiled shader state, cached by preset id.
+struct PresetPipes {
+    id: u64,
+    warp: Option<wgpu::RenderPipeline>,
+    comp: Option<wgpu::RenderPipeline>,
+    /// The group-1 bind (texsize uniform + custom textures), when the
+    /// preset's shaders reference any.
+    custom: Option<wgpu::BindGroup>,
 }
 
 impl std::fmt::Debug for Md2Gpu {
@@ -308,6 +317,7 @@ impl Md2Gpu {
             blur_bgl,
             blur_ubufs,
             cache: None,
+            tex_cache: TexCache::new(),
             surface_format,
         };
         this.resize(device, canvas_w, canvas_h);
@@ -359,77 +369,174 @@ impl Md2Gpu {
         [&self.blur[1].view, &self.blur[3].view, &self.blur[5].view]
     }
 
-    /// Translate + compile this preset's shaders, caching by preset id.
-    /// Returns (warp available, comp available).
-    pub fn ensure_pipelines(&mut self, device: &wgpu::Device, frame: &Md2Frame) -> (bool, bool) {
-        if let Some((id, w, c)) = &self.cache
-            && *id == frame.preset.id
+    /// Set the custom-texture search dirs (from the plugin's preset dir).
+    pub fn set_texture_dirs(&mut self, dirs: Vec<std::path::PathBuf>) {
+        self.tex_cache.set_dirs(dirs);
+    }
+
+    /// Translate + compile this preset's shaders (and load any custom
+    /// textures they reference), caching by preset id. Returns
+    /// (warp available, comp available).
+    pub fn ensure_pipelines(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frame: &Md2Frame,
+    ) -> (bool, bool) {
+        if let Some(p) = &self.cache
+            && p.id == frame.preset.id
         {
-            return (w.is_some(), c.is_some());
+            return (p.warp.is_some(), p.comp.is_some());
         }
-        let build = |this: &Self, text: &str, warp: bool| -> Option<wgpu::RenderPipeline> {
+        // Translate both stages first — they share the custom-texture table
+        // (group-1 binding indices must agree across warp and comp).
+        let mut texs = Vec::new();
+        let translate = |text: &str, warp: bool, texs: &mut Vec<crate::hlsl::TexRef>| {
             if text.trim().is_empty() {
                 return None;
             }
-            let body = match crate::hlsl::translate(text) {
-                Ok(b) => b,
+            match crate::hlsl::translate_collect(text, texs) {
+                Ok(b) => Some(b),
                 Err(e) => {
                     tracing::warn!(
                         "milkdrop md2: {} shader translation failed ({e}); using MD1 path",
                         if warp { "warp" } else { "comp" }
                     );
+                    None
+                }
+            }
+        };
+        let warp_body = translate(&frame.preset.warp_text, true, &mut texs);
+        let comp_body = translate(&frame.preset.comp_text, false, &mut texs);
+
+        // Load the referenced textures and build the group-1 bind.
+        let custom = (!texs.is_empty()).then(|| {
+            let loaded: Vec<_> = texs
+                .iter()
+                .map(|t| self.tex_cache.get(device, queue, t, frame.preset.id))
+                .collect();
+            let mut ts = [[0f32; 4]; crate::hlsl::MAX_CUSTOM_TEXS];
+            for (i, l) in loaded.iter().enumerate() {
+                ts[i] = l.ts;
+            }
+            let ubuf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("md2 custom texsizes"),
+                size: std::mem::size_of_val(&ts) as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            queue.write_buffer(&ubuf, 0, bytemuck::cast_slice(&ts));
+            let mut entries = vec![wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }];
+            for i in 0..loaded.len() as u32 {
+                entries.push(wgpu::BindGroupLayoutEntry {
+                    binding: i + 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                });
+            }
+            let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("md2 custom layout"),
+                entries: &entries,
+            });
+            let mut bind_entries = vec![wgpu::BindGroupEntry {
+                binding: 0,
+                resource: ubuf.as_entire_binding(),
+            }];
+            for (i, l) in loaded.iter().enumerate() {
+                bind_entries.push(wgpu::BindGroupEntry {
+                    binding: i as u32 + 1,
+                    resource: wgpu::BindingResource::TextureView(&l.view),
+                });
+            }
+            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("md2 custom bind"),
+                layout: &bgl,
+                entries: &bind_entries,
+            });
+            (bgl, bind)
+        });
+
+        let n_custom = texs.len();
+        let build =
+            |this: &Self, body: Option<String>, warp: bool| -> Option<wgpu::RenderPipeline> {
+                let body = body?;
+                let src = md2_wgsl::assemble(warp, &body, n_custom);
+                let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+                let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some(if warp { "md2 warp" } else { "md2 comp" }),
+                    source: wgpu::ShaderSource::Wgsl(src.clone().into()),
+                });
+                let layouts: &[Option<&wgpu::BindGroupLayout>] = match &custom {
+                    Some((bgl, _)) => &[Some(&this.layout), Some(bgl)],
+                    None => &[Some(&this.layout)],
+                };
+                let pipeline = pipe::make_pipeline(
+                    device,
+                    &pipe::PipelineArgs {
+                        label: "md2 preset",
+                        shader: &module,
+                        fs_entry: "fs_main",
+                        layouts,
+                        vertex_layouts: if warp {
+                            &[super::WARP_VERT_LAYOUT]
+                        } else {
+                            &[]
+                        },
+                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        format: if warp {
+                            CANVAS_FORMAT
+                        } else {
+                            this.surface_format
+                        },
+                        blend: None,
+                    },
+                );
+                if let Some(err) = pollster::block_on(scope.pop()) {
+                    tracing::warn!(
+                        "milkdrop md2: {} shader failed to compile ({err}); using MD1 path",
+                        if warp { "warp" } else { "comp" }
+                    );
                     return None;
                 }
+                Some(pipeline)
             };
-            let src = md2_wgsl::assemble(warp, &body);
-            let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(if warp { "md2 warp" } else { "md2 comp" }),
-                source: wgpu::ShaderSource::Wgsl(src.clone().into()),
-            });
-            let pipeline = pipe::make_pipeline(
-                device,
-                &pipe::PipelineArgs {
-                    label: "md2 preset",
-                    shader: &module,
-                    fs_entry: "fs_main",
-                    layouts: &[Some(&this.layout)],
-                    vertex_layouts: if warp {
-                        &[super::WARP_VERT_LAYOUT]
-                    } else {
-                        &[]
-                    },
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    format: if warp {
-                        CANVAS_FORMAT
-                    } else {
-                        this.surface_format
-                    },
-                    blend: None,
-                },
-            );
-            if let Some(err) = pollster::block_on(scope.pop()) {
-                tracing::warn!(
-                    "milkdrop md2: {} shader failed to compile ({err}); using MD1 path",
-                    if warp { "warp" } else { "comp" }
-                );
-                return None;
-            }
-            Some(pipeline)
-        };
-        let warp = build(self, &frame.preset.warp_text, true);
-        let comp = build(self, &frame.preset.comp_text, false);
+        let warp = build(self, warp_body, true);
+        let comp = build(self, comp_body, false);
         let ret = (warp.is_some(), comp.is_some());
-        self.cache = Some((frame.preset.id, warp, comp));
+        self.cache = Some(PresetPipes {
+            id: frame.preset.id,
+            warp,
+            comp,
+            custom: custom.map(|(_, bind)| bind),
+        });
         ret
     }
 
     pub fn warp_pipeline(&self) -> Option<&wgpu::RenderPipeline> {
-        self.cache.as_ref().and_then(|(_, w, _)| w.as_ref())
+        self.cache.as_ref().and_then(|p| p.warp.as_ref())
     }
 
     pub fn comp_pipeline(&self) -> Option<&wgpu::RenderPipeline> {
-        self.cache.as_ref().and_then(|(_, _, c)| c.as_ref())
+        self.cache.as_ref().and_then(|p| p.comp.as_ref())
+    }
+
+    /// The group-1 bind (custom textures), when the preset uses any.
+    pub fn custom_bind(&self) -> Option<&wgpu::BindGroup> {
+        self.cache.as_ref().and_then(|p| p.custom.as_ref())
     }
 
     /// Fill the shared uniform (`ApplyShaderParams`'s constant writes).

@@ -177,6 +177,19 @@ impl MilkPlugin {
     }
 }
 
+/// Custom-texture (`sampler_<name>`) search dirs: a `textures/` dir beside
+/// the presets dir (the original's `<milkdrop2>/textures`), one inside it,
+/// then the presets dir itself (the original's preset-dir fallback).
+pub fn texture_dirs(presets_dir: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(parent) = presets_dir.parent() {
+        dirs.push(parent.join("textures"));
+    }
+    dirs.push(presets_dir.join("textures"));
+    dirs.push(presets_dir.to_path_buf());
+    dirs
+}
+
 /// `~/.config/wac/vis/milkdrop/presets` (or the platform equivalent).
 fn default_presets_dir() -> PathBuf {
     let base = if cfg!(windows) {
@@ -221,7 +234,10 @@ impl VisPlugin for MilkPlugin {
         // to softbuffer when no adapter/surface exists or WAC_MILK_NOGPU=1.
         if std::env::var_os("WAC_MILK_NOGPU").is_none() {
             match GpuRenderer::new(window, display, self.w, self.h) {
-                Ok(gpu) => self.gpu = Some(gpu),
+                Ok(mut gpu) => {
+                    gpu.set_texture_dirs(texture_dirs(&self.presets_dir));
+                    self.gpu = Some(gpu);
+                }
                 Err(e) => tracing::warn!("milkdrop: gpu init failed ({e}); using CPU"),
             }
         }

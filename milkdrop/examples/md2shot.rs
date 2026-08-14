@@ -47,6 +47,11 @@ fn main() {
         .expect("preset compiles");
 
     let mut gpu = GpuRenderer::new_offscreen(w, h).expect("offscreen gpu");
+    // Custom textures resolve like the plugin: textures/ beside or inside
+    // the preset's own directory, then the directory itself.
+    if let Some(dir) = std::path::Path::new(&preset_path).parent() {
+        gpu.set_texture_dirs(milkdrop::plugin::texture_dirs(dir));
+    }
     let dt = 1.0 / 60.0;
     for i in 0..frames {
         let data = synth_frame(i as f64 * dt);

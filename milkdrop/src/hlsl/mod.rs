@@ -14,15 +14,43 @@ mod emit;
 mod lex;
 mod parse;
 
+/// A custom (disk-loaded) preset texture a translated shader references —
+/// any `sampler_<name>` outside the built-in main/blur/noise set. The GPU
+/// backend loads `<root>.<ext>` from the textures dirs and binds it in
+/// group 1 at `t_cust<index>`; `texsize_<root>` reads `CT[<index>]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TexRef {
+    /// Lowercased root name ("billy" — or "rand07" for a random slot).
+    pub root: String,
+    /// For `rand00..rand15` slots: the filename-prefix filter, if any
+    /// (`sampler_rand07_smalltiled` → "smalltiled").
+    pub rand_prefix: Option<String>,
+}
+
+/// The most custom textures one preset's shader pair may bind (the size of
+/// the `CT` texsize uniform array in group 1).
+pub const MAX_CUSTOM_TEXS: usize = 16;
+
 /// Translate a preset shader (full `warp_N=`/`comp_N=` text, comments and
 /// `shader_body` wrapper included) into WGSL body statements. When the text
 /// defines helper functions, they are returned inside a
 /// `//__FNS__ … //__ENDFNS__` block that [`crate::gpu::md2_wgsl::assemble`]
 /// hoists to module scope.
 pub fn translate(text: &str) -> Result<String, String> {
+    let mut texs = Vec::new();
+    translate_collect(text, &mut texs)
+}
+
+/// [`translate`], collecting custom-texture references into `texs`. Pass the
+/// same vec for a preset's warp and comp shaders so both get consistent
+/// group-1 binding indices (index in the vec = binding − 1).
+pub fn translate_collect(text: &str, texs: &mut Vec<TexRef>) -> Result<String, String> {
     let toks = lex::lex(text)?;
     let shader = parse::Parser::new(toks).parse_shader()?;
-    emit::Emitter::new().emit(&shader)
+    let mut em = emit::Emitter::new_with_textures(std::mem::take(texs));
+    let out = em.emit(&shader);
+    *texs = em.take_textures();
+    out
 }
 
 #[cfg(test)]
@@ -117,9 +145,62 @@ mod tests {
 
     #[test]
     fn rejects_unknown_constructs() {
-        assert!(translate("shader_body { ret = tex2D(sampler_bogus, uv).xyz; }").is_err());
         assert!(translate("shader_body { unknownfn(1); }").is_err());
         assert!(translate("no body here").is_err());
+    }
+
+    #[test]
+    fn collects_custom_textures() {
+        let mut texs = Vec::new();
+        // Warp references one texture; comp shares it and adds another —
+        // indices must stay consistent across the shared table.
+        let warp = translate_collect(
+            "shader_body { ret = tex2D(sampler_billy, uv).xyz * texsize_billy.z; }",
+            &mut texs,
+        )
+        .unwrap();
+        let comp = translate_collect(
+            "shader_body {\n\
+             ret = tex2D(sampler_pc_billy, uv).xyz + tex2D(sampler_rand03_smalltiled, uv).xyz;\n\
+             ret *= texsize_rand03.x * 0.001;\n}",
+            &mut texs,
+        )
+        .unwrap();
+        assert_eq!(
+            texs,
+            vec![
+                TexRef {
+                    root: "billy".into(),
+                    rand_prefix: None
+                },
+                TexRef {
+                    root: "rand03".into(),
+                    rand_prefix: Some("smalltiled".into())
+                },
+            ]
+        );
+        // Default custom sampling is bilinear+wrap; prefixes override.
+        assert!(
+            warp.contains("textureSampleLevel(t_cust0, s_fw, uv, 0.0)"),
+            "{warp}"
+        );
+        assert!(warp.contains("CT[0].z"), "{warp}");
+        assert!(
+            comp.contains("textureSampleLevel(t_cust0, s_pc, uv, 0.0)"),
+            "{comp}"
+        );
+        assert!(
+            comp.contains("textureSampleLevel(t_cust1, s_fw, uv, 0.0)"),
+            "{comp}"
+        );
+        assert!(comp.contains("CT[1].x"), "{comp}");
+        // The assembled module (group-1 declarations included) validates.
+        let src = crate::gpu::md2_wgsl::assemble(false, &comp, texs.len());
+        let module = naga::front::wgsl::parse_str(&src)
+            .unwrap_or_else(|e| panic!("wgsl parse failed: {e}\n{src}"));
+        naga::valid::Validator::new(Default::default(), naga::valid::Capabilities::all())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("wgsl validation failed: {e:?}\n{src}"));
     }
 
     #[test]
@@ -137,7 +218,7 @@ mod tests {
              ret = mul(float4(ret, 1), rot_f1).xyz;\n}",
         )
         .unwrap();
-        let src = crate::gpu::md2_wgsl::assemble(true, &body);
+        let src = crate::gpu::md2_wgsl::assemble(true, &body, 0);
         let module = naga::front::wgsl::parse_str(&src)
             .unwrap_or_else(|e| panic!("wgsl parse failed: {e}\n{src}"));
         naga::valid::Validator::new(Default::default(), naga::valid::Capabilities::all())

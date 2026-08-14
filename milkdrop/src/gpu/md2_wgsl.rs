@@ -186,8 +186,9 @@ fn fs_main(in: CVOut) -> @location(0) vec4f {
 
 /// Assemble a complete WGSL module from a translated body. A leading
 /// `//__FNS__ … //__ENDFNS__` block (user helper functions) is hoisted to
-/// module scope between the header and the wrapper.
-pub fn assemble(warp: bool, body: &str) -> String {
+/// module scope between the header and the wrapper. `n_custom` custom
+/// preset textures get group-1 declarations (`CT` texsizes + `t_cust<i>`).
+pub fn assemble(warp: bool, body: &str, n_custom: usize) -> String {
     let wrap = if warp { WARP_WRAP } else { COMP_WRAP };
     let (fns, body) = match body
         .strip_prefix("//__FNS__\n")
@@ -196,7 +197,23 @@ pub fn assemble(warp: bool, body: &str) -> String {
         Some((f, b)) => (f, b),
         None => ("", body),
     };
+    let mut custom = String::new();
+    if n_custom > 0 {
+        custom.push_str(&format!(
+            "@group(1) @binding(0) var<uniform> CT: array<vec4f, {}>;\n",
+            crate::hlsl::MAX_CUSTOM_TEXS
+        ));
+        for i in 0..n_custom {
+            custom.push_str(&format!(
+                "@group(1) @binding({}) var t_cust{i}: texture_2d<f32>;\n",
+                i + 1
+            ));
+        }
+    }
     // Indent the body for readability in error messages.
     let indented: String = body.lines().map(|l| format!("    {l}\n")).collect();
-    format!("{HEADER}{fns}{}", wrap.replace("//__BODY__\n", &indented))
+    format!(
+        "{HEADER}{custom}{fns}{}",
+        wrap.replace("//__BODY__\n", &indented)
+    )
 }
