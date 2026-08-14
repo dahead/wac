@@ -1,8 +1,9 @@
 # Screenshots
 
-All images are rendered by WAC itself via its headless `--shot*` modes (see
-`CLAUDE.md` → *Debug/verification tools*), except the MilkDrop frames, which come
-from the `md2shot` example. Skinned windows use the two bundled skins,
+All images are rendered by WAC itself via its headless `--shot*` modes (`--shot`,
+`--shot-eq`, `--shot-pl`, `--shot-prefs`, `--shot-settings`, `--shot-shade`,
+`--shot-eq-shade`), except the MilkDrop frames, which come from the `md2shot`
+example. Skinned windows use the two bundled skins,
 `cyber.wsz` and `wac.wsz`. To regenerate: `cargo run -p app --release -- skins/cyber.wsz --shot <png>` etc.
 
 ## Main window
