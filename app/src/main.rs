@@ -26,6 +26,7 @@ mod eqf;
 mod hotkeys;
 mod main_window;
 mod menu;
+mod mpris;
 mod playlist_model;
 mod playlist_window;
 mod prefs_window;
@@ -56,9 +57,19 @@ use winit::window::WindowId;
 use cli::Args;
 use playlist_model::{Playlist, Track};
 use shots::*;
-use single_instance::{Role, UserEvent};
+use single_instance::Role;
 use tracks::*;
 use view::View;
+
+/// Custom winit events sent by background threads via the [`EventLoop`] proxy.
+#[derive(Debug, Clone)]
+pub(crate) enum UserEvent {
+    /// Paths forwarded from a secondary single-instance launch, or an MPRIS
+    /// `OpenUri` (empty = a bare "focus me" ping).
+    Open(Vec<PathBuf>),
+    /// A remote MPRIS command (desktop media keys, playerctl, applets).
+    Mpris(mpris::MprisAction),
+}
 
 /// Position-bar/visualizer refresh interval while playing (~20 fps).
 const TICK: Duration = Duration::from_millis(50);
@@ -208,6 +219,8 @@ struct Startup {
     settings_pos: Option<[i32; 2]>,
     /// Position (seconds) to resume the restored track at.
     position_secs: f64,
+    /// MPRIS session-bus presence (Linux; `None` elsewhere or without D-Bus).
+    mpris: Option<mpris::Mpris>,
 }
 /// An in-progress OS window drag (Windows/macOS/X11 — Wayland can't position).
 struct Drag {
@@ -352,6 +365,9 @@ struct App {
     last_autosave: Instant,
     /// OS-wide media-key shortcuts, if the platform granted them.
     hotkeys: Option<hotkeys::Hotkeys>,
+    /// MPRIS media controls (Linux session bus). Commands arrive as
+    /// [`UserEvent::Mpris`]; state flows back via [`mpris::Mpris::update`].
+    mpris: Option<mpris::Mpris>,
     /// Loaded visualization plugins (AVS et al.). Like Winamp's vis plugins,
     /// the host feeds them audio and they render into their own window.
     vis_host: vis_host::VisHost,
@@ -493,6 +509,7 @@ impl App {
             ),
             last_autosave: Instant::now(),
             hotkeys: hotkeys::Hotkeys::new(),
+            mpris: s.mpris,
             vis_host,
             vis_window: None,
             vis_next_frame: Instant::now(),
@@ -519,6 +536,98 @@ impl App {
             HotkeyAction::Prev => main_window::Action::Previous,
         };
         self.activate(mapped, event_loop);
+    }
+
+    /// Run a remote MPRIS command (media keys via the compositor, playerctl,
+    /// desktop applets). Transport verbs reuse the button actions; the rest
+    /// talk to the engine/toggles directly.
+    fn dispatch_mpris(&mut self, action: mpris::MprisAction, event_loop: &ActiveEventLoop) {
+        use main_window::Action;
+        use mpris::MprisAction as A;
+        match action {
+            A::Play => self.activate(Action::Play, event_loop),
+            A::Pause => self.activate(Action::Pause, event_loop),
+            A::PlayPause => {
+                if self.engine.as_ref().is_some_and(AudioEngine::is_playing) {
+                    self.activate(Action::Pause, event_loop);
+                } else {
+                    self.activate(Action::Play, event_loop);
+                }
+            }
+            A::Stop => self.activate(Action::Stop, event_loop),
+            A::Next => self.activate(Action::Next, event_loop),
+            A::Prev => self.activate(Action::Previous, event_loop),
+            A::SeekBy(delta) => {
+                if let Some(e) = &self.engine {
+                    let dur = e.duration_secs();
+                    if dur > 0.0 {
+                        e.seek((e.position_secs() + delta).clamp(0.0, dur));
+                        self.redraw_main();
+                    }
+                }
+            }
+            A::SetPosition(secs) => {
+                if let Some(e) = &self.engine {
+                    let dur = e.duration_secs();
+                    if dur > 0.0 {
+                        e.seek(secs.clamp(0.0, dur));
+                        self.redraw_main();
+                    }
+                }
+            }
+            A::SetVolume(v) => {
+                if let Some(e) = &self.engine {
+                    e.set_volume(v as f32);
+                    self.redraw_main();
+                }
+            }
+            // Route through the toggle actions so their side effects (redraw,
+            // re-enqueue of the shuffled/repeated next track) stay in one place.
+            A::SetShuffle(on) => {
+                if self.shuffle != on {
+                    self.activate(Action::Shuffle, event_loop);
+                }
+            }
+            A::SetRepeat(on) => {
+                if self.repeat != on {
+                    self.activate(Action::Repeat, event_loop);
+                }
+            }
+            A::Raise => self.focus_main(),
+            A::Quit => self.activate(Action::Close, event_loop),
+        }
+    }
+
+    /// Current player state as an MPRIS snapshot (pushed each `about_to_wait`;
+    /// the handle diffs, so unchanged pushes cost only the clone).
+    fn mpris_snapshot(&self) -> mpris::Snapshot {
+        let (status, position_secs) = match &self.engine {
+            Some(e) if e.is_playing() => (mpris::Playback::Playing, e.position_secs()),
+            Some(e) if e.is_finished() => (mpris::Playback::Stopped, 0.0),
+            Some(e) => (mpris::Playback::Paused, e.position_secs()),
+            None => (mpris::Playback::Stopped, 0.0),
+        };
+        let track = self
+            .playlist
+            .current
+            .and_then(|i| self.playlist.tracks.get(i).map(|t| (i, t)))
+            .map(|(index, t)| mpris::TrackMeta {
+                index,
+                title: t.title_tag.clone().unwrap_or_else(|| t.title.clone()),
+                artist: t.artist.clone(),
+                album: t.album.clone(),
+                length_secs: t.duration,
+                path: t.path.clone(),
+            });
+        mpris::Snapshot {
+            status,
+            track,
+            position_secs,
+            volume: self.engine.as_ref().map_or(1.0, |e| f64::from(e.volume())),
+            shuffle: self.shuffle,
+            repeat: self.repeat,
+            has_tracks: !self.playlist.tracks.is_empty(),
+        }
     }
 
     /// Open (or close) the visualization-plugin window. The active plugin (e.g.
@@ -1014,13 +1123,18 @@ impl ApplicationHandler<UserEvent> for App {
         }
     }
 
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
-        // A second launch forwarded files (or a bare focus ping) to us.
-        let UserEvent::Open(paths) = event;
-        if !paths.is_empty() {
-            self.add_tracks(collect_tracks(&paths));
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        match event {
+            // A second launch (or MPRIS OpenUri) forwarded files — an empty
+            // list is a bare focus ping.
+            UserEvent::Open(paths) => {
+                if !paths.is_empty() {
+                    self.add_tracks(collect_tracks(&paths));
+                }
+                self.focus_main();
+            }
+            UserEvent::Mpris(action) => self.dispatch_mpris(action, event_loop),
         }
-        self.focus_main();
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
@@ -1302,6 +1416,12 @@ impl ApplicationHandler<UserEvent> for App {
             self.advance();
         }
         self.was_finished = finished;
+
+        // Publish player state to MPRIS (the handle diffs, so this only costs
+        // D-Bus traffic when something observable changed).
+        if let Some(m) = &self.mpris {
+            m.update(self.mpris_snapshot());
+        }
 
         let now = Instant::now();
         // Earliest time we must wake up again (None = wait for the next event).
@@ -1621,6 +1741,10 @@ fn main() {
         std::thread::spawn(move || single_instance::serve(listener, proxy));
     }
 
+    // MPRIS media controls (Linux session bus): remote commands wake the event
+    // loop through the proxy; best-effort, `None` without D-Bus.
+    let mpris = mpris::Mpris::new(event_loop.create_proxy());
+
     let mut app = App::new(Startup {
         skin,
         skin_path,
@@ -1656,6 +1780,7 @@ fn main() {
         prefs_pos: config.prefs_pos,
         settings_pos: config.settings_pos,
         position_secs,
+        mpris,
     });
     event_loop.run_app(&mut app).expect("run event loop");
 

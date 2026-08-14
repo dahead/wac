@@ -18,14 +18,8 @@ use interprocess::local_socket::prelude::*;
 use interprocess::local_socket::{ListenerOptions, Stream};
 use winit::event_loop::EventLoopProxy;
 
+use crate::UserEvent;
 use crate::config::config_dir;
-
-/// Custom winit event: paths forwarded from a secondary instance (empty = a
-/// bare "focus me" ping).
-#[derive(Debug, Clone)]
-pub(crate) enum UserEvent {
-    Open(Vec<PathBuf>),
-}
 
 /// Outcome of [`acquire`]: either we are the primary (and hold the listener to
 /// serve), or we forwarded to a running primary and should exit.

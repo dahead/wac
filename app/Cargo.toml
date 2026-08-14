@@ -39,6 +39,10 @@ interprocess = "2.4"
 # on Windows/macOS, rfd's default features use the native system dialog.
 [target.'cfg(target_os = "linux")'.dependencies]
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
+# MPRIS (org.mpris.MediaPlayer2) on the session D-Bus: how desktop media keys
+# reach the player under Wayland, and what playerctl/waybar/media applets talk
+# to. zbus runs its own internal executor thread — no async runtime needed.
+zbus = "5.19"
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 rfd = "0.15"
