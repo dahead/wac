@@ -14,7 +14,7 @@ use raw_window_handle::{
 use softbuffer::{Context, Surface};
 use vis_api::{VisData, VisInput, VisPlugin};
 
-use crate::engine::MilkEngine;
+use crate::engine::{self, MilkEngine};
 use crate::{preset, seed};
 
 /// Owns a [`RawWindowHandle`] and hands out borrowed [`WindowHandle`]s. Valid
@@ -115,14 +115,18 @@ impl MilkPlugin {
         self.preset_names = names;
     }
 
-    /// Load the preset at `preset_names[i]`, updating `current`.
-    fn load_index(&mut self, i: usize) {
+    /// Load the preset at `preset_names[i]`, soft-cutting over `blend_time`
+    /// seconds (0 = hard cut), updating `current`.
+    fn load_index(&mut self, i: usize, blend_time: f64) {
         let Some(name) = self.preset_names.get(i).cloned() else {
             return;
         };
         let path = self.presets_dir.join(&name);
         match std::fs::read_to_string(&path) {
-            Ok(text) => match self.engine.set_preset(preset::parse(&text)) {
+            Ok(text) => match self
+                .engine
+                .set_preset_blended(preset::parse(&text), blend_time)
+            {
                 Ok(()) => self.current = Some(i),
                 Err(e) => tracing::warn!("milkdrop: preset {name} failed to compile: {e}"),
             },
@@ -130,7 +134,7 @@ impl MilkPlugin {
         }
     }
 
-    /// Move the loaded preset by `delta` (wrapping).
+    /// Move the loaded preset by `delta` (wrapping), with the user soft cut.
     fn cycle(&mut self, delta: isize) {
         let n = self.preset_names.len();
         if n == 0 {
@@ -138,11 +142,11 @@ impl MilkPlugin {
         }
         let cur = self.current.unwrap_or(0) as isize;
         let next = (cur + delta).rem_euclid(n as isize) as usize;
-        self.load_index(next);
+        self.load_index(next, engine::BLEND_TIME_USER);
     }
 
     /// Load a random preset (different from the current one when possible).
-    fn random(&mut self) {
+    fn random(&mut self, blend_time: f64) {
         let n = self.preset_names.len();
         if n == 0 {
             return;
@@ -155,7 +159,7 @@ impl MilkPlugin {
         if n > 1 && Some(idx) == self.current {
             idx = (idx + 1) % n;
         }
-        self.load_index(idx);
+        self.load_index(idx, blend_time);
     }
 }
 
@@ -192,11 +196,12 @@ impl VisPlugin for MilkPlugin {
         self.refresh_presets();
         if let Ok(d) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
             self.rng ^= d.as_nanos() as u64 | 1;
+            self.engine.seed_rng(d.as_nanos() as u64);
         }
         // Start on the first preset from disk (the engine boots on the
         // built-in copy of the first bundled one anyway).
         if !self.preset_names.is_empty() {
-            self.load_index(0);
+            self.load_index(0, 0.0);
         }
         match Context::new(DispWrap(display)) {
             Ok(ctx) => match Surface::new(&ctx, WinWrap(window)) {
@@ -228,6 +233,11 @@ impl VisPlugin for MilkPlugin {
     }
 
     fn render(&mut self, data: &VisData) {
+        // The engine requests timed/hard cuts; the load happens here (the
+        // presets live on disk).
+        if let Some(blend_time) = self.engine.take_pending_cut() {
+            self.random(blend_time);
+        }
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f64().min(0.1);
         self.last = now;
@@ -269,7 +279,7 @@ impl VisPlugin for MilkPlugin {
         match ev {
             VisInput::Next => self.cycle(1),
             VisInput::Prev => self.cycle(-1),
-            VisInput::Random => self.random(),
+            VisInput::Random => self.random(engine::BLEND_TIME_USER),
             // No on-screen picker yet.
             _ => {}
         }

@@ -40,7 +40,14 @@ pub struct WaveParams {
     pub time: f64,
     /// Immediate relative bass/mid/treb (each ~1.0), for mod-alpha + mode 3.
     pub imm_rel: [f64; 3],
+    /// A preset blend is in progress (mode 0 skips its close-the-loop vertex
+    /// while blending, exactly like the original).
+    pub blending: bool,
 }
+
+/// Old-preset wave drawn during a blend when its (static) mode differs from
+/// the current one: `(old_mode, blend_progress)`.
+pub type OldWave = (i32, f64);
 
 /// Blend one pixel: additive saturating add, or alpha-over.
 pub(crate) fn blend(dst: &mut u32, color: u32, alpha: f64, additive: bool) {
@@ -174,38 +181,30 @@ fn display_waveform(data: &VisData, ch: usize, scale: f64, smoothing: f64) -> [f
     out
 }
 
-/// Draw the basic waveform into `fb` — the DrawWave port. Vertices are built
-/// in NDC exactly like the original, then y-flipped ("to stay consistent
-/// with the pre-VMS milkdrop") and mapped to pixels.
+/// Built wave-mode geometry: NDC vertices (pre-flip), the mode-7 strip
+/// break, and the mode-adjusted alpha.
+struct BuiltWave {
+    verts: Vec<(f64, f64)>,
+    brk: Option<usize>,
+    alpha: f64,
+}
+
+/// Build one wave mode's vertex list (the per-`it` half of DrawWave).
 // The original uses sloppy literals (6.28, 1.57) rather than 2π/π/2 — keep
 // them for bit-fidelity.
 #[allow(clippy::approx_constant)]
-pub fn draw(fb: &mut [u32], w: usize, h: usize, data: &VisData, p: &WaveParams) {
-    let f_l = display_waveform(data, 0, p.scale, p.smoothing);
-    let f_r = display_waveform(data, 1, p.scale, p.smoothing);
-    let (aspx, aspy) = if w >= h {
-        (1.0, h as f64 / w as f64)
-    } else {
-        (w as f64 / h as f64, 1.0)
-    };
-
-    // Clamp + maximize color (DrawWave clamps, unlike the custom waves).
-    let mut cr = p.r.clamp(0.0, 1.0);
-    let mut cg = p.g.clamp(0.0, 1.0);
-    let mut cb = p.b.clamp(0.0, 1.0);
-    if p.brighten {
-        let max = cr.max(cg).max(cb);
-        if max > 0.01 {
-            cr /= max;
-            cg /= max;
-            cb /= max;
-        }
-    }
-    let color = ((cr * 255.0) as u32) << 16 | ((cg * 255.0) as u32) << 8 | (cb * 255.0) as u32;
-
+fn build_verts(
+    w: usize,
+    aspx: f64,
+    aspy: f64,
+    f_l: &[f64; VIS_POINTS],
+    f_r: &[f64; VIS_POINTS],
+    p: &WaveParams,
+    mode: i32,
+) -> BuiltWave {
     let pos_x = p.x * 2.0 - 1.0;
     let pos_y = p.y * 2.0 - 1.0;
-    let wave = (p.mode.rem_euclid(8)) as usize;
+    let wave = mode.rem_euclid(8) as usize;
 
     // Fold wave_mystery into -1..1 for the modes that need it bounded.
     let mut mystery = p.mystery;
@@ -249,8 +248,11 @@ pub fn draw(fb: &mut [u32], w: usize, h: usize, data: &VisData, p: &WaveParams) 
                     rad * ang.sin() * aspx + pos_y,
                 ));
             }
-            // Duplicate the first vertex to close the loop.
-            verts.push(verts[0]);
+            // Duplicate the first vertex to close the loop — skipped while
+            // blending (the geometry resample needs matched endpoints).
+            if !p.blending {
+                verts.push(verts[0]);
+            }
         }
         1 => {
             // X-Y osc. that goes around in a spiral, in time.
@@ -384,9 +386,88 @@ pub fn draw(fb: &mut [u32], w: usize, h: usize, data: &VisData, p: &WaveParams) 
         }
     }
 
+    BuiltWave { verts, brk, alpha }
+}
+
+/// Blend the old preset's wave geometry into the new one's (the resample in
+/// DrawWave: old vertices are index-remapped onto the new count, then mixed
+/// with a cosine ramp; the old strip break carries over).
+fn blend_wave_geometry(new: &mut BuiltWave, old: &BuiltWave, progress: f64) {
+    let n1 = new.verts.len();
+    let n2 = old.verts.len();
+    if n1 == 0 || n2 == 0 {
+        return;
+    }
+    let mix = crate::blend::cosine_interp(progress);
+    let mix2 = 1.0 - mix;
+    // The original's m = (nVerts2-1)/nVerts1 (not nVerts1-1) — kept as-is.
+    let m = (n2 - 1) as f64 / n1 as f64;
+    let brk2 = old.brk.map_or(-1, |b| b as i64);
+    for i in 0..n1 {
+        let fidx = i as f64 * m;
+        let nidx = fidx as usize;
+        let t = fidx - nidx as f64;
+        let (x, y) = if nidx as i64 == brk2 - 1 {
+            new.brk = Some(i + 1);
+            old.verts[nidx]
+        } else {
+            let (x0, y0) = old.verts[nidx];
+            let (x1, y1) = old.verts[(nidx + 1).min(n2 - 1)];
+            (x0 * (1.0 - t) + x1 * t, y0 * (1.0 - t) + y1 * t)
+        };
+        new.verts[i].0 = new.verts[i].0 * mix + x * mix2;
+        new.verts[i].1 = new.verts[i].1 * mix + y * mix2;
+    }
+    new.alpha = new.alpha * mix + old.alpha * mix2;
+}
+
+/// Draw the basic waveform into `fb` — the DrawWave port. Vertices are built
+/// in NDC exactly like the original, then y-flipped ("to stay consistent
+/// with the pre-VMS milkdrop") and mapped to pixels. `old` carries the old
+/// preset's wave mode during a blend (only when it differs from the current
+/// one — the original's `its == 2` path).
+pub fn draw(
+    fb: &mut [u32],
+    w: usize,
+    h: usize,
+    data: &VisData,
+    p: &WaveParams,
+    old: Option<OldWave>,
+) {
+    let f_l = display_waveform(data, 0, p.scale, p.smoothing);
+    let f_r = display_waveform(data, 1, p.scale, p.smoothing);
+    let (aspx, aspy) = if w >= h {
+        (1.0, h as f64 / w as f64)
+    } else {
+        (w as f64 / h as f64, 1.0)
+    };
+
+    // Clamp + maximize color (DrawWave clamps, unlike the custom waves).
+    let mut cr = p.r.clamp(0.0, 1.0);
+    let mut cg = p.g.clamp(0.0, 1.0);
+    let mut cb = p.b.clamp(0.0, 1.0);
+    if p.brighten {
+        let max = cr.max(cg).max(cb);
+        if max > 0.01 {
+            cr /= max;
+            cg /= max;
+            cb /= max;
+        }
+    }
+    let color = ((cr * 255.0) as u32) << 16 | ((cg * 255.0) as u32) << 8 | (cb * 255.0) as u32;
+
+    let mut built = build_verts(w, aspx, aspy, &f_l, &f_r, p, p.mode);
+    if let Some((old_mode, progress)) = old
+        && old_mode.rem_euclid(8) != p.mode.rem_euclid(8)
+    {
+        let old_built = build_verts(w, aspx, aspy, &f_l, &f_r, p, old_mode);
+        blend_wave_geometry(&mut built, &old_built, progress);
+    }
+
     // Reverse all y values (the VMS-era flip), then map to pixels. MilkDrop's
     // 2D projection is ortho with negative height: NDC y=-1 is the TOP of
     // the screen — so py = (1 + y_flipped)/2 = (1 - y_built)/2.
+    let alpha = built.alpha;
     if alpha < 0.004 {
         return;
     }
@@ -398,10 +479,10 @@ pub fn draw(fb: &mut [u32], w: usize, h: usize, data: &VisData, p: &WaveParams) 
             255,
         )
     };
-    let pv: Vec<_> = verts.into_iter().map(to_px).collect();
+    let pv: Vec<_> = built.verts.into_iter().map(to_px).collect();
 
     // Tessellate (SmoothWave), respecting the mode-7 strip break.
-    let (seg1, seg2): (Vec<_>, Option<Vec<_>>) = match brk {
+    let (seg1, seg2): (Vec<_>, Option<Vec<_>>) = match built.brk {
         None => (smooth_wave(&pv), None),
         Some(b) => (smooth_wave(&pv[..b]), Some(smooth_wave(&pv[b..]))),
     };
@@ -448,107 +529,4 @@ pub fn draw(fb: &mut [u32], w: usize, h: usize, data: &VisData, p: &WaveParams) 
             }
         }
     }
-}
-
-/// Outer + inner borders: `ob_size`/`ib_size` are fractions of the half-width,
-/// drawn as concentric rectangular rings (outer at the very edge).
-#[derive(Debug, Clone, Copy)]
-pub struct Borders {
-    pub ob_size: f64,
-    pub ob_rgba: (f64, f64, f64, f64),
-    pub ib_size: f64,
-    pub ib_rgba: (f64, f64, f64, f64),
-}
-
-#[allow(clippy::too_many_arguments)]
-fn fill_rect(
-    fb: &mut [u32],
-    w: usize,
-    h: usize,
-    x0: i32,
-    y0: i32,
-    x1: i32,
-    y1: i32,
-    c: u32,
-    a: f64,
-) {
-    for y in y0.max(0)..y1.min(h as i32) {
-        for x in x0.max(0)..x1.min(w as i32) {
-            blend(&mut fb[y as usize * w + x as usize], c, a, false);
-        }
-    }
-}
-
-/// The `darken_center` diamond (DrawSprites in the original): a small black
-/// alpha-gradient fan at screen center, alpha 3/32 fading to 0 over a 0.05
-/// half-size (aspect-scaled on x).
-pub fn draw_darken_center(fb: &mut [u32], w: usize, h: usize) {
-    let aspy = if w >= h { h as f64 / w as f64 } else { 1.0 };
-    let rx = 0.05 * aspy * w as f64 * 0.5;
-    let ry = 0.05 * h as f64 * 0.5;
-    let (cx, cy) = (w as f64 * 0.5, h as f64 * 0.5);
-    let y0 = (cy - ry).floor().max(0.0) as usize;
-    let y1 = ((cy + ry).ceil() as usize).min(h);
-    let x0 = (cx - rx).floor().max(0.0) as usize;
-    let x1 = ((cx + rx).ceil() as usize).min(w);
-    for py in y0..y1 {
-        for px in x0..x1 {
-            // Linear fan interpolation == 1 - L1 distance fraction.
-            let t = 1.0 - ((px as f64 + 0.5 - cx).abs() / rx + (py as f64 + 0.5 - cy).abs() / ry);
-            if t > 0.0 {
-                blend(&mut fb[py * w + px], 0, t * 3.0 / 32.0, false);
-            }
-        }
-    }
-}
-
-pub fn draw_borders(fb: &mut [u32], w: usize, h: usize, b: &Borders) {
-    let ring = |fb: &mut [u32], off: i32, thick: i32, rgba: (f64, f64, f64, f64)| {
-        if thick <= 0 || rgba.3 <= 0.0 {
-            return;
-        }
-        let c = ((rgba.0.clamp(0.0, 1.0) * 255.0) as u32) << 16
-            | ((rgba.1.clamp(0.0, 1.0) * 255.0) as u32) << 8
-            | (rgba.2.clamp(0.0, 1.0) * 255.0) as u32;
-        let (wi, hi) = (w as i32, h as i32);
-        fill_rect(fb, w, h, off, off, wi - off, off + thick, c, rgba.3);
-        fill_rect(
-            fb,
-            w,
-            h,
-            off,
-            hi - off - thick,
-            wi - off,
-            hi - off,
-            c,
-            rgba.3,
-        );
-        fill_rect(
-            fb,
-            w,
-            h,
-            off,
-            off + thick,
-            off + thick,
-            hi - off - thick,
-            c,
-            rgba.3,
-        );
-        fill_rect(
-            fb,
-            w,
-            h,
-            wi - off - thick,
-            off + thick,
-            wi - off,
-            hi - off - thick,
-            c,
-            rgba.3,
-        );
-    };
-    let half = (w.min(h) / 2) as f64;
-    let ob = (b.ob_size.clamp(0.0, 0.5) * half) as i32;
-    let ib = (b.ib_size.clamp(0.0, 0.5) * half) as i32;
-    ring(fb, 0, ob, b.ob_rgba);
-    ring(fb, ob, ib, b.ib_rgba);
 }

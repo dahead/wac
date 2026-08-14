@@ -1,18 +1,38 @@
 //! The MilkDrop frame loop: `per_frame` equations → warp/decay feedback →
 //! waveform + borders → gamma composite. Owns the two feedback framebuffers
 //! and the presented output buffer (all `0x00RRGGBB`, softbuffer's format).
+//!
+//! Preset blending (RenderFrame / RunPerFrameEquations in the original):
+//! during a soft cut both presets' per-frame equations run, the non-motion
+//! variables are cosine-mixed (booleans snap at 0.5), the two warp UV meshes
+//! are blended per-vertex through a random wipe/plasma/radial pattern, and
+//! both presets' waves/shapes draw with crossfading alpha. The engine also
+//! owns the switch timing: a randomized auto-switch clock plus the adaptive
+//! loudness threshold for hard cuts (surfaced via [`MilkEngine::take_pending_cut`]
+//! — the plugin does the actual load, since presets live on disk).
 
-use eel::Program;
 use vis_api::VisData;
 
+use crate::blend::{self, BlendPattern, BlendState, Rng};
+use crate::border::{self, Borders};
 use crate::composite;
-use crate::custom_shape::CustomShape;
-use crate::custom_wave::CustomWave;
 use crate::motion;
 use crate::preset::MilkPreset;
-use crate::vars::{AudioLevels, FrameInputs, Vars};
+use crate::runtime::PresetRuntime;
+use crate::vars::AudioLevels;
 use crate::warp::{self, MESH_X, MESH_Y, WarpParams};
-use crate::wave::{self, Borders, WaveParams};
+use crate::wave::{self, WaveParams};
+
+/// `fBlendTimeAuto` — soft-cut length for timed switches.
+pub const BLEND_TIME_AUTO: f64 = 2.7;
+/// `fBlendTimeUser` — soft-cut length for manual next/prev/random.
+pub const BLEND_TIME_USER: f64 = 1.7;
+/// `fTimeBetweenPresets` + up to `fTimeBetweenPresetsRand` extra.
+const TIME_BETWEEN_PRESETS: f64 = 16.0;
+const TIME_BETWEEN_PRESETS_RAND: f64 = 10.0;
+/// Hard-cut loudness threshold + the halflife of its post-cut decay.
+const HARD_CUT_LOUDNESS_THRESH: f64 = 2.5;
+const HARD_CUT_HALFLIFE: f64 = 60.0;
 
 pub struct MilkEngine {
     w: usize,
@@ -23,18 +43,27 @@ pub struct MilkEngine {
     next: Vec<u32>,
     /// Gamma-composited presentation copy.
     out: Vec<u32>,
-    vars: Vars,
-    preset: MilkPreset,
-    prog_frame: Program,
-    prog_pixel: Program,
-    /// Enabled `wavecode_N` / `shapecode_N` blocks, each with its own EEL
-    /// context (built at preset load).
-    custom_waves: Vec<CustomWave>,
-    custom_shapes: Vec<CustomShape>,
+    /// The active preset (`m_pState`).
+    cur: PresetRuntime,
+    /// The outgoing preset + blend clock/pattern during a soft cut.
+    blending: Option<(PresetRuntime, BlendState)>,
     levels: AudioLevels,
-    /// Seconds since the preset loaded (drives `time` and the warp clock).
+    /// Global clock — NOT reset on preset switches (like `GetTime()`).
     time: f64,
     frame_count: u64,
+    /// When the active preset was loaded (drives `progress`).
+    preset_start_time: f64,
+    /// When the next auto-switch fires; `< 0` = recompute next frame.
+    next_preset_time: f64,
+    /// A cut the engine wants: `Some(blend_time)` (0 = hard cut). The plugin
+    /// polls this and performs the actual load.
+    pending_cut: Option<f64>,
+    /// `bHardCutsDisabled` — on-beat hard cuts are off by default, like the
+    /// original ships.
+    pub hard_cuts_disabled: bool,
+    /// The adaptive hard-cut threshold (doubles on a cut, decays back).
+    hard_cut_thresh: f64,
+    rng: Rng,
 }
 
 impl std::fmt::Debug for MilkEngine {
@@ -50,28 +79,28 @@ impl std::fmt::Debug for MilkEngine {
 impl MilkEngine {
     /// New engine loaded with the built-in default preset.
     pub fn new(w: usize, h: usize) -> Self {
+        let levels = AudioLevels::default();
         let preset = crate::preset::parse(crate::seed::PRESETS[0].1);
-        let mut vars = Vars::new(&MilkPreset::default());
-        let empty = vars.ctx.compile("").expect("empty program compiles");
-        let mut e = Self {
+        // The built-in preset is a compile-checked constant.
+        let cur = PresetRuntime::new(preset, &levels, 0.0).expect("bundled preset compiles");
+        Self {
             w: w.max(1),
             h: h.max(1),
             prev: vec![0; w.max(1) * h.max(1)],
             next: vec![0; w.max(1) * h.max(1)],
             out: vec![0; w.max(1) * h.max(1)],
-            vars,
-            preset: MilkPreset::default(),
-            prog_frame: empty.clone(),
-            prog_pixel: empty,
-            custom_waves: Vec::new(),
-            custom_shapes: Vec::new(),
-            levels: AudioLevels::default(),
+            cur,
+            blending: None,
+            levels,
             time: 0.0,
             frame_count: 0,
-        };
-        // The built-in preset is a compile-checked constant.
-        e.set_preset(preset).expect("bundled preset compiles");
-        e
+            preset_start_time: 0.0,
+            next_preset_time: -1.0,
+            pending_cut: None,
+            hard_cuts_disabled: true,
+            hard_cut_thresh: HARD_CUT_LOUDNESS_THRESH * 2.0,
+            rng: Rng(0x2545_F491_4F6C_DD1D),
+        }
     }
 
     pub fn resize(&mut self, w: usize, h: usize) {
@@ -83,53 +112,100 @@ impl MilkEngine {
         self.out = vec![0; n];
     }
 
-    /// Load a parsed preset: fresh variable state, compile the three blocks,
-    /// run `per_frame_init`, capture `q1..q8`. On a compile error the previous
-    /// preset stays active.
+    /// Perturb the switch-timing/blend-pattern RNG (deterministic by default).
+    pub fn seed_rng(&mut self, seed: u64) {
+        self.rng.0 ^= seed | 1;
+    }
+
+    /// The cut the engine wants this frame, if any: `Some(blend_time)`,
+    /// 0.0 meaning a hard cut. Consumed by the caller, who loads a random
+    /// preset via [`set_preset_blended`](Self::set_preset_blended).
+    pub fn take_pending_cut(&mut self) -> Option<f64> {
+        self.pending_cut.take()
+    }
+
+    /// Load a parsed preset instantly (no blend). On a compile error the
+    /// previous preset stays active.
     pub fn set_preset(&mut self, preset: MilkPreset) -> Result<(), String> {
-        let mut vars = Vars::new(&preset);
-        let prog_init = vars.ctx.compile(&preset.per_frame_init)?;
-        let prog_frame = vars.ctx.compile(&preset.per_frame)?;
-        let prog_pixel = vars.ctx.compile(&preset.per_pixel)?;
+        self.set_preset_blended(preset, 0.0)
+    }
 
-        vars.reset_frame();
-        seed_inputs(&mut vars, &self.levels, self.w, self.h, 0.0, 60.0, 0);
-        vars.ctx.exec(&prog_init, &VisData::default());
-        vars.capture_q_init();
-
-        // Custom waves/shapes: their init code runs now (like the original's
-        // RecompileExpressions at load), seeing the post-init q values.
-        let load_inputs = FrameInputs {
-            fps: 60.0,
-            bass: 1.0,
-            mid: 1.0,
-            treb: 1.0,
-            bass_att: 1.0,
-            mid_att: 1.0,
-            treb_att: 1.0,
-            q: vars.q_init,
-            ..FrameInputs::default()
-        };
-        self.custom_waves = preset
-            .waves
-            .iter()
-            .filter(|c| c.enabled)
-            .map(|c| CustomWave::new(c, &load_inputs))
-            .collect();
-        self.custom_shapes = preset
-            .shapes
-            .iter()
-            .filter(|c| c.enabled)
-            .map(|c| CustomShape::new(c, &load_inputs))
-            .collect();
-
-        self.vars = vars;
-        self.preset = preset;
-        self.prog_frame = prog_frame;
-        self.prog_pixel = prog_pixel;
-        self.time = 0.0;
-        self.frame_count = 0;
+    /// Load a parsed preset, soft-cutting from the current one over
+    /// `blend_time` seconds (0 = instant). On a compile error the previous
+    /// preset stays active and no blend starts.
+    pub fn set_preset_blended(
+        &mut self,
+        preset: MilkPreset,
+        blend_time: f64,
+    ) -> Result<(), String> {
+        let new_rt = PresetRuntime::new(preset, &self.levels, self.time)?;
+        let old_rt = std::mem::replace(&mut self.cur, new_rt);
+        if blend_time >= 0.001 {
+            let (aspx, aspy) = aspect(self.w, self.h);
+            self.blending = Some((
+                old_rt,
+                BlendState {
+                    start_time: self.time,
+                    duration: blend_time,
+                    progress: 0.0,
+                    pattern: BlendPattern::randomize(&mut self.rng, aspx, aspy),
+                },
+            ));
+        } else {
+            self.blending = None;
+        }
+        self.preset_start_time = self.time;
+        self.next_preset_time = -1.0; // recompute at the top of the next frame
         Ok(())
+    }
+
+    /// Advance the switch clocks and the blend progress; queue auto/hard
+    /// cuts (the top of the original's RenderFrame).
+    fn update_timers(&mut self, fps: f64) {
+        if self.next_preset_time < 0.0 {
+            let dt = TIME_BETWEEN_PRESETS_RAND * (self.rng.next_u64() % 1000) as f64 * 0.001;
+            self.next_preset_time = self.time + BLEND_TIME_AUTO + TIME_BETWEEN_PRESETS + dt;
+        }
+        if self.next_preset_time < self.time && self.pending_cut.is_none() {
+            self.pending_cut = Some(BLEND_TIME_AUTO);
+        }
+
+        if let Some((_, b)) = &mut self.blending {
+            b.progress = (self.time - b.start_time) / b.duration;
+            if b.progress > 1.0 {
+                self.blending = None;
+            }
+        }
+
+        // Hard cuts: fire when the summed relative loudness spikes past an
+        // adaptive threshold, which doubles on a cut and decays back to the
+        // base with a halflife (the exact constants of the original).
+        if fps > 1.0 && !self.hard_cuts_disabled {
+            let loud = self.levels.bass() + self.levels.mid() + self.levels.treb();
+            if loud > self.hard_cut_thresh * 3.0 {
+                if self.pending_cut.is_none() {
+                    self.pending_cut = Some(0.0);
+                }
+                self.hard_cut_thresh *= 2.0;
+            } else {
+                let k = -1.3863 / (HARD_CUT_HALFLIFE * fps);
+                self.hard_cut_thresh = (self.hard_cut_thresh - HARD_CUT_LOUDNESS_THRESH) * k.exp()
+                    + HARD_CUT_LOUDNESS_THRESH;
+            }
+        }
+    }
+
+    /// `CBlendableFloat::eval(GetTime())` for a preset scalar: ramps linearly
+    /// from the old preset's value over the blend duration.
+    fn blended_scalar(&self, key: &str, default: f64) -> f64 {
+        let val = self.cur.preset.get(key, default);
+        match &self.blending {
+            Some((old, b)) => {
+                let mix = b.progress.clamp(0.0, 1.0);
+                old.preset.get(key, default) * (1.0 - mix) + val * mix
+            }
+            None => val,
+        }
     }
 
     /// Render one frame; returns the presented pixels (`w*h`, `0x00RRGGBB`).
@@ -137,35 +213,80 @@ impl MilkEngine {
         let dt = dt.clamp(1.0 / 1000.0, 0.1);
         self.time += dt;
         self.frame_count += 1;
+        let fps = 1.0 / dt;
         self.levels.update(data);
+        self.update_timers(fps);
 
-        // Top of frame: preset defaults + q init values, then inputs, then the
-        // per-frame equations.
-        let vars = &mut self.vars;
-        vars.reset_frame();
-        seed_inputs(
-            vars,
-            &self.levels,
+        // `progress` runs 0..1 from the preset load to the scheduled switch.
+        let progress = (self.time - self.preset_start_time)
+            / (self.next_preset_time - self.preset_start_time).max(1e-9);
+
+        // Per-frame equations — both presets' while blending, then the
+        // non-motion variables are mixed into `cur` (RunPerFrameEquations).
+        let (w, h, time, frame) = (self.w, self.h, self.time, self.frame_count);
+        match &mut self.blending {
+            Some((old_rt, b)) => {
+                let lerp = b.progress.clamp(0.0, 1.0);
+                self.cur.run_frame(
+                    data,
+                    &self.levels,
+                    w,
+                    h,
+                    time,
+                    fps,
+                    frame,
+                    progress,
+                    Some((&old_rt.vars, lerp)),
+                );
+                old_rt.run_frame(data, &self.levels, w, h, time, fps, frame, progress, None);
+                blend::mix_vars(&mut self.cur.vars, &old_rt.vars, b.progress);
+            }
+            None => {
+                self.cur
+                    .run_frame(data, &self.levels, w, h, time, fps, frame, progress, None);
+            }
+        }
+
+        // Warp the previous frame into the next one. During a blend both
+        // presets' meshes are computed (each through its own per-pixel code)
+        // and mixed per-vertex by the blend pattern; the ripple clock and
+        // warp scale come from the incoming preset for both, like the
+        // original's ComputeGridAlphaValues.
+        let wp = WarpParams {
+            anim_speed: self.cur.preset.get("fwarpanimspeed", 1.0),
+            scale: self.blended_scalar("fwarpscale", 1.0),
+            time: self.time,
+            decay: self.cur.vars.get_named("decay"),
+            wrap: self.cur.vars.get_named("wrap") > 0.0,
+        };
+        let mut uvs = warp::compute_uvs(
             self.w,
             self.h,
-            self.time,
-            1.0 / dt,
-            self.frame_count,
+            &mut self.cur.vars,
+            &self.cur.prog_pixel,
+            data,
+            &wp,
         );
-        vars.ctx.exec(&self.prog_frame, data);
-
-        // Warp the previous frame into the next one. The UV mesh is computed
-        // first so the motion vectors can be stamped onto the pre-warp frame
-        // (the original draws them to VS0 before the warped blit) and get
-        // dragged into the feedback this same frame.
-        let wp = WarpParams {
-            anim_speed: self.preset.get("fwarpanimspeed", 1.0),
-            scale: self.preset.get("fwarpscale", 1.0),
-            time: self.time,
-            decay: vars.get_named("decay"),
-            wrap: vars.get_named("wrap") > 0.0,
-        };
-        let uvs = warp::compute_uvs(self.w, self.h, vars, &self.prog_pixel, data, &wp);
+        if let Some((old_rt, b)) = &mut self.blending {
+            let old_uvs = warp::compute_uvs(
+                self.w,
+                self.h,
+                &mut old_rt.vars,
+                &old_rt.prog_pixel,
+                data,
+                &wp,
+            );
+            for gy in 0..=MESH_Y {
+                for gx in 0..=MESH_X {
+                    let mix2 = b.pattern.mix_at(gx, gy, b.progress) as f32;
+                    let n = &mut uvs[gy][gx];
+                    let o = old_uvs[gy][gx];
+                    n.0 = n.0 * mix2 + o.0 * (1.0 - mix2);
+                    n.1 = n.1 * mix2 + o.1 * (1.0 - mix2);
+                }
+            }
+        }
+        let vars = &self.cur.vars;
         motion::draw(
             &mut self.prev,
             self.w,
@@ -186,30 +307,57 @@ impl MilkEngine {
         warp::rasterize(&self.prev, &mut self.next, self.w, self.h, &uvs, &wp);
 
         // Custom shapes first, then custom waves (the original draws shapes
-        // first so the waves land on top), then the basic wave + borders.
-        let inputs = FrameInputs {
-            time: self.time,
-            fps: 1.0 / dt,
-            frame: self.frame_count as f64,
-            progress: (self.time / 30.0).clamp(0.0, 1.0),
-            bass: self.levels.bass(),
-            mid: self.levels.mid(),
-            treb: self.levels.treb(),
-            bass_att: self.levels.bass_att(),
-            mid_att: self.levels.mid_att(),
-            treb_att: self.levels.treb_att(),
-            q: std::array::from_fn(|i| self.vars.ctx.get(self.vars.q[i])),
-        };
-        for s in &mut self.custom_shapes {
-            s.draw(&mut self.next, self.w, self.h, data, &inputs);
+        // first so the waves land on top). While blending, both presets'
+        // draw — the incoming at `progress` alpha, the outgoing at `1-progress`.
+        let wave_scale = self.blended_scalar("fwavescale", 1.0);
+        let cur_inputs =
+            self.cur
+                .frame_inputs(&self.levels, self.time, fps, self.frame_count, progress);
+        // Incoming preset draws at `progress` alpha, outgoing at `1-progress`.
+        let alpha_new = self.blending.as_ref().map_or(1.0, |(_, b)| b.progress);
+        for s in &mut self.cur.custom_shapes {
+            s.draw(&mut self.next, self.w, self.h, data, &cur_inputs, alpha_new);
         }
-        let wave_scale = self.preset.get("fwavescale", 1.0);
-        for cw in &mut self.custom_waves {
-            cw.draw(&mut self.next, self.w, self.h, data, &inputs, wave_scale);
+        if let Some((old_rt, b)) = &mut self.blending {
+            let alpha_old = 1.0 - b.progress;
+            let old_inputs =
+                old_rt.frame_inputs(&self.levels, self.time, fps, self.frame_count, progress);
+            for s in &mut old_rt.custom_shapes {
+                s.draw(&mut self.next, self.w, self.h, data, &old_inputs, alpha_old);
+            }
+        }
+        for cw in &mut self.cur.custom_waves {
+            cw.draw(
+                &mut self.next,
+                self.w,
+                self.h,
+                data,
+                &cur_inputs,
+                wave_scale,
+                alpha_new,
+            );
+        }
+        if let Some((old_rt, b)) = &mut self.blending {
+            let alpha_old = 1.0 - b.progress;
+            let old_inputs =
+                old_rt.frame_inputs(&self.levels, self.time, fps, self.frame_count, progress);
+            let old_scale = old_rt.preset.get("fwavescale", 1.0);
+            for cw in &mut old_rt.custom_waves {
+                cw.draw(
+                    &mut self.next,
+                    self.w,
+                    self.h,
+                    data,
+                    &old_inputs,
+                    old_scale,
+                    alpha_old,
+                );
+            }
         }
 
-        // Waveform + borders on top.
-        let vars = &mut self.vars;
+        // Waveform + borders on top. If the old preset's (static) wave mode
+        // differs, both are built and geometrically blended.
+        let vars = &self.cur.vars;
         let wave_p = WaveParams {
             mode: vars.get_named("wave_mode") as i32,
             x: vars.get_named("wave_x"),
@@ -224,19 +372,25 @@ impl MilkEngine {
             additive: vars.get_named("wave_additive") > 0.0,
             brighten: vars.get_named("wave_brighten") > 0.0,
             scale: wave_scale,
-            smoothing: self.preset.get("fwavesmoothing", 0.75),
-            mod_alpha: self.preset.get("bmodwavealphabyvolume", 0.0) > 0.0,
-            mod_start: self.preset.get("fmodwavealphastart", 0.75),
-            mod_end: self.preset.get("fmodwavealphaend", 0.95),
+            smoothing: self.blended_scalar("fwavesmoothing", 0.75),
+            mod_alpha: self.cur.preset.get("bmodwavealphabyvolume", 0.0) > 0.0,
+            mod_start: self.blended_scalar("fmodwavealphastart", 0.75),
+            mod_end: self.blended_scalar("fmodwavealphaend", 0.95),
             time: self.time,
             imm_rel: [self.levels.bass(), self.levels.mid(), self.levels.treb()],
+            blending: self.blending.is_some(),
         };
-        wave::draw(&mut self.next, self.w, self.h, data, &wave_p);
+        let old_wave = self
+            .blending
+            .as_ref()
+            .map(|(old_rt, b)| (old_rt.wave_mode, b.progress));
+        wave::draw(&mut self.next, self.w, self.h, data, &wave_p, old_wave);
         // darken_center + borders live in the same draw stage (DrawSprites).
+        let vars = &self.cur.vars;
         if vars.get_named("darken_center") > 0.0 {
-            wave::draw_darken_center(&mut self.next, self.w, self.h);
+            border::draw_darken_center(&mut self.next, self.w, self.h);
         }
-        wave::draw_borders(
+        border::draw_borders(
             &mut self.next,
             self.w,
             self.h,
@@ -259,17 +413,34 @@ impl MilkEngine {
         );
 
         // Final composite (ShowToUser): video echo + gamma + post filters.
-        // The un-echoed, un-gamma'd frame is what feeds back.
+        // The un-echoed, un-gamma'd frame is what feeds back. When the two
+        // presets' echo orientations differ, the echo fades out then back in
+        // with the new orientation (the original's crossfade special case).
+        let mut echo_alpha = vars.get_named("echo_alpha");
+        let mut echo_orient = vars.get_named("echo_orient") as i32;
+        if let Some((old_rt, b)) = &self.blending
+            && self.blended_scalar("fvideoechoalpha", 0.0) > 0.01
+            && old_rt.echo_alpha_default > 0.01
+            && self.cur.echo_orient != old_rt.echo_orient
+        {
+            let cosm = blend::cosine_interp(b.progress);
+            if b.progress < 0.5 {
+                echo_orient = old_rt.echo_orient;
+                echo_alpha *= 1.0 - 2.0 * cosm;
+            } else {
+                echo_alpha *= 2.0 * cosm - 1.0;
+            }
+        }
         let cp = composite::Params {
             gamma: vars.get_named("gamma").clamp(0.0, 8.0),
-            echo_alpha: vars.get_named("echo_alpha"),
+            echo_alpha,
             echo_zoom: vars.get_named("echo_zoom"),
-            echo_orient: vars.get_named("echo_orient") as i32,
+            echo_orient,
             brighten: vars.get_named("brighten") > 0.0,
             darken: vars.get_named("darken") > 0.0,
             solarize: vars.get_named("solarize") > 0.0,
             invert: vars.get_named("invert") > 0.0,
-            shader: self.preset.get("fshader", 0.0),
+            shader: self.blended_scalar("fshader", 0.0),
             time: self.time,
         };
         composite::run(&self.next, &mut self.out, self.w, self.h, &cp);
@@ -279,39 +450,13 @@ impl MilkEngine {
     }
 }
 
-/// Set the read-only inputs (`time`, `fps`, audio levels, geometry).
-fn seed_inputs(
-    v: &mut Vars,
-    levels: &AudioLevels,
-    w: usize,
-    h: usize,
-    time: f64,
-    fps: f64,
-    frame: u64,
-) {
-    v.ctx.set(v.time, time);
-    v.ctx.set(v.fps, fps);
-    v.ctx.set(v.frame, frame as f64);
-    // MilkDrop's progress runs 0..1 over the time-between-presets; wac
-    // doesn't auto-switch yet, so approximate against a 30s horizon.
-    v.ctx.set(v.progress, (time / 30.0).clamp(0.0, 1.0));
-    v.ctx.set(v.bass, levels.bass());
-    v.ctx.set(v.mid, levels.mid());
-    v.ctx.set(v.treb, levels.treb());
-    v.ctx.set(v.bass_att, levels.bass_att());
-    v.ctx.set(v.mid_att, levels.mid_att());
-    v.ctx.set(v.treb_att, levels.treb_att());
-    v.ctx.set(v.meshx, MESH_X as f64);
-    v.ctx.set(v.meshy, MESH_Y as f64);
-    v.ctx.set(v.pixelsx, w as f64);
-    v.ctx.set(v.pixelsy, h as f64);
-    let (ax, ay) = if w >= h {
+/// Aspect factors from the framebuffer size — the long axis gets 1.0.
+fn aspect(w: usize, h: usize) -> (f64, f64) {
+    if w >= h {
         (1.0, h as f64 / w as f64)
     } else {
         (w as f64 / h as f64, 1.0)
-    };
-    v.ctx.set(v.aspectx, ax);
-    v.ctx.set(v.aspecty, ay);
+    }
 }
 
 #[cfg(test)]
@@ -352,7 +497,7 @@ mod tests {
         let p =
             crate::preset::parse("per_frame_init_1=q1=0.25\nper_frame_1=zoom=q1+1;\nzoom=1.0\n");
         e.set_preset(p).unwrap();
-        assert_eq!(e.vars.q_init[0], 0.25);
+        assert_eq!(e.cur.vars.q_init[0], 0.25);
     }
 
     #[test]
@@ -417,7 +562,7 @@ mod tests {
         e.render(&d, 1.0 / 60.0);
         // `a=t1` must see the init value on the second frame too — the
         // per-frame `t1=0` write is undone by the top-of-frame reseed.
-        assert_eq!(e.custom_waves[0].var_for_tests("a"), 0.75);
+        assert_eq!(e.cur.custom_waves[0].var_for_tests("a"), 0.75);
     }
 
     #[test]
@@ -458,13 +603,116 @@ mod tests {
     #[test]
     fn bad_preset_keeps_previous() {
         let mut e = MilkEngine::new(16, 16);
-        let before = e.preset.clone();
+        let before = e.cur.preset.clone();
         let bad = crate::preset::parse("per_frame_1=zoom=(;\n");
         assert!(e.set_preset(bad).is_err());
         assert_eq!(
-            e.preset.scalars.len(),
+            e.cur.preset.scalars.len(),
             before.scalars.len(),
             "failed load must not replace the active preset"
         );
+    }
+
+    #[test]
+    fn blended_load_crossfades_then_finishes() {
+        let mut e = MilkEngine::new(64, 48);
+        let d = loud_data();
+        e.render(&d, 1.0 / 60.0);
+        // Blend to a visually distinct preset over 0.5s.
+        let b = crate::preset::parse("fdecay=0.5\nnwavemode=5\nfwavealpha=1\n");
+        e.set_preset_blended(b, 0.5).unwrap();
+        assert!(e.blending.is_some(), "soft cut should start a blend");
+        // Mid-blend frames must still render and light pixels.
+        for _ in 0..10 {
+            let lit = e.render(&d, 1.0 / 60.0).iter().filter(|&&p| p != 0).count();
+            assert!(lit > 0, "mid-blend frame went black");
+        }
+        assert!(e.blending.is_some(), "10/30 frames in, still blending");
+        for _ in 0..25 {
+            e.render(&d, 1.0 / 60.0);
+        }
+        assert!(e.blending.is_none(), "blend must end after its duration");
+        assert_eq!(e.cur.preset.get("nwavemode", 0.0), 5.0);
+    }
+
+    #[test]
+    fn hard_load_does_not_blend() {
+        let mut e = MilkEngine::new(16, 16);
+        e.render(&loud_data(), 1.0 / 60.0);
+        let b = crate::preset::parse("fdecay=0.5\n");
+        e.set_preset_blended(b, 0.0).unwrap();
+        assert!(e.blending.is_none());
+    }
+
+    #[test]
+    fn auto_switch_requests_a_soft_cut() {
+        let mut e = MilkEngine::new(16, 16);
+        let d = VisData::default();
+        // Auto-switch fires between 18.7s and 28.7s; 0.1s frames get there.
+        let mut cut = None;
+        for _ in 0..300 {
+            e.render(&d, 0.1);
+            if let Some(bt) = e.take_pending_cut() {
+                cut = Some(bt);
+                break;
+            }
+        }
+        assert_eq!(
+            cut,
+            Some(BLEND_TIME_AUTO),
+            "timed switch should be a soft cut"
+        );
+        // Loading the next preset reschedules — no immediate re-request.
+        e.set_preset_blended(crate::preset::parse("fdecay=0.9\n"), BLEND_TIME_AUTO)
+            .unwrap();
+        e.render(&d, 0.1);
+        assert_eq!(e.take_pending_cut(), None);
+    }
+
+    #[test]
+    fn hard_cut_fires_on_loudness_spike() {
+        let mut e = MilkEngine::new(16, 16);
+        e.hard_cuts_disabled = false;
+        // Settle the long-running average on silence, then spike.
+        let silent = VisData::default();
+        for _ in 0..60 {
+            e.render(&silent, 1.0 / 60.0);
+            e.take_pending_cut();
+        }
+        let mut d = VisData::default();
+        for i in 0..vis_api::VIS_POINTS {
+            d.spectrum[0][i] = 255;
+            d.spectrum[1][i] = 255;
+        }
+        let mut fired = None;
+        for _ in 0..5 {
+            e.render(&d, 1.0 / 60.0);
+            if let Some(bt) = e.take_pending_cut() {
+                fired = Some(bt);
+                break;
+            }
+        }
+        assert_eq!(fired, Some(0.0), "loudness spike should request a hard cut");
+    }
+
+    #[test]
+    fn progress_tracks_the_switch_clock() {
+        let mut e = MilkEngine::new(16, 16);
+        // Surface `progress` through the script-visible `monitor` var.
+        e.set_preset(crate::preset::parse("per_frame_1=monitor=progress;\n"))
+            .unwrap();
+        let d = VisData::default();
+        e.render(&d, 0.1);
+        let p1 = e.cur.vars.get_named("monitor");
+        for _ in 0..50 {
+            e.render(&d, 0.1);
+        }
+        let p2 = e.cur.vars.get_named("monitor");
+        assert!(p1 > 0.0 && p1 < 0.05, "progress starts near 0, got {p1}");
+        assert!(
+            p2 > p1,
+            "progress must grow toward the switch ({p1} → {p2})"
+        );
+        assert!(p2 < 1.0, "5.1s into a ≥18.7s window, got {p2}");
     }
 }

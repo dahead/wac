@@ -141,7 +141,9 @@ impl CustomWave {
     }
 
     /// Run this wave's frame: per-frame code, sample prep, per-point code,
-    /// smoothing, draw. `wave_scale` is the preset's `fWaveScale`.
+    /// smoothing, draw. `wave_scale` is the preset's `fWaveScale`;
+    /// `alpha_mult` is the preset-blend crossfade (1.0 outside a blend).
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
         fb: &mut [u32],
@@ -150,6 +152,7 @@ impl CustomWave {
         data: &VisData,
         inp: &FrameInputs,
         wave_scale: f64,
+        alpha_mult: f64,
     ) {
         if !self.code.enabled {
             return;
@@ -249,7 +252,9 @@ impl CustomWave {
             let px = ((ndc_x + 1.0) * 0.5 * w as f64) as f32;
             let py = ((ndc_y + 1.0) * 0.5 * h as f64) as f32;
             let rgb = diffuse_rgb(&self.ctx, self.r, self.g, self.b);
-            verts.push((px, py, rgb, byte(self.ctx.get(self.a))));
+            // The blend crossfade multiplies inside the original's masked
+            // (not clamped) byte conversion.
+            verts.push((px, py, rgb, byte(self.ctx.get(self.a) * alpha_mult)));
         }
 
         let pts = if self.code.use_dots {

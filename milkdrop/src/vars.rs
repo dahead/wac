@@ -8,63 +8,67 @@ use vis_api::{VIS_POINTS, VisData};
 use crate::preset::MilkPreset;
 
 /// Per-frame writable variables that reset to their preset defaults at the top
-/// of every frame, listed as (EEL name, `.milk` scalar key, default). MilkDrop
-/// semantics: `per_frame` starts from the preset's base values each frame, not
-/// from last frame's results.
-const FRAME_VARS: &[(&str, &str, f64)] = &[
-    ("zoom", "zoom", 1.0),
-    ("zoomexp", "fzoomexponent", 1.0),
-    ("rot", "rot", 0.0),
-    ("warp", "warp", 1.0),
-    ("cx", "cx", 0.5),
-    ("cy", "cy", 0.5),
-    ("dx", "dx", 0.0),
-    ("dy", "dy", 0.0),
-    ("sx", "sx", 1.0),
-    ("sy", "sy", 1.0),
-    ("decay", "fdecay", 0.98),
-    ("gamma", "fgammaadj", 2.0),
-    ("wave_mode", "nwavemode", 0.0),
-    ("wave_x", "wave_x", 0.5),
-    ("wave_y", "wave_y", 0.5),
-    ("wave_r", "wave_r", 1.0),
-    ("wave_g", "wave_g", 1.0),
-    ("wave_b", "wave_b", 1.0),
-    ("wave_a", "fwavealpha", 0.8),
-    ("wave_mystery", "fwaveparam", 0.0),
-    ("wave_usedots", "bwavedots", 0.0),
-    ("wave_thick", "bwavethick", 0.0),
-    ("wave_additive", "badditivewaves", 0.0),
-    ("wave_brighten", "bmaximizewavecolor", 1.0),
-    ("ob_size", "ob_size", 0.01),
-    ("ob_r", "ob_r", 0.0),
-    ("ob_g", "ob_g", 0.0),
-    ("ob_b", "ob_b", 0.0),
-    ("ob_a", "ob_a", 0.0),
-    ("ib_size", "ib_size", 0.01),
-    ("ib_r", "ib_r", 0.25),
-    ("ib_g", "ib_g", 0.25),
-    ("ib_b", "ib_b", 0.25),
-    ("ib_a", "ib_a", 0.0),
-    ("mv_x", "nmotionvectorsx", 12.0),
-    ("mv_y", "nmotionvectorsy", 9.0),
-    ("mv_dx", "mv_dx", 0.0),
-    ("mv_dy", "mv_dy", 0.0),
-    ("mv_l", "mv_l", 0.9),
-    ("mv_r", "mv_r", 1.0),
-    ("mv_g", "mv_g", 1.0),
-    ("mv_b", "mv_b", 1.0),
-    ("mv_a", "mv_a", 1.0),
-    ("echo_zoom", "fvideoechozoom", 2.0),
-    ("echo_alpha", "fvideoechoalpha", 0.0),
-    ("echo_orient", "nvideoechoorientation", 0.0),
-    ("darken_center", "bdarkencenter", 0.0),
-    ("wrap", "btexwrap", 1.0),
-    ("invert", "binvert", 0.0),
-    ("brighten", "bbrighten", 0.0),
-    ("darken", "bdarken", 0.0),
-    ("solarize", "bsolarize", 0.0),
-    ("monitor", "monitor", 0.0),
+/// of every frame, listed as (EEL name, `.milk` scalar key, default, lerp).
+/// MilkDrop semantics: `per_frame` starts from the preset's base values each
+/// frame, not from last frame's results. `lerp` marks the fields that are
+/// `CBlendableFloat` in the original — during a preset blend their *defaults*
+/// ramp linearly from the old preset's value to the new one's; the rest
+/// (pixel-motion vars, which blend via the UV mesh, plus ints/bools) snap to
+/// the new preset's value instantly (`eval(-1)`).
+const FRAME_VARS: &[(&str, &str, f64, bool)] = &[
+    ("zoom", "zoom", 1.0, false),
+    ("zoomexp", "fzoomexponent", 1.0, false),
+    ("rot", "rot", 0.0, false),
+    ("warp", "warp", 1.0, false),
+    ("cx", "cx", 0.5, false),
+    ("cy", "cy", 0.5, false),
+    ("dx", "dx", 0.0, false),
+    ("dy", "dy", 0.0, false),
+    ("sx", "sx", 1.0, false),
+    ("sy", "sy", 1.0, false),
+    ("decay", "fdecay", 0.98, true),
+    ("gamma", "fgammaadj", 2.0, true),
+    ("wave_mode", "nwavemode", 0.0, false),
+    ("wave_x", "wave_x", 0.5, true),
+    ("wave_y", "wave_y", 0.5, true),
+    ("wave_r", "wave_r", 1.0, true),
+    ("wave_g", "wave_g", 1.0, true),
+    ("wave_b", "wave_b", 1.0, true),
+    ("wave_a", "fwavealpha", 0.8, true),
+    ("wave_mystery", "fwaveparam", 0.0, true),
+    ("wave_usedots", "bwavedots", 0.0, false),
+    ("wave_thick", "bwavethick", 0.0, false),
+    ("wave_additive", "badditivewaves", 0.0, false),
+    ("wave_brighten", "bmaximizewavecolor", 1.0, false),
+    ("ob_size", "ob_size", 0.01, true),
+    ("ob_r", "ob_r", 0.0, true),
+    ("ob_g", "ob_g", 0.0, true),
+    ("ob_b", "ob_b", 0.0, true),
+    ("ob_a", "ob_a", 0.0, true),
+    ("ib_size", "ib_size", 0.01, true),
+    ("ib_r", "ib_r", 0.25, true),
+    ("ib_g", "ib_g", 0.25, true),
+    ("ib_b", "ib_b", 0.25, true),
+    ("ib_a", "ib_a", 0.0, true),
+    ("mv_x", "nmotionvectorsx", 12.0, true),
+    ("mv_y", "nmotionvectorsy", 9.0, true),
+    ("mv_dx", "mv_dx", 0.0, true),
+    ("mv_dy", "mv_dy", 0.0, true),
+    ("mv_l", "mv_l", 0.9, true),
+    ("mv_r", "mv_r", 1.0, true),
+    ("mv_g", "mv_g", 1.0, true),
+    ("mv_b", "mv_b", 1.0, true),
+    ("mv_a", "mv_a", 1.0, true),
+    ("echo_zoom", "fvideoechozoom", 2.0, true),
+    ("echo_alpha", "fvideoechoalpha", 0.0, true),
+    ("echo_orient", "nvideoechoorientation", 0.0, false),
+    ("darken_center", "bdarkencenter", 0.0, false),
+    ("wrap", "btexwrap", 1.0, false),
+    ("invert", "binvert", 0.0, false),
+    ("brighten", "bbrighten", 0.0, false),
+    ("darken", "bdarken", 0.0, false),
+    ("solarize", "bsolarize", 0.0, false),
+    ("monitor", "monitor", 0.0, false),
 ];
 
 /// The variable registry for one preset. Also carries the per-frame defaults
@@ -126,7 +130,7 @@ impl Vars {
         let mut ctx = Context::new();
         let mut frame_vars = Vec::with_capacity(FRAME_VARS.len());
         let mut frame_defaults = Vec::with_capacity(FRAME_VARS.len());
-        for (name, key, default) in FRAME_VARS {
+        for (name, key, default, _) in FRAME_VARS {
             frame_vars.push(ctx.var(name));
             frame_defaults.push(preset.get(key, *default));
         }
@@ -182,6 +186,30 @@ impl Vars {
         }
     }
 
+    /// Like [`reset_frame`](Self::reset_frame), but the `CBlendableFloat`
+    /// defaults ramp linearly from the old preset's value over the blend
+    /// (`lerp_mix` = 0 at blend start, 1 at the end); the rest snap to the
+    /// new preset's value — the original's `eval(GetTime())` vs `eval(-1)`.
+    pub fn reset_frame_blended(&mut self, old: &Vars, lerp_mix: f64) {
+        for (i, ((v, d), (_, _, _, lerp))) in self
+            .frame_vars
+            .iter()
+            .zip(&self.frame_defaults)
+            .zip(FRAME_VARS)
+            .enumerate()
+        {
+            let val = if *lerp {
+                old.frame_defaults[i] * (1.0 - lerp_mix) + *d * lerp_mix
+            } else {
+                *d
+            };
+            self.ctx.set(*v, val);
+        }
+        for (v, d) in self.q.iter().zip(&self.q_init) {
+            self.ctx.set(*v, *d);
+        }
+    }
+
     /// Capture `q1..q8` (called once, right after `per_frame_init` runs).
     pub fn capture_q_init(&mut self) {
         for (i, v) in self.q.iter().enumerate() {
@@ -191,8 +219,17 @@ impl Vars {
 
     /// Read a named per-frame value back out (post-`per_frame`).
     pub fn get_named(&self, name: &str) -> f64 {
-        let i = FRAME_VARS.iter().position(|(n, _, _)| *n == name);
+        let i = FRAME_VARS.iter().position(|(n, ..)| *n == name);
         i.map(|i| self.ctx.get(self.frame_vars[i])).unwrap_or(0.0)
+    }
+
+    /// Overwrite a named per-frame value (the blend mixer writes the blended
+    /// results back into the current preset's vars, like the original
+    /// overwrites `m_pState->var_pf_*`).
+    pub fn set_named(&mut self, name: &str, val: f64) {
+        if let Some(i) = FRAME_VARS.iter().position(|(n, ..)| *n == name) {
+            self.ctx.set(self.frame_vars[i], val);
+        }
     }
 }
 

@@ -87,9 +87,20 @@ cycling (`←`/`→`/`r`). Remaining, roughly in fidelity-impact order:
   the warp mesh's UV grid, stamped onto the pre-warp frame so the warp
   drags the trails into the feedback. The nine `mv_*` vars are now
   per-frame writable.
-- **Preset auto-switch + blending.** Timed soft cuts (`progress` currently
-  approximates a 30s horizon), hard cuts on beat, and the blend-between-presets
-  machinery.
+- ~~Preset auto-switch + blending.~~ Done: full port of the original's blend
+  machinery — soft cuts run both presets (dual per-frame equations, non-motion
+  vars cosine-mixed with booleans snapping at 0.5, both warp UV meshes blended
+  per-vertex through a random wipe/plasma/radial pattern from
+  RandomizeBlendPattern/GenPlasma, both presets' custom waves/shapes at
+  crossfading alpha, dual wave-mode geometry resample-blend, the
+  echo-orientation fade-out/fade-in special case, `CBlendableFloat`-style
+  linear default ramps). Auto-switch clock: 16s + rand(10s) + 2.7s auto blend;
+  manual next/prev/random use the 1.7s user blend. Hard cuts on loudness
+  spikes (adaptive threshold, doubles on cut, 60s-halflife decay) exist but
+  ship disabled (`hard_cuts_disabled`), like the original. The engine clock
+  is now global (not per-preset) and `progress` tracks the real
+  load→next-switch window. New modules: `blend.rs`, `runtime.rs`
+  (`PresetRuntime`), `border.rs` (split from `wave.rs`).
 - **On-screen preset picker.** The AVS plugin has one (Tab); needs a shared or
   copied bitmap font.
 - **Host-side plugin picker.** With two vis plugins installed, the host
@@ -97,8 +108,11 @@ cycling (`←`/`→`/`r`). Remaining, roughly in fidelity-impact order:
   yet — needs a settings-panel row or vis-window key.
 - **MilkDrop 2 (`.milk` with HLSL `warp_1=`/`comp_1=` shaders).** Would need a
   shader translation layer (or wgpu port); explicitly out of phase scope.
-- **Beat detection.** MilkDrop's own beat logic for hard cuts (the host's
-  `is_beat` equivalent isn't part of `VisData`).
+- ~~Beat detection.~~ Done with the blending work: the original has no
+  separate beat detector for hard cuts — its trigger is the summed relative
+  loudness (bass+mid+treb, already computed plugin-side from the spectrum)
+  spiking past the adaptive threshold, which is exactly what shipped. No host
+  `is_beat` needed.
 
 ## Visualizer polish (wac's built-in spectrum/scope)
 

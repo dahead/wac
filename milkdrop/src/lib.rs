@@ -11,12 +11,15 @@
 //! equation lines, interpreted by the shared [`eel`] crate.
 //!
 //! **Scope:** the warp/composite core (verified against the original
-//! milkdropfs.cpp), basic wave modes, inner/outer borders, `q1..q8`, and
+//! milkdropfs.cpp), all 8 basic wave modes, inner/outer borders, `q1..q8`,
 //! custom waves/shapes (`wavecode_`/`shapecode_` with their own EEL contexts
-//! and `t1..t8`). Not yet ported: video echo, motion vectors, preset
-//! blending, and MilkDrop 2's HLSL shaders (`warp_1=`/`comp_1=` blocks are
-//! ignored).
+//! and `t1..t8`), video echo + the composite post filters, motion vectors,
+//! and preset auto-switching with soft-cut blending (timed switches, manual
+//! cuts, optional on-beat hard cuts). Not yet ported: MilkDrop 2's HLSL
+//! shaders (`warp_1=`/`comp_1=` blocks are ignored).
 
+pub mod blend;
+pub mod border;
 pub mod composite;
 pub mod custom_shape;
 pub mod custom_wave;
@@ -24,6 +27,7 @@ pub mod engine;
 pub mod motion;
 pub mod plugin;
 pub mod preset;
+pub mod runtime;
 pub mod seed;
 pub mod vars;
 pub mod warp;

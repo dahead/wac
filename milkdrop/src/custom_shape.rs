@@ -169,8 +169,18 @@ impl CustomShape {
         c.set(self.border_a, code.border_a);
     }
 
-    /// Draw all instances of this shape onto `fb`.
-    pub fn draw(&mut self, fb: &mut [u32], w: usize, h: usize, data: &VisData, inp: &FrameInputs) {
+    /// Draw all instances of this shape onto `fb`. `alpha_mult` is the
+    /// preset-blend crossfade (1.0 outside a blend); it multiplies inside
+    /// the original's masked (not clamped) byte conversion.
+    pub fn draw(
+        &mut self,
+        fb: &mut [u32],
+        w: usize,
+        h: usize,
+        data: &VisData,
+        inp: &FrameInputs,
+        alpha_mult: f64,
+    ) {
         if !self.code.enabled {
             return;
         }
@@ -223,11 +233,11 @@ impl CustomShape {
 
             let c1 = (
                 crate::custom_wave::diffuse_rgb(&self.ctx, self.r, self.g, self.b),
-                crate::custom_wave::byte(self.ctx.get(self.a)),
+                crate::custom_wave::byte(self.ctx.get(self.a) * alpha_mult),
             );
             let c2 = (
                 crate::custom_wave::diffuse_rgb(&self.ctx, self.r2, self.g2, self.b2),
-                crate::custom_wave::byte(self.ctx.get(self.a2)),
+                crate::custom_wave::byte(self.ctx.get(self.a2) * alpha_mult),
             );
 
             for pair in ring.windows(2) {
@@ -254,7 +264,7 @@ impl CustomShape {
                     self.border_g,
                     self.border_b,
                 );
-                let ba = crate::custom_wave::byte(border_a) as f64 / 255.0;
+                let ba = crate::custom_wave::byte(border_a * alpha_mult) as f64 / 255.0;
                 let thick = self.ctx.get(self.thick) != 0.0;
                 let passes: &[(f32, f32)] = if thick {
                     &[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
