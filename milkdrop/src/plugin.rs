@@ -136,7 +136,8 @@ impl MilkPlugin {
             return;
         };
         let path = self.presets_dir.join(&name);
-        match std::fs::read_to_string(&path) {
+        // Lossy: plenty of real presets carry Latin-1 bytes in comments/names.
+        match std::fs::read(&path).map(|b| String::from_utf8_lossy(&b).into_owned()) {
             Ok(text) => match self
                 .engine
                 .set_preset_blended(preset::parse(&text), blend_time)
@@ -336,7 +337,7 @@ impl VisPlugin for MilkPlugin {
 
     fn load_preset(&mut self, name: &str) -> bool {
         let path = self.presets_dir.join(name);
-        match std::fs::read_to_string(&path) {
+        match std::fs::read(&path).map(|b| String::from_utf8_lossy(&b).into_owned()) {
             Ok(text) => match self.engine.set_preset(preset::parse(&text)) {
                 Ok(()) => {
                     self.current = self.preset_names.iter().position(|n| n == name);

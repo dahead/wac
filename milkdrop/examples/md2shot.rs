@@ -45,7 +45,8 @@ fn main() {
         }
     }
 
-    let text = std::fs::read_to_string(&preset_path).expect("read preset");
+    let text =
+        String::from_utf8_lossy(&std::fs::read(&preset_path).expect("read preset")).into_owned();
     let mut engine = MilkEngine::new(w as usize, h as usize);
     engine
         .set_preset(preset::parse(&text))
@@ -66,7 +67,8 @@ fn main() {
     }
     // Soft-cut to the second preset and shoot mid-blend (~50% through).
     if let Some(second) = blend_preset {
-        let text = std::fs::read_to_string(&second).expect("read blend preset");
+        let text = String::from_utf8_lossy(&std::fs::read(&second).expect("read blend preset"))
+            .into_owned();
         engine
             .set_preset_blended(preset::parse(&text), 1.7)
             .expect("blend preset compiles");

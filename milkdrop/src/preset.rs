@@ -288,20 +288,27 @@ pub fn parse(text: &str) -> MilkPreset {
         }
     }
 
+    // EEL lines join like the original's ReadCode + StripLinefeedCharsAndComments:
+    // a `//` or `\\` comment runs to the end of its numbered line, and the line
+    // boundaries are then dropped with NO separator — statements span lines
+    // (continuations may start with an operator) and split identifiers re-merge
+    // (`...cy` + `yspeed...` reads as one variable, exactly as in MilkDrop).
     let join = |mut lines: Vec<(u32, &str)>| -> String {
         lines.sort_by_key(|(n, _)| *n);
         let mut s = String::new();
         for (_, l) in lines {
-            s.push_str(l);
-            // Guard against missing trailing separators between lines.
-            if !l.trim_end().ends_with(';') {
-                s.push(';');
-            }
-            s.push('\n');
+            let code = match (l.find("//"), l.find("\\\\")) {
+                (Some(a), Some(b)) => &l[..a.min(b)],
+                (Some(a), None) => &l[..a],
+                (None, Some(b)) => &l[..b],
+                (None, None) => l,
+            };
+            s.push_str(code);
         }
         s
     };
-    // Shader text joins verbatim — no EEL semicolon patching.
+    // Shader text keeps real line breaks (the original feeds them to the HLSL
+    // compiler as newlines; `//` comments there end at the line).
     let join_raw = |mut lines: Vec<(u32, &str)>| -> String {
         lines.sort_by_key(|(n, _)| *n);
         let mut s = String::new();
@@ -411,10 +418,11 @@ mod tests {
         assert_eq!(p.get("fdecay", 0.0), 0.96);
         assert_eq!(p.get("zoom", 0.0), 1.01);
         assert_eq!(p.get("missing", 7.0), 7.0);
-        assert_eq!(p.per_frame_init, "q1=0.5;\n");
-        // per_frame lines re-ordered by numeric suffix.
-        assert_eq!(p.per_frame, "zoom=1.0+0.02*bass;\nrot=0.1;\n");
-        assert_eq!(p.per_pixel, "zoom=zoom+rad*0.1;\n");
+        assert_eq!(p.per_frame_init, "q1=0.5");
+        // per_frame lines re-ordered by numeric suffix, joined with no
+        // separator (statements may span lines, like the original).
+        assert_eq!(p.per_frame, "zoom=1.0+0.02*bass;rot=0.1;");
+        assert_eq!(p.per_pixel, "zoom=zoom+rad*0.1;");
         assert!(!p.scalars.contains_key("warp_1"));
         assert!(!p.scalars.contains_key("wavecode_0_enabled"));
     }
@@ -450,10 +458,10 @@ mod tests {
         assert!(w.draw_thick);
         assert_eq!(w.scaling, 2.5);
         assert_eq!(w.g, 0.25);
-        assert_eq!(w.init, "t1=0.5;\n");
+        assert_eq!(w.init, "t1=0.5;");
         // Lines join in numeric order; the backtick prefix is stripped.
-        assert_eq!(w.per_frame, "r=q1;\ng=t1;\n");
-        assert_eq!(w.per_point, "x=x+0.1*sin(sample*6.28);\n");
+        assert_eq!(w.per_frame, "r=q1;g=t1;");
+        assert_eq!(w.per_point, "x=x+0.1*sin(sample*6.28);");
         assert!(p.waves[3].enabled);
         assert!(!p.waves[1].enabled && !p.waves[2].enabled);
         let s = &p.shapes[1];
@@ -461,8 +469,8 @@ mod tests {
         assert_eq!(s.sides, 7);
         assert_eq!(s.instances, 3);
         assert_eq!(s.border_a, 0.9);
-        assert_eq!(s.init, "t2=1;\n");
-        assert_eq!(s.per_frame, "rad=0.2+0.1*bass;\n");
+        assert_eq!(s.init, "t2=1;");
+        assert_eq!(s.per_frame, "rad=0.2+0.1*bass;");
         // Defaults hold where the preset says nothing.
         assert_eq!(s.a, 1.0);
         assert_eq!(p.shapes[0].sides, 4);

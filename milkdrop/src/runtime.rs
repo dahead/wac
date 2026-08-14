@@ -57,9 +57,18 @@ impl PresetRuntime {
     ) -> Result<Self, String> {
         let md2 = Md2Preset::from_preset(&preset, rng);
         let mut vars = Vars::new(&preset);
-        let prog_init = vars.ctx.compile(&preset.per_frame_init)?;
-        let prog_frame = vars.ctx.compile(&preset.per_frame)?;
-        let prog_pixel = vars.ctx.compile(&preset.per_pixel)?;
+        // Each block compiles independently; a bad one becomes a no-op and the
+        // preset still loads (the original's failed NSEEL codehandle is 0 and
+        // simply never runs).
+        let block = |ctx: &mut eel::Context, src: &str, what: &str| {
+            ctx.compile(src).unwrap_or_else(|e| {
+                tracing::warn!("milkdrop: {what} failed to compile ({e}); block disabled");
+                ctx.compile("").expect("empty program compiles")
+            })
+        };
+        let prog_init = block(&mut vars.ctx, &preset.per_frame_init, "per_frame_init");
+        let prog_frame = block(&mut vars.ctx, &preset.per_frame, "per_frame");
+        let prog_pixel = block(&mut vars.ctx, &preset.per_pixel, "per_pixel");
 
         vars.reset_frame();
         seed_inputs(&mut vars, levels, 1, 1, time, 60.0, 0, 0.0);

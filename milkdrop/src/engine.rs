@@ -772,16 +772,13 @@ mod tests {
     }
 
     #[test]
-    fn bad_preset_keeps_previous() {
+    fn bad_block_still_loads() {
+        // Like the original: a block that fails to compile is disabled, the
+        // preset itself still loads and renders.
         let mut e = MilkEngine::new(16, 16);
-        let before = e.cur.preset.clone();
         let bad = crate::preset::parse("per_frame_1=zoom=(;\n");
-        assert!(e.set_preset(bad).is_err());
-        assert_eq!(
-            e.cur.preset.scalars.len(),
-            before.scalars.len(),
-            "failed load must not replace the active preset"
-        );
+        assert!(e.set_preset(bad).is_ok());
+        e.render(&VisData::default(), 1.0 / 60.0);
     }
 
     #[test]
