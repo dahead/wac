@@ -1,0 +1,724 @@
+//! The wgpu backend: renders the engine's [`FramePlan`] + draw lists on the
+//! GPU and presents to the host window. Pass order per frame mirrors
+//! [`MilkEngine::execute_cpu`]: motion vectors onto the feedback source →
+//! warp/decay resample into the other canvas → shapes/waves/borders on top
+//! (with snapshot copies for textured shapes) → composite to the surface
+//! (plus the picker overlay). The canvases ping-pong for the feedback loop.
+//!
+//! Init is fallible; the plugin falls back to the CPU/softbuffer backend when
+//! no adapter/surface is available (or `WAC_MILK_NOGPU=1`).
+
+pub mod geom;
+pub mod pipe;
+
+use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
+use wgpu::util::DeviceExt;
+
+use crate::draw::{Blend, DrawList};
+use crate::engine::FramePlan;
+use crate::warp::{MESH_X, MESH_Y};
+use geom::{Converted, GVERT_LAYOUT, Step, Topology};
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct WarpVert {
+    pos: [f32; 2],
+    uv: [f32; 2],
+}
+
+const WARP_VERT_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+    array_stride: std::mem::size_of::<WarpVert>() as wgpu::BufferAddress,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2],
+};
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct WarpUniform {
+    decay: f32,
+    half_u: f32,
+    half_v: f32,
+    _pad: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct CompUniform {
+    shade: [[f32; 4]; 4],
+    echo_alpha: f32,
+    echo_zoom: f32,
+    echo_orient: f32,
+    gamma: f32,
+    flags: u32,
+    dim: f32,
+    _p0: f32,
+    _p1: f32,
+}
+
+struct Canvas {
+    tex: wgpu::Texture,
+    view: wgpu::TextureView,
+}
+
+fn make_canvas(device: &wgpu::Device, w: u32, h: u32, label: &str) -> Canvas {
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: w.max(1),
+            height: h.max(1),
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: pipe::CANVAS_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+    Canvas { tex, view }
+}
+
+pub struct GpuRenderer {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    // Feedback ping-pong + the snapshot source for textured shapes.
+    canvas: [Canvas; 2],
+    snap: Canvas,
+    /// Index of the feedback *source* (the CPU path's `prev`).
+    cur: usize,
+    sampler_clamp: wgpu::Sampler,
+    sampler_repeat: wgpu::Sampler,
+    // Warp pass.
+    warp_pipe: wgpu::RenderPipeline,
+    warp_bgl: wgpu::BindGroupLayout,
+    warp_vbuf: wgpu::Buffer,
+    warp_ibuf: wgpu::Buffer,
+    warp_index_count: u32,
+    warp_ubuf: wgpu::Buffer,
+    // Geometry pipelines: [tri, tri_tex, line] × [alpha, additive].
+    tri_pipes: [wgpu::RenderPipeline; 2],
+    tri_tex_pipes: [wgpu::RenderPipeline; 2],
+    line_pipes: [wgpu::RenderPipeline; 2],
+    tex_bgl: wgpu::BindGroupLayout,
+    // Composite + overlay (surface-format passes).
+    comp_pipe: wgpu::RenderPipeline,
+    comp_bgl: wgpu::BindGroupLayout,
+    comp_ubuf: wgpu::Buffer,
+    overlay_pipe: wgpu::RenderPipeline,
+    overlay_tex: Option<Canvas>,
+}
+
+impl std::fmt::Debug for GpuRenderer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GpuRenderer")
+            .field("w", &self.config.width)
+            .field("h", &self.config.height)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GpuRenderer {
+    pub fn new(
+        window: RawWindowHandle,
+        display: RawDisplayHandle,
+        w: u32,
+        h: u32,
+    ) -> Result<Self, String> {
+        #[allow(unused_mut)]
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        #[cfg(target_os = "windows")]
+        {
+            // Same rationale as the host renderer: wgpu's Vulkan swapchain
+            // stalls on Windows; DX12 doesn't.
+            desc.backends = wgpu::Backends::DX12;
+        }
+        let instance = wgpu::Instance::new(desc.with_env());
+        // SAFETY: the host guarantees the window/display outlive the plugin
+        // and calls `quit` (dropping this renderer) before destroying them.
+        let surface = unsafe {
+            instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+                raw_display_handle: Some(display),
+                raw_window_handle: window,
+            })
+        }
+        .map_err(|e| format!("surface: {e}"))?;
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            force_fallback_adapter: false,
+            compatible_surface: Some(&surface),
+        }))
+        .map_err(|e| format!("adapter: {e}"))?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("milkdrop device"),
+            ..Default::default()
+        }))
+        .map_err(|e| format!("device: {e}"))?;
+
+        let caps = surface.get_capabilities(&adapter);
+        // Prefer a non-sRGB surface: the canvas holds raw MilkDrop bytes and
+        // the CPU/softbuffer path presents them unencoded.
+        let format = [
+            wgpu::TextureFormat::Bgra8Unorm,
+            wgpu::TextureFormat::Rgba8Unorm,
+        ]
+        .into_iter()
+        .find(|f| caps.formats.contains(f))
+        .unwrap_or(caps.formats[0]);
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width: w.max(1),
+            height: h.max(1),
+            present_mode: wgpu::PresentMode::AutoVsync,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: caps.alpha_modes[0],
+            view_formats: vec![],
+        };
+        surface.configure(&device, &config);
+
+        let sampler = |mode: wgpu::AddressMode, label: &str| {
+            device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some(label),
+                address_mode_u: mode,
+                address_mode_v: mode,
+                address_mode_w: mode,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            })
+        };
+        let sampler_clamp = sampler(wgpu::AddressMode::ClampToEdge, "milk clamp");
+        let sampler_repeat = sampler(wgpu::AddressMode::Repeat, "milk repeat");
+
+        let shader = |src: &str, label: &str| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(src.into()),
+            })
+        };
+        let warp_shader = shader(pipe::WARP_WGSL, "milk warp");
+        let geom_shader = shader(pipe::GEOM_WGSL, "milk geom");
+        let comp_shader = shader(pipe::COMP_WGSL, "milk comp");
+        let overlay_shader = shader(pipe::OVERLAY_WGSL, "milk overlay");
+
+        let warp_bgl = pipe::tex_layout(&device, true, "milk warp bgl");
+        let tex_bgl = pipe::tex_layout(&device, false, "milk tex bgl");
+        let comp_bgl = pipe::tex_layout(&device, true, "milk comp bgl");
+
+        let warp_pipe = pipe::make_pipeline(
+            &device,
+            &pipe::PipelineArgs {
+                label: "milk warp",
+                shader: &warp_shader,
+                fs_entry: "fs_main",
+                layouts: &[Some(&warp_bgl)],
+                vertex_layouts: &[WARP_VERT_LAYOUT],
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                format: pipe::CANVAS_FORMAT,
+                blend: None,
+            },
+        );
+        let geom_pipe = |fs: &str, topo: wgpu::PrimitiveTopology, add: bool, textured: bool| {
+            let layouts: &[Option<&wgpu::BindGroupLayout>] =
+                if textured { &[Some(&tex_bgl)] } else { &[] };
+            pipe::make_pipeline(
+                &device,
+                &pipe::PipelineArgs {
+                    label: "milk geom",
+                    shader: &geom_shader,
+                    fs_entry: fs,
+                    layouts,
+                    vertex_layouts: &[GVERT_LAYOUT],
+                    topology: topo,
+                    format: pipe::CANVAS_FORMAT,
+                    blend: Some(pipe::blend_state(add)),
+                },
+            )
+        };
+        use wgpu::PrimitiveTopology::{LineList, TriangleList};
+        let tri_pipes = [
+            geom_pipe("fs_plain", TriangleList, false, false),
+            geom_pipe("fs_plain", TriangleList, true, false),
+        ];
+        let tri_tex_pipes = [
+            geom_pipe("fs_tex", TriangleList, false, true),
+            geom_pipe("fs_tex", TriangleList, true, true),
+        ];
+        let line_pipes = [
+            geom_pipe("fs_plain", LineList, false, false),
+            geom_pipe("fs_plain", LineList, true, false),
+        ];
+        let comp_pipe = pipe::make_pipeline(
+            &device,
+            &pipe::PipelineArgs {
+                label: "milk comp",
+                shader: &comp_shader,
+                fs_entry: "fs_main",
+                layouts: &[Some(&comp_bgl)],
+                vertex_layouts: &[],
+                topology: TriangleList,
+                format,
+                blend: None,
+            },
+        );
+        let overlay_pipe = pipe::make_pipeline(
+            &device,
+            &pipe::PipelineArgs {
+                label: "milk overlay",
+                shader: &overlay_shader,
+                fs_entry: "fs_main",
+                layouts: &[Some(&tex_bgl)],
+                vertex_layouts: &[],
+                topology: TriangleList,
+                format,
+                blend: Some(pipe::blend_state(false)),
+            },
+        );
+
+        // Static warp grid indices; the vertex buffer is rewritten per frame.
+        let mut indices: Vec<u32> = Vec::with_capacity(MESH_X * MESH_Y * 6);
+        let stride = (MESH_X + 1) as u32;
+        for gy in 0..MESH_Y as u32 {
+            for gx in 0..MESH_X as u32 {
+                let i0 = gy * stride + gx;
+                let (i1, i2, i3) = (i0 + 1, i0 + stride, i0 + stride + 1);
+                indices.extend([i0, i2, i1, i1, i2, i3]);
+            }
+        }
+        let warp_ibuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("milk warp indices"),
+            contents: bytemuck::cast_slice(&indices),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+        let warp_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("milk warp verts"),
+            size: (std::mem::size_of::<WarpVert>() * (MESH_X + 1) * (MESH_Y + 1)) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let ubuf = |size: u64, label: &str| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let warp_ubuf = ubuf(std::mem::size_of::<WarpUniform>() as u64, "milk warp u");
+        let comp_ubuf = ubuf(std::mem::size_of::<CompUniform>() as u64, "milk comp u");
+
+        let canvas = [
+            make_canvas(&device, config.width, config.height, "milk canvas 0"),
+            make_canvas(&device, config.width, config.height, "milk canvas 1"),
+        ];
+        let snap = make_canvas(&device, config.width, config.height, "milk snap");
+
+        Ok(Self {
+            device,
+            queue,
+            surface,
+            config,
+            canvas,
+            snap,
+            cur: 0,
+            sampler_clamp,
+            sampler_repeat,
+            warp_pipe,
+            warp_bgl,
+            warp_vbuf,
+            warp_ibuf,
+            warp_index_count: indices.len() as u32,
+            warp_ubuf,
+            tri_pipes,
+            tri_tex_pipes,
+            line_pipes,
+            tex_bgl,
+            comp_pipe,
+            comp_bgl,
+            comp_ubuf,
+            overlay_pipe,
+            overlay_tex: None,
+        })
+    }
+
+    pub fn resize(&mut self, w: u32, h: u32) {
+        self.config.width = w.max(1);
+        self.config.height = h.max(1);
+        self.surface.configure(&self.device, &self.config);
+        self.canvas = [
+            make_canvas(&self.device, w, h, "milk canvas 0"),
+            make_canvas(&self.device, w, h, "milk canvas 1"),
+        ];
+        self.snap = make_canvas(&self.device, w, h, "milk snap");
+        self.overlay_tex = None;
+    }
+
+    /// Run the geometry steps onto `target` (Load), copying `target` into
+    /// the snapshot texture at snapshot markers.
+    fn geom_passes(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        target: &Canvas,
+        conv: &Converted,
+        vbuf: &wgpu::Buffer,
+    ) {
+        let mut snap_bind: Option<wgpu::BindGroup> = None;
+        let mut idx = 0usize;
+        while idx < conv.steps.len() {
+            // Handle snapshot markers between passes.
+            if let Step::Snapshot = conv.steps[idx] {
+                enc.copy_texture_to_texture(
+                    target.tex.as_image_copy(),
+                    self.snap.tex.as_image_copy(),
+                    target.tex.size(),
+                );
+                snap_bind = None;
+                idx += 1;
+                continue;
+            }
+            // Open one pass covering the draw steps until the next snapshot.
+            let mut rpass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("milk geom"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            rpass.set_vertex_buffer(0, vbuf.slice(..));
+            while idx < conv.steps.len() {
+                let Step::Draw {
+                    topology,
+                    blend,
+                    textured,
+                    start,
+                    count,
+                } = conv.steps[idx]
+                else {
+                    break; // snapshot: close this pass
+                };
+                let b = (blend == Blend::Additive) as usize;
+                let pipeline = match (topology, textured) {
+                    (Topology::Tris, false) => &self.tri_pipes[b],
+                    (Topology::Tris, true) => &self.tri_tex_pipes[b],
+                    (Topology::Lines, _) => &self.line_pipes[b],
+                };
+                rpass.set_pipeline(pipeline);
+                if textured {
+                    let bind = snap_bind.get_or_insert_with(|| {
+                        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: Some("milk snap bind"),
+                            layout: &self.tex_bgl,
+                            entries: &[
+                                wgpu::BindGroupEntry {
+                                    binding: 0,
+                                    resource: wgpu::BindingResource::TextureView(&self.snap.view),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 1,
+                                    resource: wgpu::BindingResource::Sampler(&self.sampler_clamp),
+                                },
+                            ],
+                        })
+                    });
+                    rpass.set_bind_group(0, &*bind, &[]);
+                }
+                rpass.draw(start..start + count, 0..1);
+                idx += 1;
+            }
+        }
+    }
+
+    /// Render one planned frame and present it. `overlay` is the picker
+    /// scratch (`0x00RRGGBB`, zero = transparent) drawn over the composite.
+    pub fn render(
+        &mut self,
+        plan: &FramePlan,
+        pre: &DrawList,
+        post: &DrawList,
+        overlay: Option<&[u32]>,
+    ) {
+        let (w, h) = (self.config.width, self.config.height);
+
+        // Per-frame data: warp mesh UVs, warp + composite uniforms.
+        let mut wv = Vec::with_capacity((MESH_X + 1) * (MESH_Y + 1));
+        for (gy, row) in plan.uvs.iter().enumerate() {
+            for (gx, &(u, v)) in row.iter().enumerate() {
+                wv.push(WarpVert {
+                    pos: [
+                        gx as f32 / MESH_X as f32 * 2.0 - 1.0,
+                        1.0 - gy as f32 / MESH_Y as f32 * 2.0,
+                    ],
+                    uv: [u, v],
+                });
+            }
+        }
+        self.queue
+            .write_buffer(&self.warp_vbuf, 0, bytemuck::cast_slice(&wv));
+        self.queue.write_buffer(
+            &self.warp_ubuf,
+            0,
+            bytemuck::bytes_of(&WarpUniform {
+                decay: plan.warp.decay.clamp(0.0, 1.0) as f32,
+                half_u: 0.5 / w as f32,
+                half_v: 0.5 / h as f32,
+                _pad: 0.0,
+            }),
+        );
+        let cp = &plan.comp;
+        let flags = (cp.brighten as u32)
+            | (cp.darken as u32) << 1
+            | (cp.solarize as u32) << 2
+            | (cp.invert as u32) << 3;
+        self.queue.write_buffer(
+            &self.comp_ubuf,
+            0,
+            bytemuck::bytes_of(&CompUniform {
+                shade: shade_corners(cp.shader, cp.time),
+                echo_alpha: if cp.echo_alpha > 0.001 {
+                    cp.echo_alpha as f32
+                } else {
+                    0.0
+                },
+                echo_zoom: if cp.echo_zoom.abs() > 1e-6 {
+                    cp.echo_zoom as f32
+                } else {
+                    1.0
+                },
+                echo_orient: cp.echo_orient.rem_euclid(4) as f32,
+                gamma: cp.gamma.max(0.0) as f32,
+                flags,
+                dim: if overlay.is_some() { 0.30 } else { 1.0 },
+                _p0: 0.0,
+                _p1: 0.0,
+            }),
+        );
+
+        use wgpu::CurrentSurfaceTexture as Cst;
+        let frame = match self.surface.get_current_texture() {
+            Cst::Success(t) | Cst::Suboptimal(t) => t,
+            Cst::Outdated | Cst::Lost => {
+                // Reconfigure and drop this frame; the next one presents.
+                self.surface.configure(&self.device, &self.config);
+                return;
+            }
+            other => {
+                tracing::warn!(?other, "milkdrop gpu: dropped frame");
+                return;
+            }
+        };
+        let sview = frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+
+        let mkbuf = |conv: &Converted, label: &str| -> Option<wgpu::Buffer> {
+            (!conv.verts.is_empty()).then(|| {
+                self.device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some(label),
+                        contents: bytemuck::cast_slice(&conv.verts),
+                        usage: wgpu::BufferUsages::VERTEX,
+                    })
+            })
+        };
+        let pre_conv = geom::convert(pre, w as usize, h as usize);
+        let post_conv = geom::convert(post, w as usize, h as usize);
+        let pre_buf = mkbuf(&pre_conv, "milk pre verts");
+        let post_buf = mkbuf(&post_conv, "milk post verts");
+
+        let (src, dst) = (self.cur, 1 - self.cur);
+        let mut enc = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("milk frame"),
+            });
+
+        // 1. Motion vectors onto the feedback source.
+        if let Some(buf) = &pre_buf {
+            self.geom_passes(&mut enc, &self.canvas[src], &pre_conv, buf);
+        }
+
+        // 2. Warp: sample canvas[src] into canvas[dst] with decay.
+        {
+            let warp_bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("milk warp bind"),
+                layout: &self.warp_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&self.canvas[src].view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(if plan.warp.wrap {
+                            &self.sampler_repeat
+                        } else {
+                            &self.sampler_clamp
+                        }),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: self.warp_ubuf.as_entire_binding(),
+                    },
+                ],
+            });
+            let mut rpass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("milk warp"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.canvas[dst].view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            rpass.set_pipeline(&self.warp_pipe);
+            rpass.set_bind_group(0, &warp_bind, &[]);
+            rpass.set_vertex_buffer(0, self.warp_vbuf.slice(..));
+            rpass.set_index_buffer(self.warp_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+            rpass.draw_indexed(0..self.warp_index_count, 0, 0..1);
+        }
+
+        // 3. Shapes/waves/borders on the warped frame.
+        if let Some(buf) = &post_buf {
+            self.geom_passes(&mut enc, &self.canvas[dst], &post_conv, buf);
+        }
+
+        // 4. Composite (echo/gamma/filters/dim) to the surface + overlay.
+        {
+            let comp_bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("milk comp bind"),
+                layout: &self.comp_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&self.canvas[dst].view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler_clamp),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: self.comp_ubuf.as_entire_binding(),
+                    },
+                ],
+            });
+            let overlay_bind = overlay.map(|px| self.upload_overlay(px));
+            let mut rpass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("milk comp"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &sview,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            rpass.set_pipeline(&self.comp_pipe);
+            rpass.set_bind_group(0, &comp_bind, &[]);
+            rpass.draw(0..3, 0..1);
+            if let Some(bind) = &overlay_bind {
+                rpass.set_pipeline(&self.overlay_pipe);
+                rpass.set_bind_group(0, bind, &[]);
+                rpass.draw(0..3, 0..1);
+            }
+        }
+
+        self.queue.submit([enc.finish()]);
+        frame.present();
+        self.cur = dst;
+    }
+
+    /// Upload the picker scratch (`0x00RRGGBB`, zero = transparent) into the
+    /// overlay texture and return its bind group.
+    fn upload_overlay(&mut self, px: &[u32]) -> wgpu::BindGroup {
+        let (w, h) = (self.config.width, self.config.height);
+        if self.overlay_tex.is_none() {
+            self.overlay_tex = Some(make_canvas(&self.device, w, h, "milk overlay"));
+        }
+        let tex = self.overlay_tex.as_ref().unwrap();
+        let n = (w as usize) * (h as usize);
+        let mut bytes = vec![0u8; n * 4];
+        for (i, &p) in px.iter().take(n).enumerate() {
+            if p != 0 {
+                bytes[i * 4] = (p >> 16) as u8;
+                bytes[i * 4 + 1] = (p >> 8) as u8;
+                bytes[i * 4 + 2] = p as u8;
+                bytes[i * 4 + 3] = 255;
+            }
+        }
+        self.queue.write_texture(
+            tex.tex.as_image_copy(),
+            &bytes,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4 * w),
+                rows_per_image: Some(h),
+            },
+            tex.tex.size(),
+        );
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("milk overlay bind"),
+            layout: &self.tex_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&tex.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler_clamp),
+                },
+            ],
+        })
+    }
+}
+
+/// The fShader corner colors (BL, BR, TL, TR) — the CPU composite's shade
+/// block, all-ones when inactive.
+fn shade_corners(shader: f64, time: f64) -> [[f32; 4]; 4] {
+    let mut s = [[1.0f32; 4]; 4];
+    if shader <= 0.001 {
+        return s;
+    }
+    for (i, sh) in s.iter_mut().enumerate() {
+        let i = i as f64;
+        sh[0] = (0.6 + 0.3 * (time * 30.0 * 0.0143 + 3.0 + i * 21.0).sin()) as f32;
+        sh[1] = (0.6 + 0.3 * (time * 30.0 * 0.0107 + 1.0 + i * 13.0).sin()) as f32;
+        sh[2] = (0.6 + 0.3 * (time * 30.0 * 0.0129 + 6.0 + i * 9.0).sin()) as f32;
+        let max = sh[0].max(sh[1]).max(sh[2]);
+        for k in sh.iter_mut().take(3) {
+            *k /= max;
+            *k = 0.5 + 0.5 * *k;
+            *k = *k * shader as f32 + (1.0 - shader as f32);
+        }
+    }
+    s
+}

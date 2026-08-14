@@ -17,6 +17,11 @@ eel = { workspace = true }
 raw-window-handle = { workspace = true }
 softbuffer = { workspace = true }
 tracing = { workspace = true }
+# GPU path: MilkDrop 2 shaders need per-pixel programs; the MD1 pipeline runs
+# on the same wgpu backbone (CPU/softbuffer stays as the fallback backend).
+wgpu = "29.0.3"
+pollster = "0.4.0"
+bytemuck = { version = "1.25.0", features = ["derive"] }
 
 [lints]
 workspace = true

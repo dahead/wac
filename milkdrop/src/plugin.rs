@@ -16,6 +16,7 @@ use softbuffer::{Context, Surface};
 use vis_api::{VisData, VisInput, VisPlugin};
 
 use crate::engine::{self, MilkEngine};
+use crate::gpu::GpuRenderer;
 use crate::{preset, seed};
 
 /// Owns a [`RawWindowHandle`] and hands out borrowed [`WindowHandle`]s. Valid
@@ -40,7 +41,11 @@ impl HasDisplayHandle for DispWrap {
 /// The MilkDrop visualization plugin.
 pub struct MilkPlugin {
     engine: MilkEngine,
-    // `_context` must outlive `surface`; both are dropped together in `quit`.
+    /// The wgpu backend (preferred; needed for MilkDrop 2 shaders).
+    gpu: Option<GpuRenderer>,
+    /// Reused scratch the picker overlay is drawn into on the GPU path.
+    overlay_scratch: Vec<u32>,
+    // CPU fallback: `_context` must outlive `surface`; both drop in `quit`.
     surface: Option<Surface<DispWrap, WinWrap>>,
     _context: Option<Context<DispWrap>>,
     presets_dir: PathBuf,
@@ -78,6 +83,8 @@ impl MilkPlugin {
     pub fn new() -> Self {
         Self {
             engine: MilkEngine::new(1, 1),
+            gpu: None,
+            overlay_scratch: Vec::new(),
             surface: None,
             _context: None,
             presets_dir: default_presets_dir(),
@@ -210,19 +217,29 @@ impl VisPlugin for MilkPlugin {
         if !self.preset_names.is_empty() {
             self.load_index(0, 0.0);
         }
-        match Context::new(DispWrap(display)) {
-            Ok(ctx) => match Surface::new(&ctx, WinWrap(window)) {
-                Ok(mut surf) => {
-                    let _ = surf.resize(
-                        NonZeroU32::new(self.w).unwrap(),
-                        NonZeroU32::new(self.h).unwrap(),
-                    );
-                    self.surface = Some(surf);
-                    self._context = Some(ctx);
-                }
-                Err(e) => tracing::error!("milkdrop: softbuffer surface: {e}"),
-            },
-            Err(e) => tracing::error!("milkdrop: softbuffer context: {e}"),
+        // Prefer the GPU backend (required for MilkDrop 2 shaders); fall back
+        // to softbuffer when no adapter/surface exists or WAC_MILK_NOGPU=1.
+        if std::env::var_os("WAC_MILK_NOGPU").is_none() {
+            match GpuRenderer::new(window, display, self.w, self.h) {
+                Ok(gpu) => self.gpu = Some(gpu),
+                Err(e) => tracing::warn!("milkdrop: gpu init failed ({e}); using CPU"),
+            }
+        }
+        if self.gpu.is_none() {
+            match Context::new(DispWrap(display)) {
+                Ok(ctx) => match Surface::new(&ctx, WinWrap(window)) {
+                    Ok(mut surf) => {
+                        let _ = surf.resize(
+                            NonZeroU32::new(self.w).unwrap(),
+                            NonZeroU32::new(self.h).unwrap(),
+                        );
+                        self.surface = Some(surf);
+                        self._context = Some(ctx);
+                    }
+                    Err(e) => tracing::error!("milkdrop: softbuffer surface: {e}"),
+                },
+                Err(e) => tracing::error!("milkdrop: softbuffer context: {e}"),
+            }
         }
         self.last = Instant::now();
     }
@@ -231,6 +248,9 @@ impl VisPlugin for MilkPlugin {
         self.w = width.max(1);
         self.h = height.max(1);
         self.engine.resize(self.w as usize, self.h as usize);
+        if let Some(gpu) = &mut self.gpu {
+            gpu.resize(self.w, self.h);
+        }
         if let Some(surf) = &mut self.surface {
             let _ = surf.resize(
                 NonZeroU32::new(self.w).unwrap(),
@@ -252,6 +272,27 @@ impl VisPlugin for MilkPlugin {
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f64().min(0.1);
         self.last = now;
+        if let Some(gpu) = &mut self.gpu {
+            let plan = self.engine.plan(data, dt);
+            let overlay = self.picker_open.then(|| {
+                let n = (self.w as usize) * (self.h as usize);
+                self.overlay_scratch.clear();
+                self.overlay_scratch.resize(n, 0);
+                vis_api::overlay::draw_picker(
+                    &mut self.overlay_scratch,
+                    self.w as usize,
+                    self.h as usize,
+                    &self.preset_names,
+                    self.picker_sel,
+                    self.current,
+                    ".milk",
+                );
+                self.overlay_scratch.as_slice()
+            });
+            let (pre, post) = self.engine.lists();
+            gpu.render(&plan, pre, post, overlay);
+            return;
+        }
         let pixels = self.engine.render(data, dt);
         if let Some(surf) = &mut self.surface
             && let Ok(mut buf) = surf.buffer_mut()
@@ -333,8 +374,9 @@ impl VisPlugin for MilkPlugin {
     }
 
     fn quit(&mut self) {
-        // Drop the surface (and its borrowed window handle) before the host
-        // destroys the window.
+        // Drop the surfaces (and their borrowed window handles) before the
+        // host destroys the window.
+        self.gpu = None;
         self.surface = None;
         self._context = None;
     }

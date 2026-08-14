@@ -26,6 +26,7 @@ pub mod custom_wave;
 pub mod draw;
 pub mod engine;
 pub mod fft;
+pub mod gpu;
 pub mod motion;
 pub mod plugin;
 pub mod preset;

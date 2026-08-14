@@ -21,7 +21,7 @@ use crate::motion;
 use crate::preset::MilkPreset;
 use crate::runtime::PresetRuntime;
 use crate::sound::Sound;
-use crate::warp::{self, MESH_X, MESH_Y, WarpParams};
+use crate::warp::{self, MESH_X, MESH_Y, UvGrid, WarpParams};
 use crate::wave::{self, WaveParams};
 
 /// `fBlendTimeAuto` — soft-cut length for timed switches.
@@ -215,8 +215,26 @@ impl MilkEngine {
         }
     }
 
-    /// Render one frame; returns the presented pixels (`w*h`, `0x00RRGGBB`).
+    /// Render one frame on the CPU backend; returns the presented pixels
+    /// (`w*h`, `0x00RRGGBB`).
     pub fn render(&mut self, data: &VisData, dt: f64) -> &[u32] {
+        let plan = self.plan(data, dt);
+        self.execute_cpu(&plan);
+        &self.out
+    }
+
+    /// The geometry lists built by the latest [`plan`](Self::plan): drawn
+    /// onto the pre-warp frame (motion vectors) and the warped frame
+    /// (shapes/waves/borders) respectively.
+    pub fn lists(&self) -> (&DrawList, &DrawList) {
+        (&self.pre_list, &self.post_list)
+    }
+
+    /// Advance one frame — sound analysis, timers, per-frame equations, the
+    /// warp mesh, and the geometry draw lists — without rasterizing
+    /// anything. The returned plan plus [`lists`](Self::lists) is everything
+    /// a backend needs to draw the frame.
+    pub fn plan(&mut self, data: &VisData, dt: f64) -> FramePlan {
         let dt = dt.clamp(1.0 / 1000.0, 0.1);
         self.time += dt;
         self.frame_count += 1;
@@ -312,8 +330,6 @@ impl MilkEngine {
                 a: vars.get_named("mv_a"),
             },
         );
-        draw::render_cpu(&mut self.prev, self.w, self.h, &self.pre_list);
-        warp::rasterize(&self.prev, &mut self.next, self.w, self.h, &uvs, &wp);
         self.post_list.clear();
 
         // Custom shapes first, then custom waves (the original draws shapes
@@ -437,7 +453,6 @@ impl MilkEngine {
                 ),
             },
         );
-        draw::render_cpu(&mut self.next, self.w, self.h, &self.post_list);
 
         // Final composite (ShowToUser): video echo + gamma + post filters.
         // The un-echoed, un-gamma'd frame is what feeds back. When the two
@@ -470,11 +485,38 @@ impl MilkEngine {
             shader: self.blended_scalar("fshader", 0.0),
             time: self.time,
         };
-        composite::run(&self.next, &mut self.out, self.w, self.h, &cp);
-
-        std::mem::swap(&mut self.prev, &mut self.next);
-        &self.out
+        FramePlan {
+            uvs,
+            warp: wp,
+            comp: cp,
+        }
     }
+
+    /// Execute a plan on the software backend: rasterize the geometry lists,
+    /// warp, composite into `out`, and advance the feedback swap.
+    pub fn execute_cpu(&mut self, plan: &FramePlan) {
+        draw::render_cpu(&mut self.prev, self.w, self.h, &self.pre_list);
+        warp::rasterize(
+            &self.prev,
+            &mut self.next,
+            self.w,
+            self.h,
+            &plan.uvs,
+            &plan.warp,
+        );
+        draw::render_cpu(&mut self.next, self.w, self.h, &self.post_list);
+        composite::run(&self.next, &mut self.out, self.w, self.h, &plan.comp);
+        std::mem::swap(&mut self.prev, &mut self.next);
+    }
+}
+
+/// One planned frame: the blended warp-mesh UVs plus the warp and composite
+/// parameters. The geometry lives in the engine ([`MilkEngine::lists`]).
+#[derive(Debug)]
+pub struct FramePlan {
+    pub uvs: Box<UvGrid>,
+    pub warp: WarpParams,
+    pub comp: composite::Params,
 }
 
 /// Aspect factors from the framebuffer size — the long axis gets 1.0.
