@@ -101,8 +101,12 @@ cycling (`←`/`→`/`r`). Remaining, roughly in fidelity-impact order:
   is now global (not per-preset) and `progress` tracks the real
   load→next-switch window. New modules: `blend.rs`, `runtime.rs`
   (`PresetRuntime`), `border.rs` (split from `wave.rs`).
-- **On-screen preset picker.** The AVS plugin has one (Tab); needs a shared or
-  copied bitmap font.
+- ~~On-screen preset picker.~~ Done: the 8×8 font and the picker-overlay
+  drawing moved from `avs` into shared `vis-api::font`/`vis_api::overlay`
+  modules (statically linked — not part of the plugin ABI, no version bump),
+  and MilkDrop wires the same Tab/↑/↓/Enter/Esc handling as AVS. Picker loads
+  use the 1.7s user soft-cut blend; auto-switch cuts are deferred (stay queued
+  in the engine) while the picker is open so the list doesn't shift mid-browse.
 - **Host-side plugin picker.** With two vis plugins installed, the host
   activates the alphabetically-first (`libavs.so`). No UI to switch at runtime
   yet — needs a settings-panel row or vis-window key.

@@ -19,7 +19,7 @@ pub use eel;
 pub mod effect;
 pub mod effects;
 pub mod engine;
-pub mod font;
+pub use vis_api::font;
 pub mod framebuffer;
 pub mod plugin;
 pub mod preset;

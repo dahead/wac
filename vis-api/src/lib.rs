@@ -18,6 +18,9 @@
 
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 
+pub mod font;
+pub mod overlay;
+
 /// ABI version of this plugin boundary. The host refuses to load a plugin
 /// whose compiled-in version differs (or that exports no version symbol at
 /// all — pre-versioning builds), because a vtable mismatch is a guaranteed

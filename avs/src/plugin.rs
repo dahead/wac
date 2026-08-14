@@ -15,7 +15,7 @@ use softbuffer::{Context, Surface};
 use vis_api::{VisData, VisInput, VisPlugin};
 
 use crate::engine::AvsEngine;
-use crate::{font, preset, seed};
+use crate::{preset, seed};
 
 /// Owns a [`RawWindowHandle`] and hands out borrowed [`WindowHandle`]s. Valid
 /// only while the host's window lives — guaranteed by the [`VisPlugin`] contract.
@@ -241,13 +241,14 @@ impl VisPlugin for AvsPlugin {
             let n = buf.len().min(pixels.len());
             buf[..n].copy_from_slice(&pixels[..n]);
             if self.picker_open {
-                draw_picker(
+                vis_api::overlay::draw_picker(
                     &mut buf,
                     self.w as usize,
                     self.h as usize,
                     &self.preset_names,
                     self.picker_sel,
                     self.current,
+                    ".avs",
                 );
             }
             let _ = buf.present();
@@ -313,103 +314,6 @@ impl VisPlugin for AvsPlugin {
         // destroys the window.
         self.surface = None;
         self._context = None;
-    }
-}
-
-/// Scale each channel of a `0x00RRGGBB` pixel by `factor` in `0.0..=1.0`.
-fn dim(p: u32, factor: f32) -> u32 {
-    let r = ((p >> 16 & 0xff) as f32 * factor) as u32;
-    let g = ((p >> 8 & 0xff) as f32 * factor) as u32;
-    let b = ((p & 0xff) as f32 * factor) as u32;
-    (r << 16) | (g << 8) | b
-}
-
-/// Fill an axis-aligned rectangle (clipped to the buffer) with `color`.
-#[allow(clippy::too_many_arguments)]
-fn fill_rect(buf: &mut [u32], w: usize, h: usize, x: i32, y: i32, rw: i32, rh: i32, color: u32) {
-    for yy in y.max(0)..(y + rh).min(h as i32) {
-        for xx in x.max(0)..(x + rw).min(w as i32) {
-            buf[yy as usize * w + xx as usize] = color;
-        }
-    }
-}
-
-/// Draw the preset-picker overlay over the rendered frame: dim the background,
-/// then list the preset names with the highlighted (`sel`) row and a marker on
-/// the currently loaded (`current`) preset.
-fn draw_picker(
-    buf: &mut [u32],
-    w: usize,
-    h: usize,
-    names: &[String],
-    sel: usize,
-    current: Option<usize>,
-) {
-    // Dim the live frame so the text reads clearly.
-    for p in buf.iter_mut() {
-        *p = dim(*p, 0.30);
-    }
-
-    let scale = 2usize;
-    let row_h = (font::GLYPH_H * scale + 6) as i32;
-    let pad = 14i32;
-    let x0 = pad;
-    let mut y = pad;
-
-    font::draw_text(buf, w, h, x0, y, "PRESETS", 0x00FF_FFFF, scale);
-    font::draw_text(
-        buf,
-        w,
-        h,
-        x0,
-        y + row_h,
-        "up/down select  enter load  <- -> cycle  tab close",
-        0x0080_8080,
-        1,
-    );
-    y += row_h + row_h;
-
-    if names.is_empty() {
-        font::draw_text(buf, w, h, x0, y, "(no presets found)", 0x00C0_C0C0, scale);
-        return;
-    }
-
-    // Window the list so `sel` stays visible if it ever exceeds the height.
-    let visible = (((h as i32 - y) / row_h).max(1)) as usize;
-    let first = sel.saturating_sub(visible.saturating_sub(1) / 2);
-    let first = first.min(names.len().saturating_sub(visible));
-
-    for (row, (i, name)) in names
-        .iter()
-        .enumerate()
-        .skip(first)
-        .take(visible)
-        .enumerate()
-    {
-        let ry = y + row as i32 * row_h;
-        if i == sel {
-            fill_rect(
-                buf,
-                w,
-                h,
-                x0 - 6,
-                ry - 3,
-                (w as i32 - 2 * x0 + 12).max(0),
-                row_h,
-                0x0028_3848,
-            );
-        }
-        let label = name.strip_suffix(".avs").unwrap_or(name);
-        let loaded = Some(i) == current;
-        let prefix = if loaded { "> " } else { "  " };
-        let color = if i == sel {
-            0x00FF_FFFF
-        } else if loaded {
-            0x0060_FF90
-        } else {
-            0x00B0_B0B0
-        };
-        font::draw_text(buf, w, h, x0, ry, &format!("{prefix}{label}"), color, scale);
     }
 }
 

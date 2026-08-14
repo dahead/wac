@@ -1,7 +1,12 @@
-//! A tiny embedded 8×8 bitmap font for the on-screen preset picker overlay. The
-//! `avs` plugin owns its own CPU framebuffer (no access to wac's skin font), so
-//! it carries its own glyphs. This is the public-domain `font8x8_basic` table
-//! (printable ASCII `0x20..=0x7F`); each glyph is 8 rows, bit 0 = leftmost pixel.
+//! A tiny embedded 8×8 bitmap font for plugin-side text (the on-screen preset
+//! picker overlay, AVS's Text effect). Vis plugins own their own CPU
+//! framebuffers with no access to wac's skin font, so the glyphs live here
+//! where every plugin can statically link them. This is the public-domain
+//! `font8x8_basic` table (printable ASCII `0x20..=0x7F`); each glyph is 8 rows,
+//! bit 0 = leftmost pixel.
+//!
+//! Plain Rust compiled into each plugin — **not** part of the plugin ABI, so
+//! changes here don't require a [`VIS_ABI_VERSION`](crate::VIS_ABI_VERSION) bump.
 
 /// Glyphs for ASCII `0x20` (space) through `0x7F`. Index with `c - 0x20`.
 #[rustfmt::skip]

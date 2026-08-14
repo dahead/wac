@@ -1,7 +1,8 @@
 //! The wac visualization-plugin entry point: a [`MilkPlugin`] implementing
 //! [`vis_api::VisPlugin`], presenting the engine's framebuffer through a
 //! `softbuffer` surface over the host-provided window (same shape as the AVS
-//! plugin, minus the on-screen picker — preset cycling only, for now).
+//! plugin, including the Tab on-screen preset picker — picker loads use the
+//! user soft-cut blend, so choosing a preset crossfades like a manual cycle).
 
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -47,6 +48,10 @@ pub struct MilkPlugin {
     preset_names: Vec<String>,
     /// Index into `preset_names` of the loaded preset, if any.
     current: Option<usize>,
+    /// Whether the on-screen picker overlay is showing.
+    picker_open: bool,
+    /// Highlighted row in the picker.
+    picker_sel: usize,
     /// xorshift64 state for `Random` (perturbed by wall-clock on `init`).
     rng: u64,
     w: u32,
@@ -78,6 +83,8 @@ impl MilkPlugin {
             presets_dir: default_presets_dir(),
             preset_names: Vec::new(),
             current: None,
+            picker_open: false,
+            picker_sel: 0,
             rng: 0x2545_F491_4F6C_DD1D,
             w: 1,
             h: 1,
@@ -234,8 +241,12 @@ impl VisPlugin for MilkPlugin {
 
     fn render(&mut self, data: &VisData) {
         // The engine requests timed/hard cuts; the load happens here (the
-        // presets live on disk).
-        if let Some(blend_time) = self.engine.take_pending_cut() {
+        // presets live on disk). Deferred while the picker is open so the
+        // list doesn't shift under the user — the cut stays queued in the
+        // engine and fires when the picker closes.
+        if !self.picker_open
+            && let Some(blend_time) = self.engine.take_pending_cut()
+        {
             self.random(blend_time);
         }
         let now = Instant::now();
@@ -247,6 +258,17 @@ impl VisPlugin for MilkPlugin {
         {
             let n = buf.len().min(pixels.len());
             buf[..n].copy_from_slice(&pixels[..n]);
+            if self.picker_open {
+                vis_api::overlay::draw_picker(
+                    &mut buf,
+                    self.w as usize,
+                    self.h as usize,
+                    &self.preset_names,
+                    self.picker_sel,
+                    self.current,
+                    ".milk",
+                );
+            }
             let _ = buf.present();
         }
     }
@@ -276,13 +298,34 @@ impl VisPlugin for MilkPlugin {
     }
 
     fn input(&mut self, ev: VisInput) {
+        let n = self.preset_names.len();
         match ev {
             VisInput::Next => self.cycle(1),
             VisInput::Prev => self.cycle(-1),
             VisInput::Random => self.random(engine::BLEND_TIME_USER),
-            // No on-screen picker yet.
+            VisInput::TogglePicker => {
+                self.picker_open = !self.picker_open;
+                if self.picker_open {
+                    self.picker_sel = self.current.unwrap_or(0).min(n.saturating_sub(1));
+                }
+            }
+            VisInput::NavUp if self.picker_open && n > 0 => {
+                self.picker_sel = (self.picker_sel + n - 1) % n;
+            }
+            VisInput::NavDown if self.picker_open && n > 0 => {
+                self.picker_sel = (self.picker_sel + 1) % n;
+            }
+            VisInput::Confirm if self.picker_open => {
+                self.load_index(self.picker_sel, engine::BLEND_TIME_USER);
+                self.picker_open = false;
+            }
+            VisInput::Cancel => self.picker_open = false,
             _ => {}
         }
+    }
+
+    fn picker_open(&self) -> bool {
+        self.picker_open
     }
 
     fn current_preset(&self) -> Option<String> {
