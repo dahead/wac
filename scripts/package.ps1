@@ -90,7 +90,9 @@ $sums = 'dist\SHA256SUMS'
 $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
 $lines = @()
 if (Test-Path $sums) {
-    $lines = Get-Content $sums | Where-Object { $_ -notmatch [regex]::Escape("$name.zip") + '$' }
+    # @(...) matters: a single-line SHA256SUMS makes Get-Content return one
+    # String, and `+=` would then concatenate instead of appending an element.
+    $lines = @(Get-Content $sums | Where-Object { $_ -notmatch [regex]::Escape("$name.zip") + '$' })
 }
 $lines += "$hash  $name.zip"
 # LF-only, sorted by file name — matches what sha256sum writes on Linux/macOS.
