@@ -45,14 +45,26 @@ is polish, fidelity, or platform follow-up.
   windows both open (`k`) with the configured plugin; 4 global media-key
   hotkeys register; and single-instance works — a second launch forwards its
   file over the named pipe and exits 0 while the primary enqueues it.
-  **Skin hot-swap (`s`) works** — tested by hand at the VM console, four clean
-  swaps between `cyber.wsz` and `wac.wsz`, which also confirms live keyboard
-  input reaches the main window.
-  **Still open** (needs a human at the machine): menus/flyouts, the remaining
-  keyboard shortcuts, `Ctrl+D`, shade modes, drag + snap-dock interaction,
-  playlist drag-resize, vis fullscreen/Tab picker, and anything audible. Note both vis
-  canvases render black on the VM because it has no audio device (silence →
-  no waveform); that is consistent but unconfirmed until tested with sound.
+  Confirmed by hand at the machine: **skin hot-swap** (`s`, four clean swaps
+  between `cyber.wsz` and `wac.wsz` — which also proves live keyboard input
+  reaches the main window), **`Ctrl+D` double size**, and **MilkDrop rendering
+  live**. (Both vis canvases render black on the *VM* only because it has no
+  audio device — silence means no waveform, not a rendering fault.)
+  **Still open** (needs a human at the machine):
+  - Menus: the main Options menu and the playlist ADD/REM/SEL/MISC/LIST
+    flyouts, incl. ↑/↓/Enter/Esc keyboard nav.
+  - Remaining keyboard shortcuts: `x`/`c`/`v`/`b`/`z` transport, `r` repeat,
+    `j` jump-to-track, `k` vis toggle.
+  - Window interaction: dragging, **snap/dock** (Windows is one of the few
+    platforms where this is live — inert under Wayland), playlist drag-resize,
+    and both shade modes.
+  - Vis window: double-click fullscreen, Esc-to-leave-then-close, the `Tab`
+    preset picker, and `←`/`→`/`r`/Space/`y`/`u` preset cycling.
+  - Audio-dependent paths: EQ + presets, the ~16 DSP plugins, ReplayGain,
+    crossfade/fade, output-device selection, and the media keys actually
+    driving playback (registration alone is verified).
+  - Playlist operations: add/remove/sort/crop, multi-select, drag-reorder,
+    `.m3u` save/load, and the title-format presets.
 - **Windows install/uninstall scripts.** `scripts/install.ps1` /
   `uninstall.ps1` (Start-menu shortcut + deploy `avs.dll`/presets), to match the
   Linux `install.sh`/`uninstall.sh`. The release zip is portable (run in place),
