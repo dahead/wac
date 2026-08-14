@@ -27,7 +27,7 @@ pub struct CustomShape {
     bass_att: VarRef,
     mid_att: VarRef,
     treb_att: VarRef,
-    q: [VarRef; 8],
+    q: [VarRef; 32],
     t: [VarRef; 8],
     // Per-frame I/O.
     x: VarRef,

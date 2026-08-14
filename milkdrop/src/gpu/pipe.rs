@@ -158,7 +158,10 @@ fn vs_main(@builtin(vertex_index) i: u32) -> VOut {
 
 @fragment
 fn fs_main(in: VOut) -> @location(0) vec4f {
-    return textureSampleLevel(t, s, in.uv, 0.0);
+    // Premultiplied output: overlay content replaces, empty pixels darken
+    // the frame to 30% (the picker's background dim), in one pass.
+    let c = textureSampleLevel(t, s, in.uv, 0.0);
+    return vec4f(c.rgb * c.a, max(c.a, 0.70));
 }
 "#;
 
@@ -210,6 +213,19 @@ pub fn blend_state(additive: bool) -> wgpu::BlendState {
     let comp = wgpu::BlendComponent {
         src_factor: wgpu::BlendFactor::SrcAlpha,
         dst_factor: dst,
+        operation: wgpu::BlendOperation::Add,
+    };
+    wgpu::BlendState {
+        color: comp,
+        alpha: comp,
+    }
+}
+
+/// Premultiplied-alpha over (the overlay pass).
+pub fn blend_premultiplied() -> wgpu::BlendState {
+    let comp = wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
         operation: wgpu::BlendOperation::Add,
     };
     wgpu::BlendState {

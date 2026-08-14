@@ -9,6 +9,9 @@
 //! no adapter/surface is available (or `WAC_MILK_NOGPU=1`).
 
 pub mod geom;
+pub mod md2;
+pub mod md2_wgsl;
+pub mod noise;
 pub mod pipe;
 
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
@@ -26,7 +29,7 @@ struct WarpVert {
     uv: [f32; 2],
 }
 
-const WARP_VERT_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+pub(crate) const WARP_VERT_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
     array_stride: std::mem::size_of::<WarpVert>() as wgpu::BufferAddress,
     step_mode: wgpu::VertexStepMode::Vertex,
     attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2],
@@ -112,6 +115,8 @@ pub struct GpuRenderer {
     comp_ubuf: wgpu::Buffer,
     overlay_pipe: wgpu::RenderPipeline,
     overlay_tex: Option<Canvas>,
+    /// MilkDrop 2 shader resources (noise, blur pyramid, pipeline cache).
+    md2: md2::Md2Gpu,
 }
 
 impl std::fmt::Debug for GpuRenderer {
@@ -277,7 +282,7 @@ impl GpuRenderer {
                 vertex_layouts: &[],
                 topology: TriangleList,
                 format,
-                blend: Some(pipe::blend_state(false)),
+                blend: Some(pipe::blend_premultiplied()),
             },
         );
 
@@ -318,6 +323,7 @@ impl GpuRenderer {
             make_canvas(&device, config.width, config.height, "milk canvas 1"),
         ];
         let snap = make_canvas(&device, config.width, config.height, "milk snap");
+        let md2 = md2::Md2Gpu::new(&device, &queue, format, config.width, config.height);
 
         Ok(Self {
             device,
@@ -344,6 +350,7 @@ impl GpuRenderer {
             comp_ubuf,
             overlay_pipe,
             overlay_tex: None,
+            md2,
         })
     }
 
@@ -357,6 +364,8 @@ impl GpuRenderer {
         ];
         self.snap = make_canvas(&self.device, w, h, "milk snap");
         self.overlay_tex = None;
+        self.md2
+            .resize(&self.device, self.config.width, self.config.height);
     }
 
     /// Run the geometry steps onto `target` (Load), copying `target` into
@@ -502,7 +511,7 @@ impl GpuRenderer {
                 echo_orient: cp.echo_orient.rem_euclid(4) as f32,
                 gamma: cp.gamma.max(0.0) as f32,
                 flags,
-                dim: if overlay.is_some() { 0.30 } else { 1.0 },
+                dim: 1.0,
                 _p0: 0.0,
                 _p1: 0.0,
             }),
@@ -540,6 +549,21 @@ impl GpuRenderer {
         let pre_buf = mkbuf(&pre_conv, "milk pre verts");
         let post_buf = mkbuf(&post_conv, "milk post verts");
 
+        // MilkDrop 2 preset shaders: translate/compile (cached per preset)
+        // and fill the shared uniform. Either stage falls back to the fixed
+        // MD1 pass when unavailable.
+        let (md2_warp, md2_comp) = match &plan.md2 {
+            Some(f) => {
+                let (has_warp, has_comp) = self.md2.ensure_pipelines(&self.device, f);
+                if has_warp || has_comp {
+                    self.md2
+                        .write_uniform(&self.queue, f, w, h, shade_corners_raw(f.time_global));
+                }
+                (has_warp, has_comp)
+            }
+            None => (false, false),
+        };
+
         let (src, dst) = (self.cur, 1 - self.cur);
         let mut enc = self
             .device
@@ -552,8 +576,37 @@ impl GpuRenderer {
             self.geom_passes(&mut enc, &self.canvas[src], &pre_conv, buf);
         }
 
-        // 2. Warp: sample canvas[src] into canvas[dst] with decay.
-        {
+        // 2. Warp: sample canvas[src] into canvas[dst] — the MD2 warp
+        // shader when the preset has one, else the fixed decay resample.
+        if md2_warp {
+            let bind = self.md2.bind_group(
+                &self.device,
+                &self.canvas[src].view,
+                &self.sampler_clamp,
+                &self.sampler_repeat,
+            );
+            let mut rpass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("md2 warp"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.canvas[dst].view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            rpass.set_pipeline(self.md2.warp_pipeline().expect("checked above"));
+            rpass.set_bind_group(0, &bind, &[]);
+            rpass.set_vertex_buffer(0, self.warp_vbuf.slice(..));
+            rpass.set_index_buffer(self.warp_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+            rpass.draw_indexed(0..self.warp_index_count, 0, 0..1);
+        } else {
             let warp_bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("milk warp bind"),
                 layout: &self.warp_bgl,
@@ -604,7 +657,25 @@ impl GpuRenderer {
             self.geom_passes(&mut enc, &self.canvas[dst], &post_conv, buf);
         }
 
-        // 4. Composite (echo/gamma/filters/dim) to the surface + overlay.
+        // 3b. Blur pyramid (MD2): blur the finished frame for GetBlur1..3.
+        if let Some(f) = &plan.md2
+            && (md2_warp || md2_comp)
+            && f.preset.blur_levels > 0
+        {
+            self.md2.blur_passes(
+                &self.device,
+                &self.queue,
+                &mut enc,
+                &self.canvas[dst].view,
+                (w, h),
+                &self.sampler_clamp,
+                f,
+                f.preset.blur_levels,
+            );
+        }
+
+        // 4. Composite to the surface (+ overlay): the MD2 comp shader when
+        // the preset has one, else the fixed echo/gamma/filters pass.
         {
             let comp_bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("milk comp bind"),
@@ -624,6 +695,14 @@ impl GpuRenderer {
                     },
                 ],
             });
+            let md2_comp_bind = md2_comp.then(|| {
+                self.md2.bind_group(
+                    &self.device,
+                    &self.canvas[dst].view,
+                    &self.sampler_clamp,
+                    &self.sampler_repeat,
+                )
+            });
             let overlay_bind = overlay.map(|px| self.upload_overlay(px));
             let mut rpass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("milk comp"),
@@ -641,8 +720,13 @@ impl GpuRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            rpass.set_pipeline(&self.comp_pipe);
-            rpass.set_bind_group(0, &comp_bind, &[]);
+            if let Some(bind) = &md2_comp_bind {
+                rpass.set_pipeline(self.md2.comp_pipeline().expect("checked above"));
+                rpass.set_bind_group(0, bind, &[]);
+            } else {
+                rpass.set_pipeline(&self.comp_pipe);
+                rpass.set_bind_group(0, &comp_bind, &[]);
+            }
             rpass.draw(0..3, 0..1);
             if let Some(bind) = &overlay_bind {
                 rpass.set_pipeline(&self.overlay_pipe);
@@ -699,6 +783,25 @@ impl GpuRenderer {
             ],
         })
     }
+}
+
+/// The MD2 comp hue corners — ShowToUser_Shaders' raw shade colors (the
+/// preset shader decides how much to apply).
+fn shade_corners_raw(time: f32) -> [[f32; 4]; 4] {
+    let time = time as f64;
+    let mut s = [[1.0f32; 4]; 4];
+    for (i, sh) in s.iter_mut().enumerate() {
+        let i = i as f64;
+        sh[0] = (0.6 + 0.3 * (time * 30.0 * 0.0143 + 3.0 + i * 21.0).sin()) as f32;
+        sh[1] = (0.6 + 0.3 * (time * 30.0 * 0.0107 + 1.0 + i * 13.0).sin()) as f32;
+        sh[2] = (0.6 + 0.3 * (time * 30.0 * 0.0129 + 6.0 + i * 9.0).sin()) as f32;
+        let max = sh[0].max(sh[1]).max(sh[2]);
+        for k in sh.iter_mut().take(3) {
+            *k /= max;
+            *k = 0.5 + 0.5 * *k;
+        }
+    }
+    s
 }
 
 /// The fShader corner colors (BL, BR, TL, TR) — the CPU composite's shade

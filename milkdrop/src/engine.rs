@@ -17,6 +17,7 @@ use crate::blend::{self, BlendPattern, BlendState, Rng};
 use crate::border::{self, Borders};
 use crate::composite;
 use crate::draw::{self, DrawList};
+use crate::md2::{self, Md2Frame};
 use crate::motion;
 use crate::preset::MilkPreset;
 use crate::runtime::PresetRuntime;
@@ -87,7 +88,9 @@ impl MilkEngine {
         let sound = Sound::default();
         let preset = crate::preset::parse(crate::seed::PRESETS[0].1);
         // The built-in preset is a compile-checked constant.
-        let cur = PresetRuntime::new(preset, &sound, 0.0).expect("bundled preset compiles");
+        let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+        let cur =
+            PresetRuntime::new(preset, &sound, 0.0, &mut rng).expect("bundled preset compiles");
         Self {
             w: w.max(1),
             h: h.max(1),
@@ -104,7 +107,7 @@ impl MilkEngine {
             pending_cut: None,
             hard_cuts_disabled: true,
             hard_cut_thresh: HARD_CUT_LOUDNESS_THRESH * 2.0,
-            rng: Rng(0x2545_F491_4F6C_DD1D),
+            rng,
             pre_list: DrawList::new(),
             post_list: DrawList::new(),
         }
@@ -145,7 +148,7 @@ impl MilkEngine {
         preset: MilkPreset,
         blend_time: f64,
     ) -> Result<(), String> {
-        let new_rt = PresetRuntime::new(preset, &self.sound, self.time)?;
+        let new_rt = PresetRuntime::new(preset, &self.sound, self.time, &mut self.rng)?;
         let old_rt = std::mem::replace(&mut self.cur, new_rt);
         if blend_time >= 0.001 {
             let (aspx, aspy) = aspect(self.w, self.h);
@@ -485,10 +488,58 @@ impl MilkEngine {
             shader: self.blended_scalar("fshader", 0.0),
             time: self.time,
         };
+        // MilkDrop 2 shader inputs (GPU backends only; None for MD1).
+        let md2 = self.cur.md2.as_ref().map(|m| {
+            let vars = &self.cur.vars;
+            let raw_min = [
+                vars.get_named("blur1_min") as f32,
+                vars.get_named("blur2_min") as f32,
+                vars.get_named("blur3_min") as f32,
+            ];
+            let raw_max = [
+                vars.get_named("blur1_max") as f32,
+                vars.get_named("blur2_max") as f32,
+                vars.get_named("blur3_max") as f32,
+            ];
+            let (blur_min, blur_max) = md2::safe_blur_min_max(raw_min, raw_max);
+            let mut q = [0f32; 32];
+            for (i, qv) in q.iter_mut().enumerate() {
+                *qv = vars.ctx.get(vars.q[i]) as f32;
+            }
+            let rot = md2::rot_matrices(m, self.time as f32, &mut self.rng);
+            let mut frand = || (self.rng.frand()) as f32;
+            let t_preset = self.time - self.preset_start_time;
+            Md2Frame {
+                preset: m.clone(),
+                q,
+                blur_min,
+                blur_max,
+                edge_darken: vars.get_named("blur1_edge_darken") as f32,
+                rand_frame: [frand(), frand(), frand(), frand()],
+                time_wrapped: (t_preset - (t_preset / 10000.0).floor() * 10000.0) as f32,
+                time_global: self.time as f32,
+                fps: fps as f32,
+                frame: self.frame_count as f32,
+                progress: progress as f32,
+                imm_rel: [
+                    self.sound.bass() as f32,
+                    self.sound.mid() as f32,
+                    self.sound.treb() as f32,
+                ],
+                avg_rel: [
+                    self.sound.bass_att() as f32,
+                    self.sound.mid_att() as f32,
+                    self.sound.treb_att() as f32,
+                ],
+                rot,
+            }
+        });
+
         FramePlan {
             uvs,
             warp: wp,
             comp: cp,
+            md2,
         }
     }
 
@@ -517,6 +568,8 @@ pub struct FramePlan {
     pub uvs: Box<UvGrid>,
     pub warp: WarpParams,
     pub comp: composite::Params,
+    /// MilkDrop 2 shader inputs (`None` for MD1 presets / CPU backends).
+    pub md2: Option<Md2Frame>,
 }
 
 /// Aspect factors from the framebuffer size — the long axis gets 1.0.

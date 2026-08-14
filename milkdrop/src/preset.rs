@@ -136,12 +136,34 @@ pub struct MilkPreset {
     pub waves: [WaveCode; MAX_CUSTOM],
     /// Custom shapes 0..3.
     pub shapes: [ShapeCode; MAX_CUSTOM],
+    /// MilkDrop 2 `warp_N=` HLSL block (empty for MD1 presets).
+    pub warp_shader: String,
+    /// MilkDrop 2 `comp_N=` HLSL block (empty for MD1 presets).
+    pub comp_shader: String,
 }
 
 impl MilkPreset {
     /// Scalar by (lowercase) key, or `default` when the preset omits it.
     pub fn get(&self, key: &str, default: f64) -> f64 {
         self.scalars.get(key).copied().unwrap_or(default)
+    }
+
+    /// The pixel-shader model the warp/comp shaders were written for:
+    /// `(warp, comp)`, 0 = fixed-function (MD1). The original's
+    /// version-keyed reading of `PSVERSION` / `PSVERSION_WARP/_COMP`.
+    pub fn ps_versions(&self) -> (i32, i32) {
+        let file_version = self.get("milkdrop_preset_version", 100.0) as i32;
+        if file_version < 200 {
+            (0, 0)
+        } else if file_version == 200 {
+            let v = self.get("psversion", 2.0) as i32;
+            (v, v)
+        } else {
+            (
+                self.get("psversion_warp", 2.0) as i32,
+                self.get("psversion_comp", 2.0) as i32,
+            )
+        }
     }
 }
 
@@ -179,6 +201,8 @@ pub fn parse(text: &str) -> MilkPreset {
     let mut init: Vec<(u32, &str)> = Vec::new();
     let mut frame: Vec<(u32, &str)> = Vec::new();
     let mut pixel: Vec<(u32, &str)> = Vec::new();
+    let mut warp: Vec<(u32, &str)> = Vec::new();
+    let mut comp: Vec<(u32, &str)> = Vec::new();
     // Custom-code lines: [slot][block] where block 0/1/2 = init/frame/point.
     let mut wave_code: [[Vec<(u32, &str)>; 3]; MAX_CUSTOM] = Default::default();
     let mut shape_code: [[Vec<(u32, &str)>; 3]; MAX_CUSTOM] = Default::default();
@@ -246,8 +270,16 @@ pub fn parse(text: &str) -> MilkPreset {
                     pixel.push((n, value));
                     continue;
                 }
-                // MilkDrop 2 shader blocks: not ported.
-                "warp" | "comp" => continue,
+                // MilkDrop 2 HLSL shader blocks (line text kept verbatim —
+                // the backtick prefix was already stripped above).
+                "warp" => {
+                    warp.push((n, code_val));
+                    continue;
+                }
+                "comp" => {
+                    comp.push((n, code_val));
+                    continue;
+                }
                 _ => {}
             }
         }
@@ -269,6 +301,18 @@ pub fn parse(text: &str) -> MilkPreset {
         }
         s
     };
+    // Shader text joins verbatim — no EEL semicolon patching.
+    let join_raw = |mut lines: Vec<(u32, &str)>| -> String {
+        lines.sort_by_key(|(n, _)| *n);
+        let mut s = String::new();
+        for (_, l) in lines {
+            s.push_str(l);
+            s.push('\n');
+        }
+        s
+    };
+    let warp_shader = join_raw(warp);
+    let comp_shader = join_raw(comp);
 
     for (i, blocks) in wave_code.into_iter().enumerate() {
         let [ci, cf, cp] = blocks;
@@ -289,6 +333,8 @@ pub fn parse(text: &str) -> MilkPreset {
         per_pixel: join(pixel),
         waves,
         shapes,
+        warp_shader,
+        comp_shader,
     }
 }
 

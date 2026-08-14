@@ -2,11 +2,15 @@
 //! custom wave/shape contexts. During a soft cut the engine runs *two* of
 //! these (the original's `m_pState` / `m_pOldState`) and blends the results.
 
+use std::sync::Arc;
+
 use eel::Program;
 use vis_api::VisData;
 
+use crate::blend::Rng;
 use crate::custom_shape::CustomShape;
 use crate::custom_wave::CustomWave;
+use crate::md2::Md2Preset;
 use crate::preset::MilkPreset;
 use crate::sound::Sound;
 use crate::vars::{FrameInputs, Vars};
@@ -26,6 +30,8 @@ pub struct PresetRuntime {
     pub wave_mode: i32,
     pub echo_alpha_default: f64,
     pub echo_orient: i32,
+    /// MilkDrop 2 shader state (`None` for MD1 presets).
+    pub md2: Option<Arc<Md2Preset>>,
 }
 
 impl std::fmt::Debug for PresetRuntime {
@@ -39,7 +45,13 @@ impl PresetRuntime {
     /// run `per_frame_init`, capture `q1..q8`, and build the custom
     /// wave/shape contexts (their init code runs now, seeing the post-init
     /// q values — the original's RecompileExpressions at load).
-    pub fn new(preset: MilkPreset, levels: &Sound, time: f64) -> Result<Self, String> {
+    pub fn new(
+        preset: MilkPreset,
+        levels: &Sound,
+        time: f64,
+        rng: &mut Rng,
+    ) -> Result<Self, String> {
+        let md2 = Md2Preset::from_preset(&preset, rng);
         let mut vars = Vars::new(&preset);
         let prog_init = vars.ctx.compile(&preset.per_frame_init)?;
         let prog_frame = vars.ctx.compile(&preset.per_frame)?;
@@ -76,6 +88,7 @@ impl PresetRuntime {
             .collect();
 
         Ok(Self {
+            md2,
             wave_mode: preset.get("nwavemode", 0.0) as i32,
             echo_alpha_default: preset.get("fvideoechoalpha", 0.0),
             echo_orient: preset.get("nvideoechoorientation", 0.0) as i32,

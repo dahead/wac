@@ -68,6 +68,14 @@ const FRAME_VARS: &[(&str, &str, f64, bool)] = &[
     ("darken", "bdarken", 0.0, false),
     ("solarize", "bsolarize", 0.0, false),
     ("monitor", "monitor", 0.0, false),
+    // MilkDrop 2 blur-pyramid controls (CBlendableFloat in the original).
+    ("blur1_min", "b1n", 0.0, true),
+    ("blur2_min", "b2n", 0.0, true),
+    ("blur3_min", "b3n", 0.0, true),
+    ("blur1_max", "b1x", 1.0, true),
+    ("blur2_max", "b2x", 1.0, true),
+    ("blur3_max", "b3x", 1.0, true),
+    ("blur1_edge_darken", "b1ed", 0.25, true),
 ];
 
 /// The variable registry for one preset. Also carries the per-frame defaults
@@ -101,9 +109,10 @@ pub struct Vars {
     pub y: VarRef,
     pub rad: VarRef,
     pub ang: VarRef,
-    /// `q1..q8`, reset to their post-init values at the top of each frame.
+    /// `q1..q32`, reset to their post-init values at the top of each frame
+    /// (MilkDrop 2 widened the original 8; MD1 presets just use the first 8).
     pub q: Vec<VarRef>,
-    pub q_init: [f64; 8],
+    pub q_init: [f64; 32],
     // Warp-relevant refs the engine reads back per vertex.
     pub zoom: VarRef,
     pub zoomexp: VarRef,
@@ -133,7 +142,7 @@ impl Vars {
             frame_vars.push(ctx.var(name));
             frame_defaults.push(preset.get(key, *default));
         }
-        let q = (1..=8).map(|i| ctx.var(&format!("q{i}"))).collect();
+        let q = (1..=32).map(|i| ctx.var(&format!("q{i}"))).collect();
         let mut r = |n: &str| ctx.var(n);
         Self {
             time: r("time"),
@@ -167,7 +176,7 @@ impl Vars {
             sx: r("sx"),
             sy: r("sy"),
             q,
-            q_init: [0.0; 8],
+            q_init: [0.0; 32],
             frame_vars,
             frame_defaults,
             ctx,
@@ -247,7 +256,7 @@ pub struct FrameInputs {
     pub bass_att: f64,
     pub mid_att: f64,
     pub treb_att: f64,
-    /// The main context's `q1..q8` as of *after* the preset's `per_frame`
+    /// The main context's `q1..q32` as of *after* the preset's `per_frame`
     /// code ran (that's what the original copies into each wave/shape VM).
-    pub q: [f64; 8],
+    pub q: [f64; 32],
 }
