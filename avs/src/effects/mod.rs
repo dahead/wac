@@ -45,8 +45,13 @@ pub(crate) fn cfg_ints(cfg: &[u8]) -> impl Iterator<Item = i32> + '_ {
         .map(|c| i32::from_le_bytes(c.try_into().expect("chunk of 4")))
 }
 
-/// A recognised-but-unrendered component (effects we don't model yet: AVI,
-/// SVP). Keeps the preset structure intact while doing nothing.
+/// A recognised-but-unrendered component. Keeps the preset structure intact
+/// while doing nothing. Sole permanent occupant: **SVP** — the original loads
+/// a Sonique `.svp`/`.uvs` visualization plugin, a 32-bit x86 Windows DLL
+/// called through a raw vtable. Those binaries can't run in a 64-bit process
+/// on any platform and no native ports exist, so the component is out of
+/// scope *by design*, not "not yet ported" — presets containing it still load
+/// and render everything else.
 #[derive(Debug)]
 pub struct Nop(pub &'static str);
 

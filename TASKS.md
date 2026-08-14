@@ -9,14 +9,17 @@ is polish, fidelity, or platform follow-up.
 - **macOS: `Ctrl+D` double-size hotkey does nothing.** Works on Linux/Windows;
   the shortcut isn't picked up on macOS (toggling from the settings panel still
   works).
-- **Some imported AVS presets render imperfectly.** The engine implements a
-  subset of AVS's effects; a few components are still skipped (AVI, SVP),
-  Text renders through the built-in 8×8 bitmap font rather than the preset's
-  Windows font, and Picture resolves image files against the preset's own
-  directory. The bundled presets
-  (`avs/presets/`) are built only from fully-supported components. (All 24
-  built-in Movement modes — incl. slight fuzzify, blocky partial out,
-  quadrant, 6-way kaleida — are now ported bit-exactly.)
+- **Some imported AVS presets render imperfectly.** Text renders through the
+  built-in 8×8 bitmap font rather than the preset's Windows font, and
+  Picture/AVI resolve their media files against the preset's own directory.
+  The bundled presets (`avs/presets/`) are built only from fully-supported
+  components. (All 24 built-in Movement modes — incl. slight fuzzify, blocky
+  partial out, quadrant, 6-way kaleida — are ported bit-exactly, and
+  Render/AVI is ported with a pure-Rust AVI demuxer + the classic codecs.)
+  **SVP is out of scope by design** — it loads Sonique plugin DLLs (32-bit
+  x86 Windows binaries called through a raw vtable), which cannot run in a
+  64-bit process on any platform; the component parses and skips cleanly so
+  the rest of the preset still renders.
 
 ## Platform follow-up
 
@@ -40,12 +43,19 @@ is polish, fidelity, or platform follow-up.
   `r` random, Tab picker). A main-window Options entry could open the picker; a
   flat dropdown won't fit 40+ presets in the 116px window (needs the picker or a
   scrollable menu).
-- **Engine fidelity.** Remaining unimplemented components: AVI, SVP. (Done
-  so far: Dynamic Distance Modifier, Custom BPM, Text, Picture; bit-exact
-  blend/blur/blitter rounding incl. Blur's round-up mode; the global render
-  mode honored by all BLEND_LINE-family draw effects; Movement rebuilt as the
-  original's static per-pixel `trans_tab` — all 24 built-in modes, custom EEL
-  run per pixel, subpixel BLEND4, source-mapped translate.)
+- ~~Engine fidelity.~~ Done: every portable component is implemented.
+  Render/AVI was the last (pure-Rust RIFF/AVI demuxer + uncompressed
+  DIB/RLE8/MS-Video-1/Cinepak decoders in `avs/src/avi/`, bit-exact against
+  ffmpeg via `avs/examples/avidump.rs`; the effect mirrors `r_avi.cpp` —
+  stretch, replace/additive/50-50/adapt-persist blends, ms speed throttle,
+  clip resolved against the preset's dir). SVP is a clean parse-and-skip and
+  permanently out of scope (32-bit x86 Sonique plugin DLLs — unloadable in a
+  64-bit process on any platform). Earlier items: Dynamic Distance Modifier,
+  Custom BPM, Text, Picture; bit-exact blend/blur/blitter rounding incl.
+  Blur's round-up mode; the global render mode honored by all
+  BLEND_LINE-family draw effects; Movement rebuilt as the original's static
+  per-pixel `trans_tab` — all 24 built-in modes, custom EEL run per pixel,
+  subpixel BLEND4, source-mapped translate.
 
 ## MilkDrop visualizer (new `milkdrop/` crate — phase 1 shipped)
 
