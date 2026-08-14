@@ -6,6 +6,13 @@ is polish, fidelity, or platform follow-up.
 
 ## Known issues
 
+- **Snap/dock: initial layout docks the wrong window.** On first start the
+  playlist comes up docked to the main window but the EQ does not, where
+  Winamp docks both. Seen on Windows 2026-08-14.
+- **Snap/dock: the playlist will not undock.** Once the playlist has snapped to
+  the main window, dragging it away does not release it. Seen on Windows
+  2026-08-14; unverified whether Linux/X11 behaves the same (docking is inert
+  under Wayland, so it cannot be reproduced there).
 - **macOS: `Ctrl+D` double-size hotkey does nothing.** Works on Linux/Windows;
   the shortcut isn't picked up on macOS (toggling from the settings panel still
   works).
@@ -50,21 +57,23 @@ is polish, fidelity, or platform follow-up.
   reaches the main window), **`Ctrl+D` double size**, and **MilkDrop rendering
   live**. (Both vis canvases render black on the *VM* only because it has no
   audio device — silence means no waveform, not a rendering fault.)
-  **Still open** (needs a human at the machine):
-  - Menus: the main Options menu and the playlist ADD/REM/SEL/MISC/LIST
-    flyouts, incl. ↑/↓/Enter/Esc keyboard nav.
-  - Remaining keyboard shortcuts: `x`/`c`/`v`/`b`/`z` transport, `r` repeat,
-    `j` jump-to-track, `k` vis toggle.
-  - Window interaction: dragging, **snap/dock** (Windows is one of the few
-    platforms where this is live — inert under Wayland), playlist drag-resize,
-    and both shade modes.
-  - Vis window: double-click fullscreen, Esc-to-leave-then-close, the `Tab`
-    preset picker, and `←`/`→`/`r`/Space/`y`/`u` preset cycling.
-  - Audio-dependent paths: EQ + presets, the ~16 DSP plugins, ReplayGain,
-    crossfade/fade, output-device selection, and the media keys actually
-    driving playback (registration alone is verified).
-  - Playlist operations: add/remove/sort/crop, multi-select, drag-reorder,
-    `.m3u` save/load, and the title-format presets.
+  Also confirmed by hand: **menus** (main Options + playlist flyouts), the
+  **EQ**, the **playlist**, the **vis-window hotkeys** (Esc, next, …), and the
+  remaining **keyboard shortcuts**. Snap/dock works apart from the two layout
+  bugs now filed under Known issues.
+  **Still open** (needs a human at the machine): the DSP plugins, ReplayGain,
+  crossfade/fade, output-device selection, `.m3u` save/load round-tripping
+  Windows paths, the title-format presets, both shade modes, playlist
+  drag-resize, and whether the media keys actually drive playback
+  (registration alone is verified).
+- **Preset parity across platforms.** Every OS's archive ships the same
+  in-house sets (5 `.milk`, 6 `.avs`). The ~550 classic MilkDrop presets are
+  third-party copyrighted work fetched on demand, never committed — Linux and
+  macOS use `scripts/fetch-presets.sh`, Windows now uses the new
+  `scripts/fetch-presets.ps1` (verified: 557 presets, matching Linux exactly).
+  **Open decision:** whether to bundle the fetched packs into the release
+  archives. That means redistributing other authors' presets, so it needs an
+  explicit licensing call, not a packaging change.
 - **Windows install/uninstall scripts.** `scripts/install.ps1` /
   `uninstall.ps1` (Start-menu shortcut + deploy `avs.dll`/presets), to match the
   Linux `install.sh`/`uninstall.sh`. The release zip is portable (run in place),
