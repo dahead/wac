@@ -262,6 +262,8 @@ struct App {
     viz_mode: main_window::VizMode,
     /// FFT spectrum analyzer.
     analyzer: audio::Analyzer,
+    /// Per-bar spectrum peak-hold levels (rise with the bar, decay per tick).
+    viz_peaks: Vec<f32>,
     /// Song-title marquee scroll offset (pixels).
     marquee_px: f32,
     /// While dragging the title: `(cursor_x_at_grab, marquee_px_at_grab)`.
@@ -432,6 +434,7 @@ impl App {
             last_advance: 0,
             viz_mode: s.viz_mode,
             analyzer: audio::Analyzer::new(),
+            viz_peaks: Vec::new(),
             marquee_px: 0.0,
             marquee_grab: None,
             shaded: false,

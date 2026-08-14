@@ -582,7 +582,12 @@ pub fn shade_sprites(d: &Display) -> Vec<render::Sprite<'static>> {
     );
 
     // Mini seek bar: groove, then the thumb at the playback fraction.
-    push_sprite(&mut out, "MAIN_SHADE_POSITION_BACKGROUND", SHADE_POS_X, SHADE_POS_Y);
+    push_sprite(
+        &mut out,
+        "MAIN_SHADE_POSITION_BACKGROUND",
+        SHADE_POS_X,
+        SHADE_POS_Y,
+    );
     if d.has_track {
         let travel = SHADE_POS_W - SHADE_POS_THUMB_W;
         let tx = SHADE_POS_X + d.position.clamp(0.0, 1.0) * travel;
@@ -744,7 +749,15 @@ pub fn display_sprites(out: &mut Vec<render::Sprite<'static>>, d: &Display) {
     push_sprite(out, stereo, STEREO.0, STEREO.1);
 
     // Song title (marquee, tinted; clipped to the title area).
-    push_marquee(out, d.title, d.marquee_px, d.title_color, TITLE_X, TITLE_Y, TITLE_W);
+    push_marquee(
+        out,
+        d.title,
+        d.marquee_px,
+        d.title_color,
+        TITLE_X,
+        TITLE_Y,
+        TITLE_W,
+    );
 }
 
 /// Draw a small (bitmap-font) integer left-aligned at `(x, y)`, tinted.
@@ -830,12 +843,14 @@ fn push_text(
 
 /// Append visualizer sprites for the current mode/data over the vis area.
 ///
-/// `bars` are spectrum heights in `[0, 1]`; `scope` are samples in `[-1, 1]`
-/// (one per horizontal pixel); `viscolor` is the 24-entry palette.
+/// `bars` are spectrum heights in `[0, 1]`; `peaks` are the per-bar peak-hold
+/// levels in `[0, 1]` (empty to disable the caps); `scope` are samples in
+/// `[-1, 1]` (one per horizontal pixel); `viscolor` is the 24-entry palette.
 pub fn visualizer_sprites(
     out: &mut Vec<render::Sprite<'static>>,
     mode: VizMode,
     bars: &[f32],
+    peaks: &[f32],
     scope: &[f32],
     viscolor: &[[u8; 3]],
 ) {
@@ -869,16 +884,69 @@ pub fn visualizer_sprites(
                     out.push(render::Sprite::fill([x, y, bar_w, 1.0], col(2 + top_row)));
                 }
             }
+            // Peak-hold caps (viscolor index 23), one 1px row per bar.
+            for (b, &p) in peaks.iter().take(n).enumerate() {
+                let px = (p.clamp(0.0, 1.0) * VIS_H).round() as i32;
+                if px <= 0 {
+                    continue;
+                }
+                let x = VIS_X + b as f32 * slot;
+                let y = VIS_Y + (h - px) as f32;
+                out.push(render::Sprite::fill([x, y, bar_w, 1.0], col(23)));
+            }
         }
         VizMode::Scope => {
             let mid = VIS_H / 2.0;
+            // Connect consecutive samples with a vertical span so the trace
+            // is a continuous line, not one isolated dot per column.
+            let mut prev_y: Option<f32> = None;
             for (i, &s) in scope.iter().take(VIS_W as usize).enumerate() {
-                let y = VIS_Y + mid - s.clamp(-1.0, 1.0) * (mid - 1.0);
+                let y = mid - s.clamp(-1.0, 1.0) * (mid - 1.0);
+                let top = prev_y.map_or(y, |p| p.min(y));
+                let span = prev_y.map_or(1.0, |p| (p - y).abs() + 1.0);
                 out.push(render::Sprite::fill(
-                    [VIS_X + i as f32, y, 1.0, 1.0],
+                    [VIS_X + i as f32, VIS_Y + top, 1.0, span],
                     col(18),
                 ));
+                prev_y = Some(y);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VISCOLOR: [[u8; 3]; 24] = [[0, 0, 0]; 24];
+
+    #[test]
+    fn scope_spans_connect_consecutive_samples() {
+        let mut out = Vec::new();
+        // Full swing: sample 0 at the top, sample 1 at the bottom.
+        visualizer_sprites(&mut out, VizMode::Scope, &[], &[], &[1.0, -1.0], &VISCOLOR);
+        // Background + one sprite per sample.
+        assert_eq!(out.len(), 3);
+        let mid = VIS_H / 2.0;
+        // First column: a single pixel at the sample's own y.
+        assert_eq!(out[1].dst, [VIS_X, VIS_Y + 1.0, 1.0, 1.0]);
+        // Second column: a span covering the whole gap down to the new y.
+        let bottom = mid + (mid - 1.0);
+        assert_eq!(out[2].dst, [VIS_X + 1.0, VIS_Y + 1.0, 1.0, bottom]);
+    }
+
+    #[test]
+    fn spectrum_peak_cap_sits_at_peak_height() {
+        let mut out = Vec::new();
+        visualizer_sprites(&mut out, VizMode::Spectrum, &[0.5], &[1.0], &[], &VISCOLOR);
+        // The last sprite is the cap: 1px row at the very top of the area.
+        let cap = out.last().unwrap();
+        assert_eq!(cap.dst[1], VIS_Y);
+        assert_eq!(cap.dst[3], 1.0);
+        // A zero peak draws no cap.
+        let before = out.len();
+        visualizer_sprites(&mut out, VizMode::Spectrum, &[0.0], &[0.0], &[], &VISCOLOR);
+        // Only the background sprite was added.
+        assert_eq!(out.len(), before + 1);
     }
 }

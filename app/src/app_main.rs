@@ -7,9 +7,9 @@ use winit::keyboard::{Key, NamedKey};
 use crate::main_window::{self, Action, CANVAS_H, CANVAS_W, Hit, TITLEBAR_H, Ui};
 use crate::menu;
 use crate::playlist_model::Track;
+use crate::tracks::AUDIO_EXTS;
 use crate::tracks::{collect_tracks, track_stub};
 use crate::{App, MainDisplayState, MenuAction, WinKind};
-use crate::tracks::AUDIO_EXTS;
 
 impl App {
     /// Build the main window's render state from engine + grab.
@@ -103,7 +103,12 @@ impl App {
         let c = self.skin.pledit.normal;
         MainDisplayState {
             title,
-            title_color: [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, 1.0],
+            title_color: [
+                c[0] as f32 / 255.0,
+                c[1] as f32 / 255.0,
+                c[2] as f32 / 255.0,
+                1.0,
+            ],
             time_secs,
             time_negative,
             state,
@@ -162,11 +167,18 @@ impl App {
                 .analyzer
                 .compute(&samples, main_window::VIS_BARS)
                 .to_vec();
+            // Peak-hold: snap up to the bar, otherwise decay toward zero
+            // (~1.7 s full-scale at the 50 ms redraw tick).
+            self.viz_peaks.resize(bars.len(), 0.0);
+            for (p, &b) in self.viz_peaks.iter_mut().zip(&bars) {
+                *p = if b >= *p { b } else { (*p - 0.03).max(0.0) };
+            }
             let scope_start = samples.len().saturating_sub(main_window::VIS_W as usize);
             main_window::visualizer_sprites(
                 &mut sprites,
                 self.viz_mode,
                 &bars,
+                &self.viz_peaks,
                 &samples[scope_start..],
                 &self.skin.viscolor,
             );

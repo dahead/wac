@@ -148,12 +148,13 @@ cycling (`←`/`→`/`r`). Remaining, roughly in fidelity-impact order:
 
 ## Visualizer polish (wac's built-in spectrum/scope)
 
-- **Oscilloscope line interpolation.** `visualizer_sprites` (`VizMode::Scope` in
-  `app/src/main_window.rs`) plots one dot per sample; draw a connected vertical
-  span between consecutive samples for a continuous trace.
-- **Spectrum peak-hold dots.** Per-bar peak that rises and decays each frame
-  (`viz_peaks: Vec<f32>` on `App`, updated in the viz loop, drawn as a 1px cap
-  per bar using viscolor index 23).
+- ~~Oscilloscope line interpolation.~~ Done: `VizMode::Scope` draws a vertical
+  span from the previous sample's y to the current one per column — a
+  continuous trace instead of one dot per sample.
+- ~~Spectrum peak-hold dots.~~ Done: `viz_peaks: Vec<f32>` on `App` snaps up to
+  each bar and decays ~0.03/tick (~1.7 s full-scale at the 50 ms redraw tick),
+  drawn as a 1px cap per bar in viscolor index 23 (`--shot` shows synthetic
+  caps).
 - **Keyboard navigation for menus.** Menus open by GUI-button click; add
   ↑/↓/Enter/Esc to drive an open menu (`menu.rs`: `move_sel` + `selected_action`;
   per-window key interception for the Options/EQ-preset/playlist-flyout menus).

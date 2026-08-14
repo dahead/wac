@@ -116,10 +116,13 @@ pub(crate) fn save_screenshot(skin: &Skin, path: &std::path::Path, pressed: Opti
     let bars: Vec<f32> = (0..main_window::VIS_BARS)
         .map(|b| 0.5 + 0.45 * (b as f32 * 0.8).sin())
         .collect();
+    // Synthetic peak-hold caps hovering just above the bars.
+    let peaks: Vec<f32> = bars.iter().map(|v| (v + 0.12).min(1.0)).collect();
     main_window::visualizer_sprites(
         &mut sprites,
         main_window::VizMode::Spectrum,
         &bars,
+        &peaks,
         &[],
         &skin.viscolor,
     );
