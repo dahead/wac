@@ -39,10 +39,11 @@ is polish, fidelity, or platform follow-up.
 - ~~Double-click → fullscreen.~~ Done: a double left-click in the vis window
   (any plugin) toggles borderless fullscreen; Esc leaves fullscreen first,
   then a second Esc closes the window.
-- **Main-window preset menu.** Selection today is in the AVS window (←/→ cycle,
-  `r` random, Tab picker). A main-window Options entry could open the picker; a
-  flat dropdown won't fit 40+ presets in the 116px window (needs the picker or a
-  scrollable menu).
+- ~~Main-window preset menu.~~ Done: a "Vis Presets" entry in the main
+  Options menu opens (or focuses) the vis window and toggles the plugin's own
+  Tab preset picker — which scales to any preset count, unlike a flyout in
+  the 116px window. `Menu::new` now auto-falls-back to the compact row height
+  when a list wouldn't fit the canvas.
 - ~~Engine fidelity.~~ Done: every portable component is implemented.
   Render/AVI was the last (pure-Rust RIFF/AVI demuxer + uncompressed
   DIB/RLE8/MS-Video-1/Cinepak decoders in `avs/src/avi/`, bit-exact against
