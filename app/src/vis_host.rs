@@ -85,16 +85,44 @@ impl VisHost {
         self.plugins.is_empty()
     }
 
-    /// Names of all loaded plugins (for the future preset/plugin-picker UI).
-    #[allow(dead_code)]
-    pub fn names(&self) -> Vec<String> {
-        self.plugins.iter().map(|p| p.name().to_string()).collect()
+    /// Number of loaded plugins.
+    pub fn len(&self) -> usize {
+        self.plugins.len()
+    }
+
+    /// Name of the active plugin, if any.
+    pub fn active_name(&self) -> Option<&str> {
+        self.active.map(|i| self.plugins[i].name())
+    }
+
+    /// Advance the active plugin to the next loaded one (wrapping). The caller
+    /// must `quit()` the outgoing plugin first if its window is live.
+    pub fn cycle_active(&mut self) {
+        if let Some(i) = self.active
+            && !self.plugins.is_empty()
+        {
+            self.active = Some((i + 1) % self.plugins.len());
+        }
+    }
+
+    /// Activate the plugin whose `name()` matches (as persisted by
+    /// [`active_name`](Self::active_name)). Unknown names keep the current pick.
+    pub fn set_active_by_name(&mut self, name: &str) {
+        if let Some(i) = self.plugins.iter().position(|p| p.name() == name) {
+            self.active = Some(i);
+        }
     }
 
     /// The active plugin, if any.
     pub fn active_mut(&mut self) -> Option<&mut (dyn VisPlugin + 'static)> {
         self.active.map(|i| self.plugins[i].as_mut())
     }
+}
+
+/// Short display name for a plugin: the part before any ` (`, so
+/// "AVS (Advanced Visualization Studio)" → "AVS", "MilkDrop" → "MilkDrop".
+pub fn short_name(name: &str) -> &str {
+    name.split(" (").next().unwrap_or(name)
 }
 
 /// # Safety

@@ -160,8 +160,12 @@ fn viz_mode_from_u8(n: u8) -> main_window::VizMode {
 }
 
 /// The AVS window title for a loaded preset filename (drops the `.avs` suffix).
-fn vis_title(name: &str) -> String {
-    format!("AVS — {}", name.strip_suffix(".avs").unwrap_or(name))
+fn vis_title(plugin: &str, preset: &str) -> String {
+    let preset = preset
+        .strip_suffix(".avs")
+        .or_else(|| preset.strip_suffix(".milk"))
+        .unwrap_or(preset);
+    format!("{} — {preset}", vis_host::short_name(plugin))
 }
 /// Initial state handed to [`App::new`] (from CLI + saved config).
 struct Startup {
@@ -172,8 +176,10 @@ struct Startup {
     current: Option<usize>,
     auto_play: bool,
     viz_mode: main_window::VizMode,
-    /// Last-used AVS preset filename, reloaded when the vis window opens.
+    /// Last-used vis-preset filename, reloaded when the vis window opens.
     vis_preset: Option<String>,
+    /// Persisted active vis plugin (by full `VisPlugin::name()`).
+    vis_plugin: Option<String>,
     shuffle: bool,
     repeat: bool,
     balance: f32,
@@ -396,6 +402,10 @@ impl App {
         {
             vis_host.load_dir(&dir.join("vis"));
         }
+        // Restore the persisted plugin choice (default: first loaded).
+        if let Some(name) = &s.vis_plugin {
+            vis_host.set_active_by_name(name);
+        }
         Self {
             skin: s.skin,
             skin_path: s.skin_path,
@@ -517,13 +527,18 @@ impl App {
             );
             return;
         }
+        let plugin_name = self
+            .vis_host
+            .active_name()
+            .unwrap_or("visualization")
+            .to_string();
         let attrs = Window::default_attributes()
-            .with_title("AVS — Advanced Visualization Studio")
+            .with_title(&plugin_name)
             .with_inner_size(LogicalSize::new(512.0, 384.0));
         let window = match event_loop.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(e) => {
-                tracing::error!("failed to create AVS window: {e}");
+                tracing::error!("failed to create vis window: {e}");
                 return;
             }
         };
@@ -534,7 +549,9 @@ impl App {
                 let want = self.vis_preset.clone();
                 if let Some(p) = self.vis_host.active_mut() {
                     p.init(raw_w, raw_d, size.width.max(1), size.height.max(1));
-                    // Restore the last-used preset if still present, else the first.
+                    // Restore the last-used preset if still present, else the
+                    // first (a preset saved under the other plugin won't match
+                    // this one's list, so switching plugins falls back cleanly).
                     let list = p.presets();
                     let pick = want
                         .filter(|n| list.contains(n))
@@ -543,13 +560,13 @@ impl App {
                         p.load_preset(name);
                     }
                     if let Some(name) = p.current_preset() {
-                        window.set_title(&vis_title(&name));
+                        window.set_title(&vis_title(&plugin_name, &name));
                         self.vis_preset = Some(name);
                     }
                 }
             }
             _ => {
-                tracing::error!("AVS window: no raw window/display handle");
+                tracing::error!("vis window: no raw window/display handle");
                 return;
             }
         }
@@ -585,13 +602,31 @@ impl App {
             current = p.current_preset();
         }
         if let Some(name) = current {
+            let plugin = self.vis_host.active_name().unwrap_or("visualization");
             if let Some(w) = &self.vis_window {
-                w.set_title(&vis_title(&name));
+                w.set_title(&vis_title(plugin, &name));
             }
             self.vis_preset = Some(name);
         }
         if let Some(w) = &self.vis_window {
             w.request_redraw();
+        }
+    }
+
+    /// Switch to the next loaded vis plugin (settings-panel row). If the vis
+    /// window is open, the outgoing plugin is shut down and the incoming one
+    /// re-initialized on a fresh window (close → switch → reopen).
+    fn cycle_vis_plugin(&mut self, event_loop: &ActiveEventLoop) {
+        if self.vis_host.len() < 2 {
+            return;
+        }
+        let was_open = self.vis_window.is_some();
+        if was_open {
+            self.toggle_vis_window(event_loop);
+        }
+        self.vis_host.cycle_active();
+        if was_open {
+            self.toggle_vis_window(event_loop);
         }
     }
 
@@ -706,6 +741,7 @@ impl App {
                 .map_or(0.2, AudioEngine::fade_out_pause_secs),
             viz_mode,
             vis_preset: self.vis_preset.clone(),
+            vis_plugin: self.vis_host.active_name().map(str::to_string),
             shuffle: self.shuffle,
             repeat: self.repeat,
             pl_width: self.pl_size.0,
@@ -1534,6 +1570,7 @@ fn main() {
         auto_play,
         viz_mode: viz_mode_from_u8(config.viz_mode),
         vis_preset: config.vis_preset.clone(),
+        vis_plugin: config.vis_plugin.clone(),
         shuffle: config.shuffle,
         repeat: config.repeat,
         balance: config.balance,

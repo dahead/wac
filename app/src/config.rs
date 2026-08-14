@@ -58,6 +58,9 @@ pub struct Config {
     /// Last-used AVS preset filename (e.g. `04-spiral-beat.avs`), reloaded when
     /// the visualization window opens. `None` = load the first available.
     pub vis_preset: Option<String>,
+    /// Active visualization plugin, by its full `VisPlugin::name()`. `None` =
+    /// the first loaded (alphabetically-first library).
+    pub vis_plugin: Option<String>,
     pub shuffle: bool,
     pub repeat: bool,
     /// Playlist window size in skin pixels (≥ 275×116).
@@ -123,6 +126,7 @@ impl Default for Config {
             fade_out_pause_secs: 0.2,
             viz_mode: 0,
             vis_preset: None,
+            vis_plugin: None,
             shuffle: false,
             repeat: false,
             pl_width: 275.0,
@@ -232,6 +236,7 @@ mod tests {
             fade_out_pause_secs: 0.1,
             viz_mode: 1,
             vis_preset: Some("04-spiral-beat.avs".into()),
+            vis_plugin: Some("AVS (Advanced Visualization Studio)".into()),
             shuffle: true,
             repeat: false,
             pl_width: 275.0,

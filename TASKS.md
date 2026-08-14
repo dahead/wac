@@ -107,9 +107,12 @@ cycling (`←`/`→`/`r`). Remaining, roughly in fidelity-impact order:
   and MilkDrop wires the same Tab/↑/↓/Enter/Esc handling as AVS. Picker loads
   use the 1.7s user soft-cut blend; auto-switch cuts are deferred (stay queued
   in the engine) while the picker is open so the list doesn't shift mid-browse.
-- **Host-side plugin picker.** With two vis plugins installed, the host
-  activates the alphabetically-first (`libavs.so`). No UI to switch at runtime
-  yet — needs a settings-panel row or vis-window key.
+- ~~Host-side plugin picker.~~ Done: a "VIS PLUGIN" settings-panel row cycles
+  the active plugin (close → switch → reopen when the vis window is live), the
+  choice persists as `vis_plugin` in config.toml (restored by full
+  `VisPlugin::name()` on launch), and the vis-window title is plugin-aware.
+  The saved `vis_preset` is shared across plugins: a name from the other
+  plugin's list simply falls back to the first preset on switch.
 - **MilkDrop 2 (`.milk` with HLSL `warp_1=`/`comp_1=` shaders).** Would need a
   shader translation layer (or wgpu port); explicitly out of phase scope.
 - ~~Beat detection.~~ Done with the blending work: the original has no

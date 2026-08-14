@@ -2,10 +2,10 @@ use audio::AudioEngine;
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 
-use crate::settings_window;
 use crate::App;
-use crate::main_window;
 use crate::WinKind;
+use crate::main_window;
+use crate::settings_window;
 
 impl App {
     pub(crate) fn redraw_settings(&mut self) {
@@ -35,9 +35,16 @@ impl App {
             shuffle: self.shuffle,
             repeat: self.repeat,
             viz,
+            vis_plugin: self
+                .vis_host
+                .active_name()
+                .map_or("NONE", crate::vis_host::short_name),
             remaining: self.show_remaining,
             double_size: self.double_size,
-            crossfade_secs: self.engine.as_ref().map_or(0.0, AudioEngine::crossfade_secs),
+            crossfade_secs: self
+                .engine
+                .as_ref()
+                .map_or(0.0, AudioEngine::crossfade_secs),
             crossfade_manual_secs: self
                 .engine
                 .as_ref()
@@ -73,7 +80,11 @@ impl App {
     }
 
     /// Apply a settings-panel action, then repaint affected windows.
-    pub(crate) fn apply_setting(&mut self, action: settings_window::Action, event_loop: &ActiveEventLoop) {
+    pub(crate) fn apply_setting(
+        &mut self,
+        action: settings_window::Action,
+        event_loop: &ActiveEventLoop,
+    ) {
         use settings_window::Action as A;
         match action {
             A::VolumeDown | A::VolumeUp => {
@@ -101,42 +112,66 @@ impl App {
             }
             A::ReplayGainPreampDown | A::ReplayGainPreampUp => {
                 if let Some(e) = &self.engine {
-                    let d = if matches!(action, A::ReplayGainPreampUp) { 0.5 } else { -0.5 };
+                    let d = if matches!(action, A::ReplayGainPreampUp) {
+                        0.5
+                    } else {
+                        -0.5
+                    };
                     e.set_replaygain_preamp((e.replaygain_preamp() + d).clamp(-12.0, 12.0));
                 }
                 self.redraw_settings();
             }
             A::CrossfadeDown | A::CrossfadeUp => {
                 if let Some(e) = &self.engine {
-                    let d = if matches!(action, A::CrossfadeUp) { 0.5 } else { -0.5 };
+                    let d = if matches!(action, A::CrossfadeUp) {
+                        0.5
+                    } else {
+                        -0.5
+                    };
                     e.set_crossfade_secs((e.crossfade_secs() + d).clamp(0.0, 12.0));
                 }
                 self.redraw_settings();
             }
             A::CrossfadeManualDown | A::CrossfadeManualUp => {
                 if let Some(e) = &self.engine {
-                    let d = if matches!(action, A::CrossfadeManualUp) { 0.5 } else { -0.5 };
+                    let d = if matches!(action, A::CrossfadeManualUp) {
+                        0.5
+                    } else {
+                        -0.5
+                    };
                     e.set_crossfade_manual_secs((e.crossfade_manual_secs() + d).clamp(0.0, 12.0));
                 }
                 self.redraw_settings();
             }
             A::FadeInDown | A::FadeInUp => {
                 if let Some(e) = &self.engine {
-                    let d = if matches!(action, A::FadeInUp) { 0.1 } else { -0.1 };
+                    let d = if matches!(action, A::FadeInUp) {
+                        0.1
+                    } else {
+                        -0.1
+                    };
                     e.set_fade_in_secs((e.fade_in_secs() + d).clamp(0.0, 6.0));
                 }
                 self.redraw_settings();
             }
             A::FadeOutStopDown | A::FadeOutStopUp => {
                 if let Some(e) = &self.engine {
-                    let d = if matches!(action, A::FadeOutStopUp) { 0.1 } else { -0.1 };
+                    let d = if matches!(action, A::FadeOutStopUp) {
+                        0.1
+                    } else {
+                        -0.1
+                    };
                     e.set_fade_out_stop_secs((e.fade_out_stop_secs() + d).clamp(0.0, 6.0));
                 }
                 self.redraw_settings();
             }
             A::FadeOutPauseDown | A::FadeOutPauseUp => {
                 if let Some(e) = &self.engine {
-                    let d = if matches!(action, A::FadeOutPauseUp) { 0.1 } else { -0.1 };
+                    let d = if matches!(action, A::FadeOutPauseUp) {
+                        0.1
+                    } else {
+                        -0.1
+                    };
                     e.set_fade_out_pause_secs((e.fade_out_pause_secs() + d).clamp(0.0, 6.0));
                 }
                 self.redraw_settings();
@@ -144,7 +179,11 @@ impl App {
             A::BufferDown | A::BufferUp => {
                 if let Some(e) = &self.engine {
                     let cur = e.output_buffer_ms() as i32;
-                    let d = if matches!(action, A::BufferUp) { 50 } else { -50 };
+                    let d = if matches!(action, A::BufferUp) {
+                        50
+                    } else {
+                        -50
+                    };
                     e.set_output_buffer_ms((cur + d).clamp(50, 2000) as u32);
                 }
                 self.redraw_settings();
@@ -194,6 +233,7 @@ impl App {
                 self.viz_mode = self.viz_mode.next();
                 self.redraw_main();
             }
+            A::CycleVisPlugin => self.cycle_vis_plugin(event_loop),
             A::ToggleTime => {
                 self.show_remaining = !self.show_remaining;
                 self.redraw_main();

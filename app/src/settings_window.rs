@@ -42,13 +42,14 @@ pub enum Setting {
     Shuffle,
     Repeat,
     Viz,
+    VisPlugin,
     TimeMode,
     DoubleSize,
     Skin,
     Dsp,
 }
 
-const ROWS: [Setting; 22] = [
+const ROWS: [Setting; 23] = [
     Setting::Volume,
     Setting::Eq,
     Setting::ReplayGain,
@@ -67,6 +68,7 @@ const ROWS: [Setting; 22] = [
     Setting::Shuffle,
     Setting::Repeat,
     Setting::Viz,
+    Setting::VisPlugin,
     Setting::TimeMode,
     Setting::DoubleSize,
     Setting::Skin,
@@ -105,6 +107,7 @@ pub enum Action {
     ToggleShuffle,
     ToggleRepeat,
     CycleViz,
+    CycleVisPlugin,
     ToggleTime,
     ToggleDoubleSize,
     CycleSkin,
@@ -125,6 +128,8 @@ pub struct Ui<'a> {
     pub repeat: bool,
     /// Visualizer mode label ("SPECTRUM" / "SCOPE" / "OFF").
     pub viz: &'a str,
+    /// Active vis-plugin short name ("AVS" / "MILKDROP"; "NONE" if none loaded).
+    pub vis_plugin: &'a str,
     /// Time display mode (remaining vs elapsed).
     pub remaining: bool,
     /// Double-size (2×) window mode.
@@ -228,9 +233,7 @@ pub fn hit_test(x: f32, y: f32) -> Option<Action> {
         }
         Setting::FadeIn => split_value(x, Action::FadeInDown, Action::FadeInUp),
         Setting::FadeOutStop => split_value(x, Action::FadeOutStopDown, Action::FadeOutStopUp),
-        Setting::FadeOutPause => {
-            split_value(x, Action::FadeOutPauseDown, Action::FadeOutPauseUp)
-        }
+        Setting::FadeOutPause => split_value(x, Action::FadeOutPauseDown, Action::FadeOutPauseUp),
         Setting::Buffer => split_value(x, Action::BufferDown, Action::BufferUp),
         Setting::Output => Action::CycleOutput,
         Setting::TitleFmt => Action::CycleTitleFmt,
@@ -240,6 +243,7 @@ pub fn hit_test(x: f32, y: f32) -> Option<Action> {
         Setting::Shuffle => Action::ToggleShuffle,
         Setting::Repeat => Action::ToggleRepeat,
         Setting::Viz => Action::CycleViz,
+        Setting::VisPlugin => Action::CycleVisPlugin,
         Setting::TimeMode => Action::ToggleTime,
         Setting::DoubleSize => Action::ToggleDoubleSize,
         Setting::Skin => Action::CycleSkin,
@@ -282,6 +286,7 @@ fn row_text(s: Setting, ui: &Ui) -> (&'static str, String) {
         Setting::Shuffle => ("SHUFFLE", on(ui.shuffle)),
         Setting::Repeat => ("REPEAT", on(ui.repeat)),
         Setting::Viz => ("VISUALIZER", ui.viz.to_string()),
+        Setting::VisPlugin => ("VIS PLUGIN", ui.vis_plugin.to_string()),
         Setting::TimeMode => (
             "TIME DISPLAY",
             if ui.remaining { "REMAINING" } else { "ELAPSED" }.to_string(),

@@ -354,6 +354,7 @@ pub(crate) fn save_settings_screenshot(skin: &Skin, path: &std::path::Path) {
         shuffle: true,
         repeat: false,
         viz: "SPECTRUM",
+        vis_plugin: "AVS",
         remaining: false,
         double_size: false,
         crossfade_secs: 2.0,
