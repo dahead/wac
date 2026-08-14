@@ -7,9 +7,9 @@
 use eel::{Context, Program, VarRef};
 use vis_api::VisData;
 
+use crate::draw::{Blend, DrawList, Vertex};
 use crate::preset::ShapeCode;
 use crate::vars::FrameInputs;
-use crate::wave::{blend, line};
 
 pub struct CustomShape {
     code: ShapeCode,
@@ -169,12 +169,12 @@ impl CustomShape {
         c.set(self.border_a, code.border_a);
     }
 
-    /// Draw all instances of this shape onto `fb`. `alpha_mult` is the
+    /// Emit all instances of this shape into `list`. `alpha_mult` is the
     /// preset-blend crossfade (1.0 outside a blend); it multiplies inside
     /// the original's masked (not clamped) byte conversion.
     pub fn draw(
         &mut self,
-        fb: &mut [u32],
+        list: &mut DrawList,
         w: usize,
         h: usize,
         data: &VisData,
@@ -185,9 +185,11 @@ impl CustomShape {
             return;
         }
         // The original samples m_lpVS[0] (the warped frame the shapes are
-        // being drawn onto); snapshot once so a shape can't feed on itself
-        // mid-rasterization.
-        let tex: Option<Vec<u32>> = self.code.textured.then(|| fb.to_vec());
+        // being drawn onto); a snapshot pins that down so a shape can't feed
+        // on itself mid-rasterization.
+        if self.code.textured {
+            list.snapshot();
+        }
         let aspy = if w >= h { h as f64 / w as f64 } else { 1.0 };
         let prog = self.prog_frame.clone();
 
@@ -198,7 +200,12 @@ impl CustomShape {
             }
             let sides = (self.ctx.get(self.sides) as i32).clamp(3, 100) as usize;
             let additive = self.ctx.get(self.additive) != 0.0;
-            let textured = self.ctx.get(self.textured) != 0.0 && tex.is_some();
+            let blend = if additive {
+                Blend::Additive
+            } else {
+                Blend::Alpha
+            };
+            let textured = self.ctx.get(self.textured) != 0.0 && self.code.textured;
 
             // Fan vertices in pixel space; UV ring for the textured variant.
             let cx_ndc = self.ctx.get(self.x) * 2.0 - 1.0;
@@ -231,6 +238,17 @@ impl CustomShape {
             }
             ring.push(ring[0]);
 
+            // The fan's gouraud gradient: the center vertex carries color 1,
+            // the whole ring color 2 (barycentric interpolation then matches
+            // the original's center→edge lerp exactly).
+            let vert = |((x, y), (u, v)): ((f32, f32), (f32, f32)), rgb: u32, a: u32| Vertex {
+                x,
+                y,
+                u,
+                v,
+                rgb,
+                a: a as f32 / 255.0,
+            };
             let c1 = (
                 crate::custom_wave::diffuse_rgb(&self.ctx, self.r, self.g, self.b),
                 crate::custom_wave::byte(self.ctx.get(self.a) * alpha_mult),
@@ -239,19 +257,14 @@ impl CustomShape {
                 crate::custom_wave::diffuse_rgb(&self.ctx, self.r2, self.g2, self.b2),
                 crate::custom_wave::byte(self.ctx.get(self.a2) * alpha_mult),
             );
-
+            let vc = vert((center, (0.5, 0.5)), c1.0, c1.1);
             for pair in ring.windows(2) {
-                fill_fan_tri(
-                    fb,
-                    w,
-                    h,
-                    (center, (0.5, 0.5)),
-                    pair[0],
-                    pair[1],
-                    c1,
-                    c2,
-                    additive,
-                    if textured { tex.as_deref() } else { None },
+                list.tri(
+                    blend,
+                    textured,
+                    vc,
+                    vert(pair[0], c2.0, c2.1),
+                    vert(pair[1], c2.0, c2.1),
                 );
             }
 
@@ -264,7 +277,7 @@ impl CustomShape {
                     self.border_g,
                     self.border_b,
                 );
-                let ba = crate::custom_wave::byte(border_a * alpha_mult) as f64 / 255.0;
+                let ba = crate::custom_wave::byte(border_a * alpha_mult) as f32 / 255.0;
                 let thick = self.ctx.get(self.thick) != 0.0;
                 let passes: &[(f32, f32)] = if thick {
                     &[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
@@ -275,87 +288,14 @@ impl CustomShape {
                     for pair in ring.windows(2) {
                         let (p0, _) = pair[0];
                         let (p1, _) = pair[1];
-                        line(
-                            fb,
-                            w,
-                            h,
-                            (p0.0 + ox) as i32,
-                            (p0.1 + oy) as i32,
-                            (p1.0 + ox) as i32,
-                            (p1.1 + oy) as i32,
-                            brgb,
-                            ba,
-                            additive,
-                            false,
+                        list.seg(
+                            blend,
+                            Vertex::flat(p0.0 + ox, p0.1 + oy, brgb, ba),
+                            Vertex::flat(p1.0 + ox, p1.1 + oy, brgb, ba),
                         );
                     }
                 }
             }
-        }
-    }
-}
-
-type Vert = ((f32, f32), (f32, f32));
-
-/// Rasterize one fan triangle (center `v0`, edge `v1`/`v2`) with a gouraud
-/// center→edge color gradient and optional texturing (D3D-style modulate).
-#[allow(clippy::too_many_arguments)]
-fn fill_fan_tri(
-    fb: &mut [u32],
-    w: usize,
-    h: usize,
-    v0: Vert,
-    v1: Vert,
-    v2: Vert,
-    c_center: (u32, u32),
-    c_edge: (u32, u32),
-    additive: bool,
-    tex: Option<&[u32]>,
-) {
-    let ((x0, y0), uv0) = v0;
-    let ((x1, y1), uv1) = v1;
-    let ((x2, y2), uv2) = v2;
-    let area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
-    if area.abs() < 1e-6 {
-        return;
-    }
-    let inv_area = 1.0 / area;
-    let min_x = x0.min(x1).min(x2).floor().max(0.0) as usize;
-    let max_x = (x0.max(x1).max(x2).ceil() as usize).min(w.saturating_sub(1));
-    let min_y = y0.min(y1).min(y2).floor().max(0.0) as usize;
-    let max_y = (y0.max(y1).max(y2).ceil() as usize).min(h.saturating_sub(1));
-
-    for py in min_y..=max_y {
-        let fy = py as f32 + 0.5;
-        for px in min_x..=max_x {
-            let fx = px as f32 + 0.5;
-            // Barycentric weights (sign-consistent with `area`).
-            let w0 = ((x1 - fx) * (y2 - fy) - (x2 - fx) * (y1 - fy)) * inv_area;
-            let w1 = ((x2 - fx) * (y0 - fy) - (x0 - fx) * (y2 - fy)) * inv_area;
-            let w2 = 1.0 - w0 - w1;
-            if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
-                continue;
-            }
-            // Color: v0 carries the center color, the ring the edge color.
-            let lerp8 = |a: u32, b: u32, shift: u32| -> u32 {
-                let av = (a >> shift) & 0xff;
-                let bv = (b >> shift) & 0xff;
-                (av as f32 * w0 + bv as f32 * (1.0 - w0)) as u32
-            };
-            let mut rgb = lerp8(c_center.0, c_edge.0, 16) << 16
-                | lerp8(c_center.0, c_edge.0, 8) << 8
-                | lerp8(c_center.0, c_edge.0, 0);
-            let alpha = (c_center.1 as f32 * w0 + c_edge.1 as f32 * (1.0 - w0)) / 255.0;
-            if let Some(t) = tex {
-                let u = uv0.0 * w0 + uv1.0 * w1 + uv2.0 * w2;
-                let v = uv0.1 * w0 + uv1.1 * w1 + uv2.1 * w2;
-                let tc = crate::warp::sample_bilinear(t, w, h, u, v, false);
-                // D3D modulate: texture × diffuse, per channel.
-                let mul =
-                    |shift: u32| (((tc >> shift) & 0xff) * ((rgb >> shift) & 0xff) / 255) << shift;
-                rgb = mul(16) | mul(8) | mul(0);
-            }
-            blend(&mut fb[py * w + px], rgb, alpha as f64, additive);
         }
     }
 }

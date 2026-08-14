@@ -7,6 +7,8 @@
 
 use vis_api::{VIS_POINTS, VisData};
 
+use crate::draw::{Blend, DrawList, Vertex};
+
 /// `NUM_WAVEFORM_SAMPLES` in the original.
 const NUM_SAMPLES: usize = 480;
 
@@ -48,81 +50,6 @@ pub struct WaveParams {
 /// Old-preset wave drawn during a blend when its (static) mode differs from
 /// the current one: `(old_mode, blend_progress)`.
 pub type OldWave = (i32, f64);
-
-/// Blend one pixel: additive saturating add, or alpha-over.
-pub(crate) fn blend(dst: &mut u32, color: u32, alpha: f64, additive: bool) {
-    let a = (alpha.clamp(0.0, 1.0) * 256.0) as u32;
-    let mut out = 0u32;
-    for shift in [16, 8, 0] {
-        let d = (*dst >> shift) & 0xff;
-        let s = (((color >> shift) & 0xff) * a) >> 8;
-        let c = if additive {
-            (d + s).min(255)
-        } else {
-            d + s - ((d * a) >> 8)
-        };
-        out |= c.min(255) << shift;
-    }
-    *dst = out;
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn plot(
-    fb: &mut [u32],
-    w: usize,
-    h: usize,
-    x: i32,
-    y: i32,
-    color: u32,
-    a: f64,
-    add: bool,
-) {
-    if x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
-        blend(&mut fb[y as usize * w + x as usize], color, a, add);
-    }
-}
-
-/// Bresenham line with optional 2px thickness.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn line(
-    fb: &mut [u32],
-    w: usize,
-    h: usize,
-    x0: i32,
-    y0: i32,
-    x1: i32,
-    y1: i32,
-    color: u32,
-    a: f64,
-    add: bool,
-    thick: bool,
-) {
-    let dx = (x1 - x0).abs();
-    let dy = -(y1 - y0).abs();
-    let sx = if x0 < x1 { 1 } else { -1 };
-    let sy = if y0 < y1 { 1 } else { -1 };
-    let mut err = dx + dy;
-    let (mut x, mut y) = (x0, y0);
-    loop {
-        plot(fb, w, h, x, y, color, a, add);
-        if thick {
-            plot(fb, w, h, x + 1, y, color, a, add);
-            plot(fb, w, h, x, y + 1, color, a, add);
-        }
-        if x == x1 && y == y1 {
-            break;
-        }
-        let e2 = 2 * err;
-        if e2 >= dy {
-            err += dy;
-            x += sx;
-        }
-        if e2 <= dx {
-            err += dx;
-            y += sy;
-        }
-    }
-}
 
 /// Better-than-linear wave smoothing (SmoothWave): roughly doubles the
 /// point count with a -0.15/1.15/1.15/-0.15 4-tap.
@@ -421,13 +348,13 @@ fn blend_wave_geometry(new: &mut BuiltWave, old: &BuiltWave, progress: f64) {
     new.alpha = new.alpha * mix + old.alpha * mix2;
 }
 
-/// Draw the basic waveform into `fb` — the DrawWave port. Vertices are built
-/// in NDC exactly like the original, then y-flipped ("to stay consistent
-/// with the pre-VMS milkdrop") and mapped to pixels. `old` carries the old
-/// preset's wave mode during a blend (only when it differs from the current
-/// one — the original's `its == 2` path).
+/// Emit the basic waveform into `list` — the DrawWave port. Vertices are
+/// built in NDC exactly like the original, then y-flipped ("to stay
+/// consistent with the pre-VMS milkdrop") and mapped to pixels. `old`
+/// carries the old preset's wave mode during a blend (only when it differs
+/// from the current one — the original's `its == 2` path).
 pub fn draw(
-    fb: &mut [u32],
+    list: &mut DrawList,
     w: usize,
     h: usize,
     data: &VisData,
@@ -487,43 +414,31 @@ pub fn draw(
         Some(b) => (smooth_wave(&pv[..b]), Some(smooth_wave(&pv[b..]))),
     };
 
-    // Draw: thick or dots get 4 cumulative-offset passes (only at >=512px).
+    // Emit: thick or dots get 4 cumulative-offset passes (only at >=512px).
     let passes: &[(f32, f32)] = if (p.thick || p.dots) && w >= 512 {
         &[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
     } else {
         &[(0.0, 0.0)]
     };
+    let blend = if p.additive {
+        Blend::Additive
+    } else {
+        Blend::Alpha
+    };
     for &(ox, oy) in passes {
         for seg in std::iter::once(&seg1).chain(seg2.as_ref()) {
             if p.dots {
                 for &(x, y, c, _) in seg {
-                    plot(
-                        fb,
-                        w,
-                        h,
-                        (x + ox) as i32,
-                        (y + oy) as i32,
-                        c,
-                        alpha,
-                        p.additive,
-                    );
+                    list.point(blend, 1, Vertex::flat(x + ox, y + oy, c, alpha as f32));
                 }
             } else {
                 for pair in seg.windows(2) {
                     let (x0, y0, c, _) = pair[0];
                     let (x1, y1, ..) = pair[1];
-                    line(
-                        fb,
-                        w,
-                        h,
-                        (x0 + ox) as i32,
-                        (y0 + oy) as i32,
-                        (x1 + ox) as i32,
-                        (y1 + oy) as i32,
-                        c,
-                        alpha,
-                        p.additive,
-                        false,
+                    list.seg(
+                        blend,
+                        Vertex::flat(x0 + ox, y0 + oy, c, alpha as f32),
+                        Vertex::flat(x1 + ox, y1 + oy, c, alpha as f32),
                     );
                 }
             }

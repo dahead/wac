@@ -23,6 +23,7 @@ pub mod border;
 pub mod composite;
 pub mod custom_shape;
 pub mod custom_wave;
+pub mod draw;
 pub mod engine;
 pub mod fft;
 pub mod motion;

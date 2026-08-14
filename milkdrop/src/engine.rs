@@ -16,6 +16,7 @@ use vis_api::VisData;
 use crate::blend::{self, BlendPattern, BlendState, Rng};
 use crate::border::{self, Borders};
 use crate::composite;
+use crate::draw::{self, DrawList};
 use crate::motion;
 use crate::preset::MilkPreset;
 use crate::runtime::PresetRuntime;
@@ -64,6 +65,10 @@ pub struct MilkEngine {
     /// The adaptive hard-cut threshold (doubles on a cut, decays back).
     hard_cut_thresh: f64,
     rng: Rng,
+    /// Geometry drawn onto the pre-warp frame (motion vectors) and onto the
+    /// warped frame (shapes/waves/borders), rebuilt every frame.
+    pre_list: DrawList,
+    post_list: DrawList,
 }
 
 impl std::fmt::Debug for MilkEngine {
@@ -100,6 +105,8 @@ impl MilkEngine {
             hard_cuts_disabled: true,
             hard_cut_thresh: HARD_CUT_LOUDNESS_THRESH * 2.0,
             rng: Rng(0x2545_F491_4F6C_DD1D),
+            pre_list: DrawList::new(),
+            post_list: DrawList::new(),
         }
     }
 
@@ -287,8 +294,9 @@ impl MilkEngine {
             }
         }
         let vars = &self.cur.vars;
+        self.pre_list.clear();
         motion::draw(
-            &mut self.prev,
+            &mut self.pre_list,
             self.w,
             self.h,
             &uvs,
@@ -304,7 +312,9 @@ impl MilkEngine {
                 a: vars.get_named("mv_a"),
             },
         );
+        draw::render_cpu(&mut self.prev, self.w, self.h, &self.pre_list);
         warp::rasterize(&self.prev, &mut self.next, self.w, self.h, &uvs, &wp);
+        self.post_list.clear();
 
         // Custom shapes first, then custom waves (the original draws shapes
         // first so the waves land on top). While blending, both presets'
@@ -316,19 +326,33 @@ impl MilkEngine {
         // Incoming preset draws at `progress` alpha, outgoing at `1-progress`.
         let alpha_new = self.blending.as_ref().map_or(1.0, |(_, b)| b.progress);
         for s in &mut self.cur.custom_shapes {
-            s.draw(&mut self.next, self.w, self.h, data, &cur_inputs, alpha_new);
+            s.draw(
+                &mut self.post_list,
+                self.w,
+                self.h,
+                data,
+                &cur_inputs,
+                alpha_new,
+            );
         }
         if let Some((old_rt, b)) = &mut self.blending {
             let alpha_old = 1.0 - b.progress;
             let old_inputs =
                 old_rt.frame_inputs(&self.sound, self.time, fps, self.frame_count, progress);
             for s in &mut old_rt.custom_shapes {
-                s.draw(&mut self.next, self.w, self.h, data, &old_inputs, alpha_old);
+                s.draw(
+                    &mut self.post_list,
+                    self.w,
+                    self.h,
+                    data,
+                    &old_inputs,
+                    alpha_old,
+                );
             }
         }
         for cw in &mut self.cur.custom_waves {
             cw.draw(
-                &mut self.next,
+                &mut self.post_list,
                 self.w,
                 self.h,
                 data,
@@ -345,7 +369,7 @@ impl MilkEngine {
             let old_scale = old_rt.preset.get("fwavescale", 1.0);
             for cw in &mut old_rt.custom_waves {
                 cw.draw(
-                    &mut self.next,
+                    &mut self.post_list,
                     self.w,
                     self.h,
                     data,
@@ -386,14 +410,14 @@ impl MilkEngine {
             .blending
             .as_ref()
             .map(|(old_rt, b)| (old_rt.wave_mode, b.progress));
-        wave::draw(&mut self.next, self.w, self.h, data, &wave_p, old_wave);
+        wave::draw(&mut self.post_list, self.w, self.h, data, &wave_p, old_wave);
         // darken_center + borders live in the same draw stage (DrawSprites).
         let vars = &self.cur.vars;
         if vars.get_named("darken_center") > 0.0 {
-            border::draw_darken_center(&mut self.next, self.w, self.h);
+            border::draw_darken_center(&mut self.post_list);
         }
         border::draw_borders(
-            &mut self.next,
+            &mut self.post_list,
             self.w,
             self.h,
             &Borders {
@@ -413,6 +437,7 @@ impl MilkEngine {
                 ),
             },
         );
+        draw::render_cpu(&mut self.next, self.w, self.h, &self.post_list);
 
         // Final composite (ShowToUser): video echo + gamma + post filters.
         // The un-echoed, un-gamma'd frame is what feeds back. When the two

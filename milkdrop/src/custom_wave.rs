@@ -10,10 +10,11 @@
 use eel::{Context, Program, VarRef};
 use vis_api::{VIS_POINTS, VisData};
 
+use crate::draw::{Blend, DrawList, Vertex};
 use crate::preset::WaveCode;
 use crate::sound::{NUM_FREQUENCIES, Sound};
 use crate::vars::FrameInputs;
-use crate::wave::{line, plot, smooth_wave};
+use crate::wave::smooth_wave;
 
 /// `NUM_WAVEFORM_SAMPLES` in the original (the spectrum variant uses 512).
 const WAVEFORM_SAMPLES: i32 = 480;
@@ -147,7 +148,7 @@ impl CustomWave {
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
-        fb: &mut [u32],
+        list: &mut DrawList,
         w: usize,
         h: usize,
         data: &VisData,
@@ -267,17 +268,16 @@ impl CustomWave {
             smooth_wave(&verts)
         };
 
-        // Draw.
-        let additive = self.code.additive;
+        // Emit.
+        let blend = if self.code.additive {
+            Blend::Additive
+        } else {
+            Blend::Alpha
+        };
         if self.code.use_dots {
             let size = i32::from(w >= 1024) + 1 + i32::from(self.code.draw_thick);
             for &(x, y, rgb, ab) in &pts {
-                let a = ab as f64 / 255.0;
-                for oy in 0..size {
-                    for ox in 0..size {
-                        plot(fb, w, h, x as i32 + ox, y as i32 + oy, rgb, a, additive);
-                    }
-                }
+                list.point(blend, size, Vertex::flat(x, y, rgb, ab as f32 / 255.0));
             }
         } else {
             // Thick line strips draw 4 passes at cumulative 1px offsets
@@ -290,19 +290,11 @@ impl CustomWave {
             for &(ox, oy) in passes {
                 for pair in pts.windows(2) {
                     let (x0, y0, rgb, ab) = pair[0];
-                    let (x1, y1, ..) = pair[1];
-                    line(
-                        fb,
-                        w,
-                        h,
-                        (x0 + ox) as i32,
-                        (y0 + oy) as i32,
-                        (x1 + ox) as i32,
-                        (y1 + oy) as i32,
-                        rgb,
-                        ab as f64 / 255.0,
-                        additive,
-                        false,
+                    let (x1, y1, rgb1, ab1) = pair[1];
+                    list.seg(
+                        blend,
+                        Vertex::flat(x0 + ox, y0 + oy, rgb, ab as f32 / 255.0),
+                        Vertex::flat(x1 + ox, y1 + oy, rgb1, ab1 as f32 / 255.0),
                     );
                 }
             }

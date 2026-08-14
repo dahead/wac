@@ -4,8 +4,8 @@
 //! where the warp will fetch that pixel from (the original calls this
 //! reverse propagation, looking the point up in the warp mesh's UVs).
 
+use crate::draw::{Blend, DrawList, Vertex};
 use crate::warp::{MESH_X, MESH_Y, UvGrid};
-use crate::wave::line;
 
 /// Post-`per_frame` values of the nine `mv_*` variables.
 #[derive(Debug, Clone, Copy)]
@@ -44,8 +44,9 @@ fn reverse_propagate(uvs: &UvGrid, fx: f64, fy: f64) -> Option<(f64, f64)> {
     Some((u, v))
 }
 
-/// Stamp the motion-vector grid onto `fb` (the pre-warp feedback frame).
-pub fn draw(fb: &mut [u32], w: usize, h: usize, uvs: &UvGrid, p: &MvParams) {
+/// Emit the motion-vector grid into `list` (drawn onto the pre-warp
+/// feedback frame).
+pub fn draw(list: &mut DrawList, w: usize, h: usize, uvs: &UvGrid, p: &MvParams) {
     if p.a < 0.001 {
         return;
     }
@@ -103,18 +104,20 @@ pub fn draw(fb: &mut [u32], w: usize, h: usize, uvs: &UvGrid, p: &MvParams) {
             }
             fx2 = fx + dx;
             fy2 = fy + dy;
-            line(
-                fb,
-                w,
-                h,
-                (fx * w as f64) as i32,
-                (fy * h as f64) as i32,
-                (fx2 * w as f64) as i32,
-                (fy2 * h as f64) as i32,
-                color,
-                alpha,
-                false,
-                false,
+            list.seg(
+                Blend::Alpha,
+                Vertex::flat(
+                    (fx * w as f64) as f32,
+                    (fy * h as f64) as f32,
+                    color,
+                    alpha as f32,
+                ),
+                Vertex::flat(
+                    (fx2 * w as f64) as f32,
+                    (fy2 * h as f64) as f32,
+                    color,
+                    alpha as f32,
+                ),
             );
         }
     }
@@ -151,7 +154,9 @@ mod tests {
             b: 1.0,
             a: 1.0,
         };
-        draw(&mut fb, w, h, &uvs, &p);
+        let mut list = DrawList::new();
+        draw(&mut list, w, h, &uvs, &p);
+        crate::draw::render_cpu(&mut fb, w, h, &list);
         let lit = fb.iter().filter(|&&px| px != 0).count();
         // 12×9 grid, identity warp → every trail collapses to min length
         // (1-2 pixels each).
@@ -174,7 +179,9 @@ mod tests {
             b: 1.0,
             a: 0.0,
         };
-        draw(&mut fb, w, h, &uvs, &p);
+        let mut list = DrawList::new();
+        draw(&mut list, w, h, &uvs, &p);
+        crate::draw::render_cpu(&mut fb, w, h, &list);
         assert!(fb.iter().all(|&px| px == 0));
     }
 }
