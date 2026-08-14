@@ -119,14 +119,16 @@ struct WVOut {
     @builtin(position) pos: vec4f,
     @location(0) uv_warp: vec2f,
     @location(1) uv_orig: vec2f,
+    @location(2) valpha: f32,
 };
 
 @vertex
-fn vs_main(@location(0) pos: vec2f, @location(1) uv: vec2f) -> WVOut {
+fn vs_main(@location(0) pos: vec2f, @location(1) uv: vec2f, @location(2) alpha: f32) -> WVOut {
     var o: WVOut;
     o.pos = vec4f(pos, 0.0, 1.0);
     o.uv_warp = uv;
     o.uv_orig = vec2f(pos.x * 0.5 + 0.5, -pos.y * 0.5 + 0.5);
+    o.valpha = alpha;
     return o;
 }
 
@@ -143,24 +145,27 @@ fn fs_main(in: WVOut) -> @location(0) vec4f {
     var ang = atan2(yu * U.c0.y, xn * U.c0.x);
     var ret = vec3f(0.0);
 //__BODY__
-    return vec4f(ret, U.diffuse.w);
+    return vec4f(ret, in.valpha * U.diffuse.w);
 }
 "#;
 
-/// The comp fragment wrapper: fullscreen triangle; `hue_shader` interpolates
-/// the four corner colors like the original's comp-mesh vertex colors.
+/// The comp fragment wrapper. Driven by a vertex buffer (fullscreen quad
+/// normally; the per-vertex-alpha blend grid during a dual-preset soft cut);
+/// `hue_shader` interpolates the four corner colors like the original's
+/// comp-mesh vertex colors.
 pub const COMP_WRAP: &str = r#"
 struct CVOut {
     @builtin(position) pos: vec4f,
     @location(0) uv: vec2f,
+    @location(1) valpha: f32,
 };
 
 @vertex
-fn vs_main(@builtin(vertex_index) i: u32) -> CVOut {
-    let xy = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
+fn vs_main(@location(0) pos: vec2f, @location(1) alpha: f32) -> CVOut {
     var o: CVOut;
-    o.pos = vec4f(xy * 2.0 - 1.0, 0.0, 1.0);
-    o.uv = vec2f(xy.x, 1.0 - xy.y);
+    o.pos = vec4f(pos, 0.0, 1.0);
+    o.uv = vec2f(pos.x * 0.5 + 0.5, 0.5 - pos.y * 0.5);
+    o.valpha = alpha;
     return o;
 }
 
@@ -180,7 +185,7 @@ fn fs_main(in: CVOut) -> @location(0) vec4f {
         + U.shade3.xyz * (1.0 - uv.x) * (1.0 - yfrac));
     var ret = vec3f(0.0);
 //__BODY__
-    return vec4f(ret, U.diffuse.w);
+    return vec4f(ret, in.valpha * U.diffuse.w);
 }
 "#;
 

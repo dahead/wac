@@ -489,7 +489,10 @@ impl MilkEngine {
             time: self.time,
         };
         // MilkDrop 2 shader inputs (GPU backends only; MD1 presets carry
-        // generated default shaders, so every preset has them).
+        // generated default shaders, so every preset has them). During a
+        // soft cut the outgoing preset gets its own frame and the GPU
+        // backend runs both presets' shaders through the blend pattern's
+        // per-vertex alphas (the original's WarpedBlit/ShowToUser passes).
         let md2 = build_md2_frame(
             &self.cur,
             &self.sound,
@@ -499,12 +502,35 @@ impl MilkEngine {
             self.frame_count,
             progress,
         );
+        let (md2_old, blend_alphas) = match &self.blending {
+            Some((old_rt, b)) => {
+                let f = build_md2_frame(
+                    old_rt,
+                    &self.sound,
+                    &mut self.rng,
+                    self.time,
+                    fps,
+                    self.frame_count,
+                    progress,
+                );
+                let mut a = Box::new([[0f32; MESH_X + 1]; MESH_Y + 1]);
+                for (gy, row) in a.iter_mut().enumerate() {
+                    for (gx, m) in row.iter_mut().enumerate() {
+                        *m = b.pattern.mix_at(gx, gy, b.progress) as f32;
+                    }
+                }
+                (Some(f), Some(a))
+            }
+            None => (None, None),
+        };
 
         FramePlan {
             uvs,
             warp: wp,
             comp: cp,
             md2: Some(md2),
+            md2_old,
+            blend_alphas,
         }
     }
 
@@ -533,8 +559,15 @@ pub struct FramePlan {
     pub uvs: Box<UvGrid>,
     pub warp: WarpParams,
     pub comp: composite::Params,
-    /// MilkDrop 2 shader inputs (`None` for MD1 presets / CPU backends).
+    /// MilkDrop 2 shader inputs (ignored by the CPU backend).
     pub md2: Option<Md2Frame>,
+    /// The outgoing preset's shader inputs while soft-cutting — the GPU
+    /// backend runs its warp/comp as pass 0 under the incoming preset's
+    /// alpha-blended pass 1.
+    pub md2_old: Option<Md2Frame>,
+    /// Blend-pattern alphas per warp-mesh vertex (1 = fully the incoming
+    /// preset), `Some` only while soft-cutting.
+    pub blend_alphas: Option<Box<[[f32; MESH_X + 1]; MESH_Y + 1]>>,
 }
 
 /// The per-preset shader inputs `ApplyShaderParams` uploads each frame —
@@ -771,6 +804,33 @@ mod tests {
         }
         assert!(e.blending.is_none(), "blend must end after its duration");
         assert_eq!(e.cur.preset.get("nwavemode", 0.0), 5.0);
+    }
+
+    #[test]
+    fn blend_plan_carries_both_presets_shader_frames() {
+        let mut e = MilkEngine::new(32, 24);
+        let d = loud_data();
+        e.render(&d, 1.0 / 60.0);
+        let first_id = e.cur.md2.id;
+        e.set_preset_blended(crate::preset::parse("fdecay=0.5\n"), 1.0)
+            .unwrap();
+        let plan = e.plan(&d, 1.0 / 60.0);
+        let old = plan.md2_old.expect("outgoing preset's shader frame");
+        assert_eq!(old.preset.id, first_id);
+        assert_ne!(plan.md2.as_ref().unwrap().preset.id, first_id);
+        let alphas = plan.blend_alphas.expect("blend-pattern alphas");
+        // One frame into a 1s blend: the incoming preset is barely visible.
+        assert!(
+            alphas.iter().flatten().all(|a| (0.0..=1.0).contains(a)),
+            "alphas in range"
+        );
+        assert!(alphas.iter().flatten().sum::<f32>() < 0.5 * alphas.len() as f32);
+        // After the blend, the plan is single-preset again.
+        for _ in 0..70 {
+            e.plan(&d, 1.0 / 60.0);
+        }
+        let plan = e.plan(&d, 1.0 / 60.0);
+        assert!(plan.md2_old.is_none() && plan.blend_alphas.is_none());
     }
 
     #[test]

@@ -3,7 +3,10 @@
 //! and writes one frame after a warm-up run with synthetic audio.
 //!
 //! Usage: cargo run -p milkdrop --example md2shot -- <preset.milk> <out.png>
-//!            [--frames N] [--size WxH]
+//!            [--frames N] [--size WxH] [--blend <preset2.milk>]
+//!
+//! `--blend` loads the second preset with the 1.7s user soft cut after the
+//! warm-up frames and shoots mid-blend (dual-shader blending check).
 
 use milkdrop::engine::MilkEngine;
 use milkdrop::gpu::GpuRenderer;
@@ -27,6 +30,7 @@ fn main() {
     let out_path = args.next().expect("usage: md2shot <preset.milk> <out.png>");
     let mut frames = 120usize;
     let (mut w, mut h) = (512u32, 384u32);
+    let mut blend_preset: Option<String> = None;
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--frames" => frames = args.next().unwrap().parse().unwrap(),
@@ -36,6 +40,7 @@ fn main() {
                 w = a.parse().unwrap();
                 h = b.parse().unwrap();
             }
+            "--blend" => blend_preset = Some(args.next().expect("--blend <preset.milk>")),
             other => panic!("unknown flag {other}"),
         }
     }
@@ -58,6 +63,19 @@ fn main() {
         let plan = engine.plan(&data, dt);
         let (pre, post) = engine.lists();
         gpu.render(&plan, pre, post, None);
+    }
+    // Soft-cut to the second preset and shoot mid-blend (~50% through).
+    if let Some(second) = blend_preset {
+        let text = std::fs::read_to_string(&second).expect("read blend preset");
+        engine
+            .set_preset_blended(preset::parse(&text), 1.7)
+            .expect("blend preset compiles");
+        for i in 0..51 {
+            let data = synth_frame((frames + i) as f64 * dt);
+            let plan = engine.plan(&data, dt);
+            let (pre, post) = engine.lists();
+            gpu.render(&plan, pre, post, None);
+        }
     }
     let rgba = gpu.read_offscreen().expect("readback");
     let img = image::RgbaImage::from_raw(w, h, rgba).expect("image size");

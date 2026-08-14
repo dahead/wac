@@ -28,12 +28,29 @@ use geom::{Converted, GVERT_LAYOUT, Step, Topology};
 struct WarpVert {
     pos: [f32; 2],
     uv: [f32; 2],
+    /// Blend-pattern alpha (1 outside a dual-shader soft cut). The fixed
+    /// warp shader ignores it; the MD2 wrappers pass it to the fragment.
+    alpha: f32,
 }
 
 pub(crate) const WARP_VERT_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
     array_stride: std::mem::size_of::<WarpVert>() as wgpu::BufferAddress,
     step_mode: wgpu::VertexStepMode::Vertex,
-    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2],
+    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32],
+};
+
+/// The MD2 comp pass's vertex: position + blend alpha (uv derives from pos).
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct CompVert {
+    pos: [f32; 2],
+    alpha: f32,
+}
+
+pub(crate) const COMP_VERT_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+    array_stride: std::mem::size_of::<CompVert>() as wgpu::BufferAddress,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32],
 };
 
 #[repr(C)]
@@ -105,9 +122,15 @@ pub struct GpuRenderer {
     warp_pipe: wgpu::RenderPipeline,
     warp_bgl: wgpu::BindGroupLayout,
     warp_vbuf: wgpu::Buffer,
+    /// The warp mesh again with blend-pattern alphas (dual-shader soft cuts).
+    warp_vbuf_blend: wgpu::Buffer,
     warp_ibuf: wgpu::Buffer,
     warp_index_count: u32,
     warp_ubuf: wgpu::Buffer,
+    /// MD2 comp geometry: a static fullscreen quad (alpha 1), and the
+    /// per-vertex-alpha grid used for the incoming preset while blending.
+    comp_vbuf_full: wgpu::Buffer,
+    comp_vbuf_blend: wgpu::Buffer,
     // Geometry pipelines: [tri, tri_tex, line] × [alpha, additive].
     tri_pipes: [wgpu::RenderPipeline; 2],
     tri_tex_pipes: [wgpu::RenderPipeline; 2],
@@ -344,9 +367,34 @@ impl GpuRenderer {
             contents: bytemuck::cast_slice(&indices),
             usage: wgpu::BufferUsages::INDEX,
         });
-        let warp_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("milk warp verts"),
-            size: (std::mem::size_of::<WarpVert>() * (MESH_X + 1) * (MESH_Y + 1)) as u64,
+        let warp_vert_buf = |label: &str| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: (std::mem::size_of::<WarpVert>() * (MESH_X + 1) * (MESH_Y + 1)) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let warp_vbuf = warp_vert_buf("milk warp verts");
+        let warp_vbuf_blend = warp_vert_buf("milk warp verts blend");
+        // Fullscreen comp quad: two triangles, alpha 1.
+        let quad = [
+            [-1f32, -1.0],
+            [1.0, -1.0],
+            [-1.0, 1.0],
+            [1.0, -1.0],
+            [1.0, 1.0],
+            [-1.0, 1.0],
+        ]
+        .map(|pos| CompVert { pos, alpha: 1.0 });
+        let comp_vbuf_full = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("milk comp quad"),
+            contents: bytemuck::cast_slice(&quad),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let comp_vbuf_blend = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("milk comp blend grid"),
+            size: (std::mem::size_of::<CompVert>() * (MESH_X + 1) * (MESH_Y + 1)) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -385,9 +433,12 @@ impl GpuRenderer {
             warp_pipe,
             warp_bgl,
             warp_vbuf,
+            warp_vbuf_blend,
             warp_ibuf,
             warp_index_count: indices.len() as u32,
             warp_ubuf,
+            comp_vbuf_full,
+            comp_vbuf_blend,
             tri_pipes,
             tri_tex_pipes,
             line_pipes,
@@ -535,11 +586,28 @@ impl GpuRenderer {
                         1.0 - gy as f32 / MESH_Y as f32 * 2.0,
                     ],
                     uv: [u, v],
+                    alpha: 1.0,
                 });
             }
         }
         self.queue
             .write_buffer(&self.warp_vbuf, 0, bytemuck::cast_slice(&wv));
+        // Dual-shader soft cut: the same mesh with the blend-pattern alphas
+        // (the incoming preset's passes), plus the comp grid.
+        if let Some(alphas) = &plan.blend_alphas {
+            let mut cv = Vec::with_capacity(wv.len());
+            for (i, v) in wv.iter_mut().enumerate() {
+                v.alpha = alphas[i / (MESH_X + 1)][i % (MESH_X + 1)];
+                cv.push(CompVert {
+                    pos: v.pos,
+                    alpha: v.alpha,
+                });
+            }
+            self.queue
+                .write_buffer(&self.warp_vbuf_blend, 0, bytemuck::cast_slice(&wv));
+            self.queue
+                .write_buffer(&self.comp_vbuf_blend, 0, bytemuck::cast_slice(&cv));
+        }
         self.queue.write_buffer(
             &self.warp_ubuf,
             0,
@@ -619,18 +687,42 @@ impl GpuRenderer {
         let post_buf = mkbuf(&post_conv, "milk post verts");
 
         // MilkDrop 2 preset shaders: translate/compile (cached per preset)
-        // and fill the shared uniform. Either stage falls back to the fixed
-        // MD1 pass when unavailable.
+        // and fill the per-pass uniforms. Either stage falls back to the
+        // fixed MD1 pass when unavailable. During a soft cut the outgoing
+        // preset's shaders compile/fill slot 1 (both stay cached).
         let (md2_warp, md2_comp) = match &plan.md2 {
             Some(f) => {
                 let (has_warp, has_comp) = self.md2.ensure_pipelines(&self.device, &self.queue, f);
                 if has_warp || has_comp {
-                    self.md2
-                        .write_uniform(&self.queue, f, w, h, shade_corners_raw(f.time_global));
+                    self.md2.write_uniform(
+                        &self.queue,
+                        f,
+                        0,
+                        w,
+                        h,
+                        shade_corners_raw(f.time_global),
+                    );
                 }
                 (has_warp, has_comp)
             }
             None => (false, false),
+        };
+        let (md2_warp_old, md2_comp_old) = match (&plan.md2_old, plan.blend_alphas.is_some()) {
+            (Some(f), true) => {
+                let (has_warp, has_comp) = self.md2.ensure_pipelines(&self.device, &self.queue, f);
+                if has_warp || has_comp {
+                    self.md2.write_uniform(
+                        &self.queue,
+                        f,
+                        1,
+                        w,
+                        h,
+                        shade_corners_raw(f.time_global),
+                    );
+                }
+                (has_warp, has_comp)
+            }
+            _ => (false, false),
         };
 
         let (src, dst) = (self.cur, 1 - self.cur);
@@ -647,13 +739,28 @@ impl GpuRenderer {
 
         // 2. Warp: sample canvas[src] into canvas[dst] — the MD2 warp
         // shader when the preset has one, else the fixed decay resample.
+        // During a dual-shader soft cut the outgoing preset draws the full
+        // mesh first (alpha 1), then the incoming one alpha-blends over it
+        // with the per-vertex blend-pattern alphas (WarpedBlit_Shaders 0+1).
         if md2_warp {
+            let new_id = plan.md2.as_ref().expect("md2_warp").preset.id;
+            let dual_warp = md2_warp_old && plan.blend_alphas.is_some();
             let bind = self.md2.bind_group(
                 &self.device,
                 &self.canvas[src].view,
                 &self.sampler_clamp,
                 &self.sampler_repeat,
+                0,
             );
+            let bind_old = dual_warp.then(|| {
+                self.md2.bind_group(
+                    &self.device,
+                    &self.canvas[src].view,
+                    &self.sampler_clamp,
+                    &self.sampler_repeat,
+                    1,
+                )
+            });
             let mut rpass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("md2 warp"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -670,13 +777,33 @@ impl GpuRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            rpass.set_pipeline(self.md2.warp_pipeline().expect("checked above"));
-            rpass.set_bind_group(0, &bind, &[]);
-            if let Some(custom) = self.md2.custom_bind() {
-                rpass.set_bind_group(1, custom, &[]);
-            }
-            rpass.set_vertex_buffer(0, self.warp_vbuf.slice(..));
             rpass.set_index_buffer(self.warp_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+            if let Some(bind_old) = &bind_old {
+                let old_id = plan.md2_old.as_ref().expect("dual_warp").preset.id;
+                rpass.set_pipeline(self.md2.warp_pipeline(old_id).expect("dual_warp"));
+                rpass.set_bind_group(0, bind_old, &[]);
+                if let Some(custom) = self.md2.custom_bind(old_id) {
+                    rpass.set_bind_group(1, custom, &[]);
+                }
+                rpass.set_vertex_buffer(0, self.warp_vbuf.slice(..));
+                rpass.draw_indexed(0..self.warp_index_count, 0, 0..1);
+            }
+            rpass.set_pipeline(self.md2.warp_pipeline(new_id).expect("checked above"));
+            rpass.set_bind_group(0, &bind, &[]);
+            if let Some(custom) = self.md2.custom_bind(new_id) {
+                rpass.set_bind_group(1, custom, &[]);
+            } else if bind_old.is_some() {
+                // wgpu keeps group 1 bound from the old pass otherwise.
+                rpass.set_bind_group(1, None::<&wgpu::BindGroup>, &[]);
+            }
+            rpass.set_vertex_buffer(
+                0,
+                if dual_warp {
+                    self.warp_vbuf_blend.slice(..)
+                } else {
+                    self.warp_vbuf.slice(..)
+                },
+            );
             rpass.draw_indexed(0..self.warp_index_count, 0, 0..1);
         } else {
             let warp_bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -730,9 +857,19 @@ impl GpuRenderer {
         }
 
         // 3b. Blur pyramid (MD2): blur the finished frame for GetBlur1..3.
+        // While blending, the outgoing preset's shaders read blur too, so
+        // run enough levels for both (packed with the incoming ranges, like
+        // the original's single m_pState-driven BlurPasses).
+        let blur_levels = plan.md2.as_ref().map_or(0, |f| f.preset.blur_levels).max(
+            if md2_warp_old || md2_comp_old {
+                plan.md2_old.as_ref().map_or(0, |f| f.preset.blur_levels)
+            } else {
+                0
+            },
+        );
         if let Some(f) = &plan.md2
-            && (md2_warp || md2_comp)
-            && f.preset.blur_levels > 0
+            && (md2_warp || md2_comp || md2_warp_old || md2_comp_old)
+            && blur_levels > 0
         {
             self.md2.blur_passes(
                 &self.device,
@@ -742,7 +879,7 @@ impl GpuRenderer {
                 (w, h),
                 &self.sampler_clamp,
                 f,
-                f.preset.blur_levels,
+                blur_levels,
             );
         }
 
@@ -773,6 +910,17 @@ impl GpuRenderer {
                     &self.canvas[dst].view,
                     &self.sampler_clamp,
                     &self.sampler_repeat,
+                    0,
+                )
+            });
+            let dual_comp = md2_comp && md2_comp_old && plan.blend_alphas.is_some();
+            let md2_comp_bind_old = dual_comp.then(|| {
+                self.md2.bind_group(
+                    &self.device,
+                    &self.canvas[dst].view,
+                    &self.sampler_clamp,
+                    &self.sampler_repeat,
+                    1,
                 )
             });
             let overlay_bind = overlay.map(|px| self.upload_overlay(px));
@@ -793,16 +941,40 @@ impl GpuRenderer {
                 multiview_mask: None,
             });
             if let Some(bind) = &md2_comp_bind {
-                rpass.set_pipeline(self.md2.comp_pipeline().expect("checked above"));
+                let new_id = plan.md2.as_ref().expect("md2_comp").preset.id;
+                // Dual-shader soft cut: old comp full-screen first, then the
+                // new comp alpha-blended over the per-vertex-alpha grid
+                // (ShowToUser_Shaders passes 0+1).
+                if let Some(bind_old) = &md2_comp_bind_old {
+                    let old_id = plan.md2_old.as_ref().expect("dual_comp").preset.id;
+                    rpass.set_pipeline(self.md2.comp_pipeline(old_id).expect("dual_comp"));
+                    rpass.set_bind_group(0, bind_old, &[]);
+                    if let Some(custom) = self.md2.custom_bind(old_id) {
+                        rpass.set_bind_group(1, custom, &[]);
+                    }
+                    rpass.set_vertex_buffer(0, self.comp_vbuf_full.slice(..));
+                    rpass.draw(0..6, 0..1);
+                }
+                rpass.set_pipeline(self.md2.comp_pipeline(new_id).expect("checked above"));
                 rpass.set_bind_group(0, bind, &[]);
-                if let Some(custom) = self.md2.custom_bind() {
+                if let Some(custom) = self.md2.custom_bind(new_id) {
                     rpass.set_bind_group(1, custom, &[]);
+                } else if md2_comp_bind_old.is_some() {
+                    rpass.set_bind_group(1, None::<&wgpu::BindGroup>, &[]);
+                }
+                if md2_comp_bind_old.is_some() {
+                    rpass.set_vertex_buffer(0, self.comp_vbuf_blend.slice(..));
+                    rpass.set_index_buffer(self.warp_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                    rpass.draw_indexed(0..self.warp_index_count, 0, 0..1);
+                } else {
+                    rpass.set_vertex_buffer(0, self.comp_vbuf_full.slice(..));
+                    rpass.draw(0..6, 0..1);
                 }
             } else {
                 rpass.set_pipeline(&self.comp_pipe);
                 rpass.set_bind_group(0, &comp_bind, &[]);
+                rpass.draw(0..3, 0..1);
             }
-            rpass.draw(0..3, 0..1);
             if let Some(bind) = &overlay_bind {
                 rpass.set_pipeline(&self.overlay_pipe);
                 rpass.set_bind_group(0, bind, &[]);

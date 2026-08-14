@@ -82,7 +82,9 @@ struct BlurTex {
 
 pub struct Md2Gpu {
     pub layout: wgpu::BindGroupLayout,
-    ubuf: wgpu::Buffer,
+    /// Per-pass uniforms: slot 0 = the current preset, slot 1 = the
+    /// outgoing preset during a dual-shader soft cut.
+    ubufs: [wgpu::Buffer; 2],
     sampler_pc: wgpu::Sampler,
     sampler_pw: wgpu::Sampler,
     noise: [Tex; 6],
@@ -90,9 +92,10 @@ pub struct Md2Gpu {
     blur_pipes: [wgpu::RenderPipeline; 2],
     blur_bgl: wgpu::BindGroupLayout,
     blur_ubufs: [wgpu::Buffer; 6],
-    /// Compiled pipelines for the current preset — `None` pipelines mean
+    /// Compiled pipelines, most-recent last — two entries so both presets
+    /// of a soft cut stay compiled. `None` pipelines mean
     /// translation/compilation failed (MD1 fallback for that stage).
-    cache: Option<PresetPipes>,
+    cache: Vec<PresetPipes>,
     /// Disk-loaded `sampler_<name>` textures (group 1).
     tex_cache: TexCache,
     surface_format: wgpu::TextureFormat,
@@ -268,11 +271,13 @@ impl Md2Gpu {
                 tex2(14),
             ],
         });
-        let ubuf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("md2 uniform"),
-            size: std::mem::size_of::<Md2Uniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
+        let ubufs = std::array::from_fn(|i| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(&format!("md2 uniform {i}")),
+                size: std::mem::size_of::<Md2Uniform>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
         });
 
         // Blur pyramid.
@@ -308,7 +313,7 @@ impl Md2Gpu {
 
         let mut this = Self {
             layout,
-            ubuf,
+            ubufs,
             sampler_pc,
             sampler_pw,
             noise,
@@ -316,7 +321,7 @@ impl Md2Gpu {
             blur_pipes,
             blur_bgl,
             blur_ubufs,
-            cache: None,
+            cache: Vec::new(),
             tex_cache: TexCache::new(),
             surface_format,
         };
@@ -383,9 +388,7 @@ impl Md2Gpu {
         queue: &wgpu::Queue,
         frame: &Md2Frame,
     ) -> (bool, bool) {
-        if let Some(p) = &self.cache
-            && p.id == frame.preset.id
-        {
+        if let Some(p) = self.cache.iter().find(|p| p.id == frame.preset.id) {
             return (p.warp.is_some(), p.comp.is_some());
         }
         // Translate both stages first — they share the custom-texture table
@@ -494,7 +497,7 @@ impl Md2Gpu {
                         vertex_layouts: if warp {
                             &[super::WARP_VERT_LAYOUT]
                         } else {
-                            &[]
+                            &[super::COMP_VERT_LAYOUT]
                         },
                         topology: wgpu::PrimitiveTopology::TriangleList,
                         format: if warp {
@@ -502,7 +505,10 @@ impl Md2Gpu {
                         } else {
                             this.surface_format
                         },
-                        blend: None,
+                        // D3DBLEND_SRCALPHA/INVSRCALPHA, like the original's
+                        // blend passes; non-blend passes write alpha 1
+                        // (pure src).
+                        blend: Some(pipe::blend_state(false)),
                     },
                 );
                 if let Some(err) = pollster::block_on(scope.pop()) {
@@ -517,33 +523,42 @@ impl Md2Gpu {
         let warp = build(self, warp_body, true);
         let comp = build(self, comp_body, false);
         let ret = (warp.is_some(), comp.is_some());
-        self.cache = Some(PresetPipes {
+        self.cache.push(PresetPipes {
             id: frame.preset.id,
             warp,
             comp,
             custom: custom.map(|(_, bind)| bind),
         });
+        if self.cache.len() > 2 {
+            self.cache.remove(0);
+        }
         ret
     }
 
-    pub fn warp_pipeline(&self) -> Option<&wgpu::RenderPipeline> {
-        self.cache.as_ref().and_then(|p| p.warp.as_ref())
+    fn pipes(&self, id: u64) -> Option<&PresetPipes> {
+        self.cache.iter().find(|p| p.id == id)
     }
 
-    pub fn comp_pipeline(&self) -> Option<&wgpu::RenderPipeline> {
-        self.cache.as_ref().and_then(|p| p.comp.as_ref())
+    pub fn warp_pipeline(&self, id: u64) -> Option<&wgpu::RenderPipeline> {
+        self.pipes(id).and_then(|p| p.warp.as_ref())
+    }
+
+    pub fn comp_pipeline(&self, id: u64) -> Option<&wgpu::RenderPipeline> {
+        self.pipes(id).and_then(|p| p.comp.as_ref())
     }
 
     /// The group-1 bind (custom textures), when the preset uses any.
-    pub fn custom_bind(&self) -> Option<&wgpu::BindGroup> {
-        self.cache.as_ref().and_then(|p| p.custom.as_ref())
+    pub fn custom_bind(&self, id: u64) -> Option<&wgpu::BindGroup> {
+        self.pipes(id).and_then(|p| p.custom.as_ref())
     }
 
-    /// Fill the shared uniform (`ApplyShaderParams`'s constant writes).
+    /// Fill one pass's uniform (`ApplyShaderParams`'s constant writes) —
+    /// slot 0 = current preset, slot 1 = the blend's outgoing preset.
     pub fn write_uniform(
         &self,
         queue: &wgpu::Queue,
         frame: &Md2Frame,
+        slot: usize,
         canvas_w: u32,
         canvas_h: u32,
         shade: [[f32; 4]; 4],
@@ -615,7 +630,7 @@ impl Md2Gpu {
             ts_noise: std::array::from_fn(|i| self.noise[i].ts),
             rot: *frame.rot,
         };
-        queue.write_buffer(&self.ubuf, 0, bytemuck::bytes_of(&u));
+        queue.write_buffer(&self.ubufs[slot], 0, bytemuck::bytes_of(&u));
     }
 
     /// The preset-shader bind group for this frame (`main` = the texture the
@@ -628,6 +643,7 @@ impl Md2Gpu {
         main: &wgpu::TextureView,
         s_fc: &wgpu::Sampler,
         s_fw: &wgpu::Sampler,
+        slot: usize,
     ) -> wgpu::BindGroup {
         let e = |binding, resource| wgpu::BindGroupEntry { binding, resource };
         let tv = wgpu::BindingResource::TextureView;
@@ -636,7 +652,7 @@ impl Md2Gpu {
             label: Some("md2 bind"),
             layout: &self.layout,
             entries: &[
-                e(0, self.ubuf.as_entire_binding()),
+                e(0, self.ubufs[slot].as_entire_binding()),
                 e(1, tv(main)),
                 e(2, wgpu::BindingResource::Sampler(s_fc)),
                 e(3, wgpu::BindingResource::Sampler(&self.sampler_pc)),
