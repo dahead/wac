@@ -23,9 +23,23 @@ is polish, fidelity, or platform follow-up.
 
 ## Platform follow-up
 
-- **Windows: broad manual testing.** Builds and runs; needs a full feature pass
-  (WASAPI audio, DX12/Vulkan render, `%APPDATA%\wac` paths, `.dll` plugin load,
-  menus, single-instance via named pipe).
+- **Windows: broad manual testing.** Partly done (2026-08-14, native build on a
+  Proxmox Windows VM reachable over SSH). **Verified:** `cargo build` +
+  `cargo test` (199 pass, 0 fail); every `--shot*` mode renders pixel-correct
+  (incl. resized-playlist chrome tiling and `WAC_TIME_NEG`); `--probe` decodes
+  identically to Linux; `--selftest` degrades cleanly to "no default output
+  device" on a VM without audio; `scripts/build.ps1` and `scripts/package.ps1`
+  (the latter surfaced and fixed a real `SHA256SUMS` line-joining bug); the zip
+  stages both `.dll` vis plugins with their presets; `avs.dll`/`milkdrop.dll`
+  load via `LoadLibrary` and report `wac_vis_abi_version = 2` with
+  `wac_vis_create` present; MilkDrop's `md2shot` renders all five bundled
+  presets plus a soft-cut blend frame on DX12 (MD2 HLSL→WGSL path included).
+  WASAPI audio confirmed separately on real hardware.
+  **Still open** — all need an interactive desktop session (a headless SSH
+  session has no valid wgpu surface: `Surface::configure → Invalid surface`):
+  live windowed rendering, `%APPDATA%\wac` config/preset self-seeding on first
+  run, in-app `.dll` vis-plugin load, single-instance via named pipe, menus,
+  dragging/snap-dock, and media-key hotkeys.
 - **Windows install/uninstall scripts.** `scripts/install.ps1` /
   `uninstall.ps1` (Start-menu shortcut + deploy `avs.dll`/presets), to match the
   Linux `install.sh`/`uninstall.sh`. The release zip is portable (run in place),
