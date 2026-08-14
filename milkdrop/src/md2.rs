@@ -35,14 +35,15 @@ pub struct Md2Preset {
 }
 
 impl Md2Preset {
-    /// Build from a parsed preset, or `None` when it has no MD2 shaders.
-    pub fn from_preset(preset: &MilkPreset, rng: &mut Rng) -> Option<Arc<Self>> {
-        let (warp_ps, comp_ps) = preset.ps_versions();
+    /// Build from a parsed preset. MD1 presets (or missing stages) get
+    /// generated default shader text — the original always runs the shader
+    /// pipeline when ps >= 2, synthesizing warp/comp HLSL from the preset's
+    /// fixed-function params at import (`GenDefaultWarpShader`/
+    /// `GenDefaultCompShader`).
+    pub fn from_preset(preset: &MilkPreset, rng: &mut Rng) -> Arc<Self> {
+        let (mut warp_ps, mut comp_ps) = preset.ps_versions();
         let has_warp = warp_ps > 0 && !preset.warp_shader.trim().is_empty();
         let has_comp = comp_ps > 0 && !preset.comp_shader.trim().is_empty();
-        if !has_warp && !has_comp {
-            return None;
-        }
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         let mut frand = || (rng.next_u64() % 10_000) as f32 / 10_000.0;
         let rand_preset = [frand(), frand(), frand(), frand()];
@@ -62,15 +63,30 @@ impl Md2Preset {
         let warp_text = if has_warp {
             preset.warp_shader.clone()
         } else {
-            String::new()
+            warp_ps = 2;
+            gen_warp_text(
+                preset.get("fdecay", 0.98),
+                preset.get("btexwrap", 1.0) > 0.0,
+            )
         };
         let comp_text = if has_comp {
             preset.comp_shader.clone()
         } else {
-            String::new()
+            comp_ps = 2;
+            gen_comp_text(
+                preset.get("fgammaadj", 2.0),
+                preset.get("fvideoechoalpha", 0.0),
+                preset.get("fvideoechozoom", 2.0),
+                preset.get("nvideoechoorientation", 0.0) as i32,
+                preset.get("fshader", 0.0),
+                preset.get("bbrighten", 0.0) > 0.0,
+                preset.get("bdarken", 0.0) > 0.0,
+                preset.get("bsolarize", 0.0) > 0.0,
+                preset.get("binvert", 0.0) > 0.0,
+            )
         };
         let blur_levels = blur_levels_used(&warp_text, &comp_text);
-        Some(Arc::new(Self {
+        Arc::new(Self {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             warp_text,
             comp_text,
@@ -81,8 +97,84 @@ impl Md2Preset {
             rot_speed,
             xlate,
             blur_levels,
-        }))
+        })
     }
+}
+
+/// `GenWarpPShaderText` — the warp shader the original synthesizes for a
+/// preset without one. Values bake at load with the original's `%.2f`
+/// formatting; that rounds e.g. decay 0.996 up to 1.00 (no decay at all) —
+/// a real quirk of MilkDrop 2's MD1 handling, kept verbatim. The original
+/// picks plain `sampler_main` for wrap (its default address mode); wac's
+/// main-sampler default is clamp, so the wrap case is spelled `_fw`.
+pub fn gen_warp_text(decay: f64, wrap: bool) -> String {
+    format!(
+        "shader_body\n{{\n\
+         \x20   // sample previous frame\n\
+         \x20   ret = tex2D( sampler{}_main, uv ).xyz;\n\
+         \x20   \n\
+         \x20   // darken (decay) over time\n\
+         \x20   ret *= {decay:.2}; //or try: ret -= 0.004;\n\
+         }}\n",
+        if wrap { "_fw" } else { "_fc" },
+    )
+}
+
+/// `GenCompPShaderText` — the composite shader synthesized from the MD1
+/// fixed-function params (video echo, gamma, hue shade, filters), values
+/// baked at load like the original (per-frame writes to echo/gamma vars
+/// don't reach the shader pipeline there either).
+#[allow(clippy::too_many_arguments)]
+pub fn gen_comp_text(
+    brightness: f64,
+    ve_alpha: f64,
+    ve_zoom: f64,
+    ve_orient: i32,
+    hue_shader: f64,
+    brighten: bool,
+    darken: bool,
+    solarize: bool,
+    invert: bool,
+) -> String {
+    let mut b = String::from("shader_body\n{\n");
+    if ve_alpha > 0.001 {
+        let ox = if ve_orient % 2 == 1 { -1 } else { 1 };
+        let oy = if ve_orient >= 2 { -1 } else { 1 };
+        b += &format!(
+            "    float2 uv_echo = (uv - 0.5)*{:.3}*float2({ox},{oy}) + 0.5;\n",
+            1.0 / ve_zoom
+        );
+        b += "    ret = lerp( tex2D(sampler_main, uv).xyz, \n";
+        b += "                tex2D(sampler_main, uv_echo).xyz, \n";
+        b += &format!("                {ve_alpha:.2} \n");
+        b += "              ); //video echo\n";
+    } else {
+        b += "    ret = tex2D(sampler_main, uv).xyz;\n";
+    }
+    b += &format!("    ret *= {brightness:.2}; //gamma\n");
+    if hue_shader >= 1.0 {
+        b += "    ret *= hue_shader; //old hue shader effect\n";
+    } else if hue_shader > 0.001 {
+        b += &format!(
+            "    ret *= {:.2} + {:.2}*hue_shader; //old hue shader effect\n",
+            1.0 - hue_shader,
+            hue_shader
+        );
+    }
+    if brighten {
+        b += "    ret = sqrt(ret); //brighten\n";
+    }
+    if darken {
+        b += "    ret *= ret; //darken\n";
+    }
+    if solarize {
+        b += "    ret = ret*(1-ret)*4; //solarize\n";
+    }
+    if invert {
+        b += "    ret = 1 - ret; //invert\n";
+    }
+    b += "}\n";
+    b
 }
 
 /// Everything the GPU backend needs to run the MD2 shaders for one frame.
@@ -262,10 +354,45 @@ mod tests {
     }
 
     #[test]
-    fn md1_preset_has_no_md2_state() {
-        let p = crate::preset::parse("fdecay=0.98\n");
+    fn md1_preset_gets_generated_default_shaders() {
+        let p = crate::preset::parse(
+            "fdecay=0.98\nfgammaadj=1.5\nfvideoechoalpha=0.5\nfvideoechozoom=2.0\n\
+             nvideoechoorientation=3\nbinvert=1\n",
+        );
         let mut rng = Rng(1);
-        assert!(Md2Preset::from_preset(&p, &mut rng).is_none());
+        let md2 = Md2Preset::from_preset(&p, &mut rng);
+        assert_eq!((md2.warp_ps, md2.comp_ps), (2, 2));
+        assert!(md2.warp_text.contains("ret *= 0.98;"), "{}", md2.warp_text);
+        assert!(
+            md2.comp_text
+                .contains("(uv - 0.5)*0.500*float2(-1,-1) + 0.5"),
+            "{}",
+            md2.comp_text
+        );
+        assert!(md2.comp_text.contains("ret *= 1.50; //gamma"));
+        assert!(md2.comp_text.contains("1 - ret; //invert"));
+        assert_eq!(md2.blur_levels, 0);
+        // Both generated stages must translate cleanly.
+        crate::hlsl::translate(&md2.warp_text).unwrap();
+        crate::hlsl::translate(&md2.comp_text).unwrap();
+    }
+
+    #[test]
+    fn generated_warp_keeps_the_originals_decay_rounding_quirk() {
+        // %.2f bakes fdecay=0.996 as 1.00 — no decay at all, like MilkDrop 2.
+        let p = crate::preset::parse("fdecay=0.996\n");
+        let mut rng = Rng(1);
+        let md2 = Md2Preset::from_preset(&p, &mut rng);
+        assert!(md2.warp_text.contains("ret *= 1.00;"), "{}", md2.warp_text);
+    }
+
+    #[test]
+    fn generated_warp_honors_tex_wrap() {
+        let mut rng = Rng(1);
+        let wrap = Md2Preset::from_preset(&crate::preset::parse("btexwrap=1\n"), &mut rng);
+        let clamp = Md2Preset::from_preset(&crate::preset::parse("btexwrap=0\n"), &mut rng);
+        assert!(wrap.warp_text.contains("sampler_fw_main"));
+        assert!(clamp.warp_text.contains("sampler_fc_main"));
     }
 
     #[test]
@@ -288,7 +415,7 @@ mod tests {
         assert!(p.warp_shader.contains("shader_body"));
         assert!(p.comp_shader.contains("GetPixel"));
         let mut rng = Rng(7);
-        let md2 = Md2Preset::from_preset(&p, &mut rng).unwrap();
+        let md2 = Md2Preset::from_preset(&p, &mut rng);
         assert!(md2.warp_ps == 2 && md2.comp_ps == 2);
         // Later banks spin faster than earlier ones (the 0.9·(k/8)^3.2 ramp).
         let s = |k: usize| {

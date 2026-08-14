@@ -30,8 +30,12 @@ pub struct PresetRuntime {
     pub wave_mode: i32,
     pub echo_alpha_default: f64,
     pub echo_orient: i32,
-    /// MilkDrop 2 shader state (`None` for MD1 presets).
-    pub md2: Option<Arc<Md2Preset>>,
+    /// When this preset was loaded (engine time) — drives the shader
+    /// pipeline's per-preset `time` uniform.
+    pub start_time: f64,
+    /// MilkDrop 2 shader state (generated default shaders for MD1 presets —
+    /// the GPU path always runs the shader pipeline, like the original).
+    pub md2: Arc<Md2Preset>,
 }
 
 impl std::fmt::Debug for PresetRuntime {
@@ -92,6 +96,7 @@ impl PresetRuntime {
             wave_mode: preset.get("nwavemode", 0.0) as i32,
             echo_alpha_default: preset.get("fvideoechoalpha", 0.0),
             echo_orient: preset.get("nvideoechoorientation", 0.0) as i32,
+            start_time: time,
             preset,
             vars,
             prog_frame,

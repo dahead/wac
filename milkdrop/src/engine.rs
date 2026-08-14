@@ -488,58 +488,23 @@ impl MilkEngine {
             shader: self.blended_scalar("fshader", 0.0),
             time: self.time,
         };
-        // MilkDrop 2 shader inputs (GPU backends only; None for MD1).
-        let md2 = self.cur.md2.as_ref().map(|m| {
-            let vars = &self.cur.vars;
-            let raw_min = [
-                vars.get_named("blur1_min") as f32,
-                vars.get_named("blur2_min") as f32,
-                vars.get_named("blur3_min") as f32,
-            ];
-            let raw_max = [
-                vars.get_named("blur1_max") as f32,
-                vars.get_named("blur2_max") as f32,
-                vars.get_named("blur3_max") as f32,
-            ];
-            let (blur_min, blur_max) = md2::safe_blur_min_max(raw_min, raw_max);
-            let mut q = [0f32; 32];
-            for (i, qv) in q.iter_mut().enumerate() {
-                *qv = vars.ctx.get(vars.q[i]) as f32;
-            }
-            let rot = md2::rot_matrices(m, self.time as f32, &mut self.rng);
-            let mut frand = || (self.rng.frand()) as f32;
-            let t_preset = self.time - self.preset_start_time;
-            Md2Frame {
-                preset: m.clone(),
-                q,
-                blur_min,
-                blur_max,
-                edge_darken: vars.get_named("blur1_edge_darken") as f32,
-                rand_frame: [frand(), frand(), frand(), frand()],
-                time_wrapped: (t_preset - (t_preset / 10000.0).floor() * 10000.0) as f32,
-                time_global: self.time as f32,
-                fps: fps as f32,
-                frame: self.frame_count as f32,
-                progress: progress as f32,
-                imm_rel: [
-                    self.sound.bass() as f32,
-                    self.sound.mid() as f32,
-                    self.sound.treb() as f32,
-                ],
-                avg_rel: [
-                    self.sound.bass_att() as f32,
-                    self.sound.mid_att() as f32,
-                    self.sound.treb_att() as f32,
-                ],
-                rot,
-            }
-        });
+        // MilkDrop 2 shader inputs (GPU backends only; MD1 presets carry
+        // generated default shaders, so every preset has them).
+        let md2 = build_md2_frame(
+            &self.cur,
+            &self.sound,
+            &mut self.rng,
+            self.time,
+            fps,
+            self.frame_count,
+            progress,
+        );
 
         FramePlan {
             uvs,
             warp: wp,
             comp: cp,
-            md2,
+            md2: Some(md2),
         }
     }
 
@@ -570,6 +535,59 @@ pub struct FramePlan {
     pub comp: composite::Params,
     /// MilkDrop 2 shader inputs (`None` for MD1 presets / CPU backends).
     pub md2: Option<Md2Frame>,
+}
+
+/// The per-preset shader inputs `ApplyShaderParams` uploads each frame —
+/// built from one runtime's own post-`per_frame` variables (during a blend
+/// each preset gets its own frame, like the original's per-state call).
+fn build_md2_frame(
+    rt: &PresetRuntime,
+    sound: &Sound,
+    rng: &mut Rng,
+    time: f64,
+    fps: f64,
+    frame_count: u64,
+    progress: f64,
+) -> Md2Frame {
+    let vars = &rt.vars;
+    let raw_min = [
+        vars.get_named("blur1_min") as f32,
+        vars.get_named("blur2_min") as f32,
+        vars.get_named("blur3_min") as f32,
+    ];
+    let raw_max = [
+        vars.get_named("blur1_max") as f32,
+        vars.get_named("blur2_max") as f32,
+        vars.get_named("blur3_max") as f32,
+    ];
+    let (blur_min, blur_max) = md2::safe_blur_min_max(raw_min, raw_max);
+    let mut q = [0f32; 32];
+    for (i, qv) in q.iter_mut().enumerate() {
+        *qv = vars.ctx.get(vars.q[i]) as f32;
+    }
+    let rot = md2::rot_matrices(&rt.md2, time as f32, rng);
+    let mut frand = || (rng.frand()) as f32;
+    let t_preset = time - rt.start_time;
+    Md2Frame {
+        preset: rt.md2.clone(),
+        q,
+        blur_min,
+        blur_max,
+        edge_darken: vars.get_named("blur1_edge_darken") as f32,
+        rand_frame: [frand(), frand(), frand(), frand()],
+        time_wrapped: (t_preset - (t_preset / 10000.0).floor() * 10000.0) as f32,
+        time_global: time as f32,
+        fps: fps as f32,
+        frame: frame_count as f32,
+        progress: progress as f32,
+        imm_rel: [sound.bass() as f32, sound.mid() as f32, sound.treb() as f32],
+        avg_rel: [
+            sound.bass_att() as f32,
+            sound.mid_att() as f32,
+            sound.treb_att() as f32,
+        ],
+        rot,
+    }
 }
 
 /// Aspect factors from the framebuffer size — the long axis gets 1.0.
