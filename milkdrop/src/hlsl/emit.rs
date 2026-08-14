@@ -1,0 +1,763 @@
+//! WGSL emission with lightweight type inference. HLSL's implicit
+//! scalar↔vector promotion and int→float coercion become explicit here;
+//! `mul`/matrix conventions rely on the uniform matrices being uploaded
+//! row-major and read column-major (i.e. transposed), so `mul(a, b)` is
+//! always emitted as `(b * a)` and both indexing and constructors stay
+//! argument-identical.
+
+use std::collections::HashMap;
+
+use super::parse::{Expr, FnDef, Shader, Stmt, Ty};
+
+fn wgsl_ty(ty: Ty) -> &'static str {
+    match ty {
+        Ty::Float => "f32",
+        Ty::Vec2 => "vec2f",
+        Ty::Vec3 => "vec3f",
+        Ty::Vec4 => "vec4f",
+        Ty::Int => "i32",
+        Ty::Bool => "bool",
+        Ty::Mat2 => "mat2x2f",
+        Ty::Mat3 => "mat3x3f",
+        Ty::Mat4 => "mat4x4f",
+    }
+}
+
+/// Include-file identifiers → (WGSL expression, type).
+fn builtin_ident(name: &str) -> Option<(String, Ty)> {
+    use Ty::*;
+    let named = |s: &str, t: Ty| Some((s.to_string(), t));
+    match name {
+        "time" => named("U.c2.x", Float),
+        "fps" => named("U.c2.y", Float),
+        "frame" => named("U.c2.z", Float),
+        "progress" => named("U.c2.w", Float),
+        "bass" => named("U.c3.x", Float),
+        "mid" => named("U.c3.y", Float),
+        "treb" => named("U.c3.z", Float),
+        "vol" => named("U.c3.w", Float),
+        "bass_att" => named("U.c4.x", Float),
+        "mid_att" => named("U.c4.y", Float),
+        "treb_att" => named("U.c4.z", Float),
+        "vol_att" => named("U.c4.w", Float),
+        "blur1_min" => named("U.c6.z", Float),
+        "blur1_max" => named("U.c6.w", Float),
+        "blur2_min" => named("U.c13.x", Float),
+        "blur2_max" => named("U.c13.y", Float),
+        "blur3_min" => named("U.c13.z", Float),
+        "blur3_max" => named("U.c13.w", Float),
+        "mip_x" => named("U.c12.x", Float),
+        "mip_y" => named("U.c12.y", Float),
+        "mip_avg" => named("U.c12.z", Float),
+        "mip_xy" => named("U.c12.xy", Vec2),
+        "aspect" => named("U.c0", Vec4),
+        "texsize" => named("U.c7", Vec4),
+        "roam_cos" => named("U.c8", Vec4),
+        "roam_sin" => named("U.c9", Vec4),
+        "slow_roam_cos" => named("U.c10", Vec4),
+        "slow_roam_sin" => named("U.c11", Vec4),
+        "rand_frame" => named("U.rand_frame", Vec4),
+        "rand_preset" => named("U.rand_preset", Vec4),
+        "M_PI" => named("3.14159265359", Float),
+        // note: the original's M_PI_2 is 2π, not π/2.
+        "M_PI_2" => named("6.28318530718", Float),
+        "M_INV_PI_2" => named("0.159154943091895", Float),
+        _ => {
+            if let Some(rest) = name.strip_prefix('q')
+                && let Ok(n) = rest.parse::<u32>()
+                && (1..=32).contains(&n)
+            {
+                let bank = (n - 1) / 4;
+                let comp = ["x", "y", "z", "w"][((n - 1) % 4) as usize];
+                let banks = ["qa", "qb", "qc", "qd", "qe", "qf", "qg", "qh"];
+                return Some((format!("U.{}.{comp}", banks[bank as usize]), Float));
+            }
+            if let Some(rest) = name.strip_prefix("_q")
+                && rest.len() == 1
+                && ("a"..="h").contains(&rest)
+            {
+                return Some((format!("U.q{rest}"), Vec4));
+            }
+            if let Some(rest) = name.strip_prefix("_c")
+                && let Ok(n) = rest.parse::<u32>()
+                && n <= 13
+            {
+                return Some((format!("U.c{n}"), Vec4));
+            }
+            if let Some(rest) = name.strip_prefix("texsize_") {
+                let known = [
+                    "noise_lq",
+                    "noise_lq_lite",
+                    "noise_mq",
+                    "noise_hq",
+                    "noisevol_lq",
+                    "noisevol_hq",
+                ];
+                if known.contains(&rest) {
+                    return Some((format!("U.ts_{rest}"), Vec4));
+                }
+            }
+            if let Some(suffix) = name.strip_prefix("rot_") {
+                let known = [
+                    "s1", "s2", "s3", "s4", "d1", "d2", "d3", "d4", "f1", "f2", "f3", "f4", "vf1",
+                    "vf2", "vf3", "vf4", "uf1", "uf2", "uf3", "uf4", "rand1", "rand2", "rand3",
+                    "rand4",
+                ];
+                if known.contains(&suffix) {
+                    return Some((format!("U.{name}"), Mat4));
+                }
+            }
+            None
+        }
+    }
+}
+
+/// `tex2D`/`tex3D` sampler name → (WGSL helper, expected coord lanes).
+fn sampler_helper(name: &str) -> Option<(&'static str, u8)> {
+    Some(match name {
+        "sampler_main" | "sampler_fc_main" | "sampler_FC_main" => ("tex_main", 2),
+        "sampler_pc_main" | "sampler_PC_main" => ("tex_main_pc", 2),
+        "sampler_fw_main" | "sampler_FW_main" => ("tex_main_fw", 2),
+        "sampler_pw_main" | "sampler_PW_main" => ("tex_main_pw", 2),
+        "sampler_noise_lq" => ("tex_noise_lq", 2),
+        "sampler_noise_lq_lite" => ("tex_noise_lq_lite", 2),
+        "sampler_noise_mq" => ("tex_noise_mq", 2),
+        "sampler_noise_hq" => ("tex_noise_hq", 2),
+        "sampler_noisevol_lq" => ("tex_noisevol_lq", 3),
+        "sampler_noisevol_hq" => ("tex_noisevol_hq", 3),
+        "sampler_blur1" => ("tex_blur1", 2),
+        "sampler_blur2" => ("tex_blur2", 2),
+        "sampler_blur3" => ("tex_blur3", 2),
+        _ => return None,
+    })
+}
+
+/// Component-wise intrinsics that keep their name (result = widest arg).
+const SAME_NAME: &[&str] = &[
+    "abs",
+    "acos",
+    "asin",
+    "atan",
+    "atan2",
+    "ceil",
+    "clamp",
+    "cos",
+    "cosh",
+    "degrees",
+    "exp",
+    "exp2",
+    "floor",
+    "log",
+    "log2",
+    "max",
+    "min",
+    "pow",
+    "radians",
+    "round",
+    "saturate",
+    "sign",
+    "sin",
+    "sinh",
+    "smoothstep",
+    "sqrt",
+    "step",
+    "tan",
+    "tanh",
+    "trunc",
+];
+
+pub struct Emitter {
+    scopes: Vec<HashMap<String, Ty>>,
+    fns: HashMap<String, (Vec<Ty>, Ty)>,
+    tmp: u32,
+}
+
+type EResult = Result<(String, Ty), String>;
+
+impl Emitter {
+    pub fn new() -> Self {
+        let mut base = HashMap::new();
+        // Wrapper-provided locals.
+        base.insert("uv".to_string(), Ty::Vec2);
+        base.insert("uv_orig".to_string(), Ty::Vec2);
+        base.insert("rad".to_string(), Ty::Float);
+        base.insert("ang".to_string(), Ty::Float);
+        base.insert("ret".to_string(), Ty::Vec3);
+        base.insert("hue_shader".to_string(), Ty::Vec3);
+        Self {
+            scopes: vec![base],
+            fns: HashMap::new(),
+            tmp: 0,
+        }
+    }
+
+    fn lookup(&self, name: &str) -> Option<Ty> {
+        self.scopes.iter().rev().find_map(|s| s.get(name).copied())
+    }
+
+    fn declare(&mut self, name: &str, ty: Ty) {
+        self.scopes.last_mut().unwrap().insert(name.to_string(), ty);
+    }
+
+    /// Coerce `expr` from `from` to `to` (int→float, scalar→vector splat).
+    fn coerce(&self, expr: String, from: Ty, to: Ty) -> Result<String, String> {
+        if from == to {
+            return Ok(expr);
+        }
+        match (from, to) {
+            (Ty::Int, Ty::Float) => {
+                if expr.chars().all(|c| c.is_ascii_digit()) {
+                    Ok(format!("{expr}.0"))
+                } else {
+                    Ok(format!("f32({expr})"))
+                }
+            }
+            (Ty::Float, Ty::Int) => Ok(format!("i32({expr})")),
+            (Ty::Float, Ty::Vec2 | Ty::Vec3 | Ty::Vec4) => Ok(format!("{}({expr})", wgsl_ty(to))),
+            (Ty::Int, Ty::Vec2 | Ty::Vec3 | Ty::Vec4) => {
+                let f = self.coerce(expr, Ty::Int, Ty::Float)?;
+                Ok(format!("{}({f})", wgsl_ty(to)))
+            }
+            // HLSL implicit truncation (vec4 → vec3 → vec2 → float).
+            (Ty::Vec2 | Ty::Vec3 | Ty::Vec4, _)
+                if to.lanes().zip(from.lanes()).is_some_and(|(t, f)| t < f) =>
+            {
+                let sw = &"xyzw"[..to.lanes().unwrap() as usize];
+                Ok(format!("({expr}).{sw}"))
+            }
+            _ => Err(format!("cannot coerce {from:?} to {to:?}")),
+        }
+    }
+
+    /// The common type of two operands under HLSL promotion.
+    fn common(a: Ty, b: Ty) -> Result<Ty, String> {
+        if a == b {
+            return Ok(a);
+        }
+        let (la, lb) = (a.lanes(), b.lanes());
+        match (la, lb) {
+            (Some(1), Some(1)) => Ok(Ty::Float), // int/float mix
+            (Some(1), Some(_)) => Ok(b),
+            (Some(_), Some(1)) => Ok(a),
+            _ => Err(format!("incompatible types {a:?} and {b:?}")),
+        }
+    }
+
+    fn expr(&mut self, e: &Expr) -> EResult {
+        match e {
+            Expr::Num { text, is_float } => {
+                if *is_float {
+                    let t = if text.contains('.') || text.contains('e') || text.contains('E') {
+                        text.clone()
+                    } else {
+                        format!("{text}.0")
+                    };
+                    Ok((t, Ty::Float))
+                } else {
+                    Ok((text.clone(), Ty::Int))
+                }
+            }
+            Expr::Ident(name) => {
+                if let Some(ty) = self.lookup(name) {
+                    Ok((name.clone(), ty))
+                } else if let Some(hit) = builtin_ident(name) {
+                    Ok(hit)
+                } else {
+                    Err(format!("unknown identifier {name:?}"))
+                }
+            }
+            Expr::Member(base, m) => {
+                let (bs, bt) = self.expr(base)?;
+                let lanes = m.len() as u8;
+                if !(1..=4).contains(&lanes)
+                    || !m.chars().all(|c| "xyzw".contains(c) || "rgba".contains(c))
+                {
+                    return Err(format!("unsupported member .{m}"));
+                }
+                if bt.lanes().is_none_or(|l| l < 2) {
+                    return Err(format!("swizzle .{m} on non-vector {bt:?}"));
+                }
+                Ok((format!("{bs}.{m}"), Ty::vec_of(lanes)))
+            }
+            Expr::Index(base, idx) => {
+                let (bs, bt) = self.expr(base)?;
+                let (is, it) = self.expr(idx)?;
+                let is = self.coerce(is, it, Ty::Int)?;
+                let out = match bt {
+                    Ty::Mat2 => Ty::Vec2,
+                    Ty::Mat3 => Ty::Vec3,
+                    Ty::Mat4 => Ty::Vec4,
+                    Ty::Vec2 | Ty::Vec3 | Ty::Vec4 => Ty::Float,
+                    _ => return Err("indexing a scalar".into()),
+                };
+                Ok((format!("{bs}[{is}]"), out))
+            }
+            Expr::Unary(op, inner) => {
+                let (s, t) = self.expr(inner)?;
+                Ok((format!("{op}({s})"), t))
+            }
+            Expr::Cast(ty, inner) => {
+                let (s, t) = self.expr(inner)?;
+                Ok((self.coerce(s, t, *ty)?, *ty))
+            }
+            Expr::Binary(op, a, b) => self.binary(op, a, b),
+            Expr::Ternary(c, a, b) => {
+                let (cs, ct) = self.expr(c)?;
+                if ct != Ty::Bool {
+                    return Err("ternary condition must be bool".into());
+                }
+                let (as_, at) = self.expr(a)?;
+                let (bs, bt) = self.expr(b)?;
+                let common = Self::common(at, bt)?;
+                let as_ = self.coerce(as_, at, common)?;
+                let bs = self.coerce(bs, bt, common)?;
+                Ok((format!("select({bs}, {as_}, {cs})"), common))
+            }
+            Expr::Call(name, args) => self.call(name, args),
+        }
+    }
+
+    fn binary(&mut self, op: &str, a: &Expr, b: &Expr) -> EResult {
+        let (as_, at) = self.expr(a)?;
+        let (bs, bt) = self.expr(b)?;
+        match op {
+            "&&" | "||" => {
+                if at != Ty::Bool || bt != Ty::Bool {
+                    return Err(format!("{op} needs bools"));
+                }
+                Ok((format!("(({as_}) {op} ({bs}))"), Ty::Bool))
+            }
+            "==" | "!=" | "<" | ">" | "<=" | ">=" => {
+                let common = Self::common(at, bt)?;
+                if common.lanes() != Some(1) {
+                    return Err("vector comparisons are not supported".into());
+                }
+                let as_ = self.coerce(as_, at, common)?;
+                let bs = self.coerce(bs, bt, common)?;
+                Ok((format!("(({as_}) {op} ({bs}))"), Ty::Bool))
+            }
+            _ => {
+                // Arithmetic. WGSL natively allows vector⊙scalar for
+                // + - * / %, and matrix*vector — only int/float mixes coerce.
+                let mut as_ = as_;
+                let mut bs = bs;
+                let (mut at, mut bt) = (at, bt);
+                if at == Ty::Int && bt != Ty::Int && bt.lanes().is_some() {
+                    as_ = self.coerce(as_, Ty::Int, Ty::Float)?;
+                    at = Ty::Float;
+                }
+                if bt == Ty::Int && at != Ty::Int && at.lanes().is_some() {
+                    bs = self.coerce(bs, Ty::Int, Ty::Float)?;
+                    bt = Ty::Float;
+                }
+                let out = match (at.lanes(), bt.lanes()) {
+                    (Some(1), Some(1)) => at, // same after coercion
+                    (Some(1), Some(_)) => bt,
+                    (Some(_), Some(1)) => at,
+                    (Some(x), Some(y)) if x == y => at,
+                    // matrix * vector (rare in raw operator form).
+                    _ if op == "*" => match (at, bt) {
+                        (Ty::Mat2, Ty::Vec2) | (Ty::Mat3, Ty::Vec3) | (Ty::Mat4, Ty::Vec4) => bt,
+                        (Ty::Vec2, Ty::Mat2) | (Ty::Vec3, Ty::Mat3) | (Ty::Vec4, Ty::Mat4) => at,
+                        _ => return Err(format!("bad operands for *: {at:?}, {bt:?}")),
+                    },
+                    _ => return Err(format!("bad operands for {op}: {at:?}, {bt:?}")),
+                };
+                Ok((format!("(({as_}) {op} ({bs}))"), out))
+            }
+        }
+    }
+
+    fn call(&mut self, name: &str, args: &[Expr]) -> EResult {
+        // Type constructors.
+        if let Some(ty) = Ty::from_name(name) {
+            if args.len() == 1 {
+                let (s, t) = self.expr(&args[0])?;
+                return Ok((self.coerce(s, t, ty)?, ty));
+            }
+            let mut parts = Vec::new();
+            for a in args {
+                let (s, t) = self.expr(a)?;
+                // Int literal args inside a float constructor.
+                let s = if t == Ty::Int {
+                    self.coerce(s, Ty::Int, Ty::Float)?
+                } else {
+                    s
+                };
+                parts.push(s);
+            }
+            return Ok((format!("{}({})", wgsl_ty(ty), parts.join(", ")), ty));
+        }
+        // Texture fetches.
+        if matches!(name, "tex2D" | "tex2d" | "tex3D" | "tex3d") {
+            let [Expr::Ident(sampler), coord] = args else {
+                return Err(format!("{name} needs (sampler, coords)"));
+            };
+            let Some((helper, lanes)) = sampler_helper(sampler) else {
+                return Err(format!("unknown sampler {sampler:?}"));
+            };
+            let (cs, ct) = self.expr(coord)?;
+            let cs = if ct.lanes() == Some(lanes) {
+                cs
+            } else if ct == Ty::Vec3 && lanes == 2 {
+                // tex3D on a 2D texture: the include-file fallback drops z.
+                format!("({cs}).xy")
+            } else if ct == Ty::Vec2 && lanes == 3 {
+                format!("vec3f({cs}, 0.0)")
+            } else {
+                self.coerce(cs, ct, Ty::vec_of(lanes))?
+            };
+            return Ok((format!("{helper}({cs})"), Ty::Vec4));
+        }
+        match name {
+            "GetMain" | "GetPixel" => {
+                let (cs, ct) = self.one_arg(args, name)?;
+                let cs = self.coerce(cs, ct, Ty::Vec2)?;
+                return Ok((format!("tex_main({cs}).xyz"), Ty::Vec3));
+            }
+            "GetBlur1" | "GetBlur2" | "GetBlur3" => {
+                let (cs, ct) = self.one_arg(args, name)?;
+                let cs = self.coerce(cs, ct, Ty::Vec2)?;
+                let n = &name[7..];
+                return Ok((format!("get_blur{n}({cs})"), Ty::Vec3));
+            }
+            "lum" => {
+                let (cs, ct) = self.one_arg(args, name)?;
+                let cs = self.coerce(cs, ct, Ty::Vec3)?;
+                return Ok((format!("lum({cs})"), Ty::Float));
+            }
+            "mul" => {
+                if args.len() != 2 {
+                    return Err("mul needs 2 args".into());
+                }
+                let (as_, at) = self.expr(&args[0])?;
+                let (bs, bt) = self.expr(&args[1])?;
+                let out = match (at, bt) {
+                    (Ty::Vec2, Ty::Mat2) | (Ty::Mat2, Ty::Vec2) => Ty::Vec2,
+                    (Ty::Vec3, Ty::Mat3) | (Ty::Mat3, Ty::Vec3) => Ty::Vec3,
+                    (Ty::Vec4, Ty::Mat4) | (Ty::Mat4, Ty::Vec4) => Ty::Vec4,
+                    (Ty::Mat2, Ty::Mat2) => Ty::Mat2,
+                    (Ty::Mat3, Ty::Mat3) => Ty::Mat3,
+                    (Ty::Mat4, Ty::Mat4) => Ty::Mat4,
+                    _ => return Err(format!("mul({at:?}, {bt:?}) unsupported")),
+                };
+                // Transposed-upload convention: mul(a, b) → (b * a).
+                return Ok((format!("(({bs}) * ({as_}))"), out));
+            }
+            "lerp" => {
+                if args.len() != 3 {
+                    return Err("lerp needs 3 args".into());
+                }
+                let (as_, at) = self.expr(&args[0])?;
+                let (bs, bt) = self.expr(&args[1])?;
+                let (ts, tt) = self.expr(&args[2])?;
+                let mut common = Self::common(at, bt)?;
+                if common == Ty::Int {
+                    common = Ty::Float;
+                }
+                let as_ = self.coerce(as_, at, common)?;
+                let bs = self.coerce(bs, bt, common)?;
+                // mix() accepts a scalar last arg for vectors.
+                let ts = if tt == Ty::Int {
+                    self.coerce(ts, Ty::Int, Ty::Float)?
+                } else if tt.lanes() == Some(1) || tt == common {
+                    ts
+                } else {
+                    self.coerce(ts, tt, common)?
+                };
+                return Ok((format!("mix({as_}, {bs}, {ts})"), common));
+            }
+            "frac" => return self.rename_call("fract", args),
+            "rsqrt" => return self.rename_call("inverseSqrt", args),
+            "ddx" => return self.rename_call("dpdx", args),
+            "ddy" => return self.rename_call("dpdy", args),
+            "fmod" => {
+                if args.len() != 2 {
+                    return Err("fmod needs 2 args".into());
+                }
+                return self.binary("%", &args[0], &args[1]);
+            }
+            "dot" | "distance" => {
+                let (parts, tys) = self.promoted_args(args, 2)?;
+                if tys.lanes().is_none() {
+                    return Err(format!("{name} on non-vector"));
+                }
+                return Ok((format!("{name}({})", parts.join(", ")), Ty::Float));
+            }
+            "length" => {
+                let (cs, ct) = self.one_arg(args, name)?;
+                if ct.lanes().is_none() {
+                    return Err("length on non-vector".into());
+                }
+                return Ok((format!("length({cs})"), Ty::Float));
+            }
+            "cross" => {
+                let (parts, _) = self.promoted_args(args, 2)?;
+                return Ok((format!("cross({})", parts.join(", ")), Ty::Vec3));
+            }
+            "normalize" | "reflect" | "refract" => {
+                let mut parts = Vec::new();
+                let mut ty = Ty::Float;
+                for (i, a) in args.iter().enumerate() {
+                    let (s, t) = self.expr(a)?;
+                    if i == 0 {
+                        ty = t;
+                    }
+                    parts.push(s);
+                }
+                return Ok((format!("{name}({})", parts.join(", ")), ty));
+            }
+            _ => {}
+        }
+        if SAME_NAME.contains(&name) {
+            let (parts, ty) = self.promoted_args(args, args.len())?;
+            return Ok((format!("{name}({})", parts.join(", ")), ty));
+        }
+        // User-defined helper functions.
+        if let Some((ptys, ret)) = self.fns.get(name).cloned() {
+            if args.len() != ptys.len() {
+                return Err(format!("{name} expects {} args", ptys.len()));
+            }
+            let mut parts = Vec::new();
+            for (a, want) in args.iter().zip(&ptys) {
+                let (s, t) = self.expr(a)?;
+                parts.push(self.coerce(s, t, *want)?);
+            }
+            return Ok((format!("fn_{name}({})", parts.join(", ")), ret));
+        }
+        Err(format!("unknown function {name:?}"))
+    }
+
+    fn one_arg(&mut self, args: &[Expr], name: &str) -> EResult {
+        let [a] = args else {
+            return Err(format!("{name} needs 1 arg"));
+        };
+        self.expr(a)
+    }
+
+    /// A same-shape intrinsic under a different WGSL name.
+    fn rename_call(&mut self, wgsl_name: &str, args: &[Expr]) -> EResult {
+        let (parts, ty) = self.promoted_args(args, args.len())?;
+        Ok((format!("{wgsl_name}({})", parts.join(", ")), ty))
+    }
+
+    /// Emit `n` args promoted to their common component-wise type.
+    fn promoted_args(&mut self, args: &[Expr], n: usize) -> Result<(Vec<String>, Ty), String> {
+        if args.len() != n {
+            return Err(format!("expected {n} args, got {}", args.len()));
+        }
+        let mut parts = Vec::new();
+        let mut common = Ty::Int;
+        let mut tys = Vec::new();
+        for a in args {
+            let (s, t) = self.expr(a)?;
+            common = Self::common(common, t)?;
+            parts.push(s);
+            tys.push(t);
+        }
+        // Intrinsics are float-typed even when every arg is an int literal.
+        if common == Ty::Int {
+            common = Ty::Float;
+        }
+        let parts = parts
+            .into_iter()
+            .zip(tys)
+            .map(|(s, t)| self.coerce(s, t, common))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok((parts, common))
+    }
+
+    // --- statements --------------------------------------------------------
+
+    fn stmts(&mut self, body: &[Stmt], out: &mut String, indent: usize) -> Result<(), String> {
+        self.scopes.push(HashMap::new());
+        for s in body {
+            self.stmt(s, out, indent)?;
+        }
+        self.scopes.pop();
+        Ok(())
+    }
+
+    fn stmt(&mut self, s: &Stmt, out: &mut String, indent: usize) -> Result<(), String> {
+        let pad = "    ".repeat(indent);
+        match s {
+            Stmt::Decl(ty, decls) => {
+                for (name, init) in decls {
+                    match init {
+                        Some(e) => {
+                            let (es, et) = self.expr(e)?;
+                            let es = self.coerce(es, et, *ty)?;
+                            out.push_str(&format!("{pad}var {name}: {} = {es};\n", wgsl_ty(*ty)));
+                        }
+                        None => {
+                            out.push_str(&format!("{pad}var {name}: {};\n", wgsl_ty(*ty)));
+                        }
+                    }
+                    self.declare(name, *ty);
+                }
+            }
+            Stmt::Assign(lhs, op, rhs) => self.assign(lhs, op, rhs, out, indent)?,
+            Stmt::If(cond, then, els) => {
+                let (cs, ct) = self.expr(cond)?;
+                if ct != Ty::Bool {
+                    return Err("if condition must be bool".into());
+                }
+                out.push_str(&format!("{pad}if ({cs}) {{\n"));
+                self.stmts(then, out, indent + 1)?;
+                if els.is_empty() {
+                    out.push_str(&format!("{pad}}}\n"));
+                } else {
+                    out.push_str(&format!("{pad}}} else {{\n"));
+                    self.stmts(els, out, indent + 1)?;
+                    out.push_str(&format!("{pad}}}\n"));
+                }
+            }
+            Stmt::For(init, cond, inc, body) => {
+                // Emit as init; loop { if !cond break; body; inc; } to keep
+                // the statement machinery uniform.
+                self.scopes.push(HashMap::new());
+                self.stmt(init, out, indent)?;
+                let (cs, ct) = self.expr(cond)?;
+                if ct != Ty::Bool {
+                    return Err("for condition must be bool".into());
+                }
+                out.push_str(&format!("{pad}loop {{\n"));
+                out.push_str(&format!("{pad}    if (!({cs})) {{ break; }}\n"));
+                self.stmts(body, out, indent + 1)?;
+                self.stmt(inc, out, indent + 1)?;
+                out.push_str(&format!("{pad}}}\n"));
+                self.scopes.pop();
+            }
+            Stmt::While(cond, body) => {
+                let (cs, ct) = self.expr(cond)?;
+                if ct != Ty::Bool {
+                    return Err("while condition must be bool".into());
+                }
+                out.push_str(&format!("{pad}while ({cs}) {{\n"));
+                self.stmts(body, out, indent + 1)?;
+                out.push_str(&format!("{pad}}}\n"));
+            }
+            Stmt::Return(e) => match e {
+                Some(e) => {
+                    let (es, _) = self.expr(e)?;
+                    out.push_str(&format!("{pad}return {es};\n"));
+                }
+                None => out.push_str(&format!("{pad}return;\n")),
+            },
+            Stmt::Expr(e) => {
+                let (es, _) = self.expr(e)?;
+                out.push_str(&format!("{pad}_ = {es};\n"));
+            }
+            Stmt::Block(body) => {
+                self.stmts(body, out, indent)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn assign(
+        &mut self,
+        lhs: &Expr,
+        op: &str,
+        rhs: &Expr,
+        out: &mut String,
+        indent: usize,
+    ) -> Result<(), String> {
+        let pad = "    ".repeat(indent);
+        // Expand compound ops so promotion runs through the binary path.
+        let rhs_full = if op.is_empty() {
+            rhs.clone()
+        } else {
+            let op: &'static str = match op {
+                "+" => "+",
+                "-" => "-",
+                "*" => "*",
+                _ => "/",
+            };
+            Expr::Binary(op, Box::new(lhs.clone()), Box::new(rhs.clone()))
+        };
+        match lhs {
+            Expr::Member(base, sw) if sw.len() > 1 => {
+                // WGSL forbids swizzle lvalues: stage through a temp.
+                let (bs, bt) = self.expr(base)?;
+                if bt.lanes().is_none_or(|l| l < 2) {
+                    return Err("swizzle assignment to non-vector".into());
+                }
+                let (rs, rt) = self.expr(&rhs_full)?;
+                let want = Ty::vec_of(sw.len() as u8);
+                let rs = self.coerce(rs, rt, want)?;
+                let tmp = format!("_swz{}", self.tmp);
+                self.tmp += 1;
+                out.push_str(&format!("{pad}let {tmp} = {rs};\n"));
+                for (i, c) in sw.chars().enumerate() {
+                    let comp = ["x", "y", "z", "w"][i];
+                    out.push_str(&format!("{pad}{bs}.{c} = {tmp}.{comp};\n"));
+                }
+            }
+            Expr::Member(..) | Expr::Ident(_) | Expr::Index(..) => {
+                let (ls, lt) = self.expr(lhs)?;
+                let (rs, rt) = self.expr(&rhs_full)?;
+                let rs = self.coerce(rs, rt, lt)?;
+                out.push_str(&format!("{pad}{ls} = {rs};\n"));
+            }
+            _ => return Err("unsupported assignment target".into()),
+        }
+        Ok(())
+    }
+
+    /// Emit the whole shader body (plus preamble functions/globals).
+    pub fn emit(&mut self, sh: &Shader) -> Result<String, String> {
+        // User functions become module-level WGSL functions — emitted first
+        // into a separate chunk the caller prepends outside the entry point.
+        let mut fns = String::new();
+        for f in &sh.fns {
+            self.emit_fn(f, &mut fns)?;
+        }
+        let mut body = String::new();
+        // Globals become locals at the top of the entry point (they may read
+        // per-frame uniforms).
+        for g in &sh.globals {
+            self.stmt(g, &mut body, 0)?;
+        }
+        self.stmts(&sh.body, &mut body, 0)?;
+        if fns.is_empty() {
+            Ok(body)
+        } else {
+            // The wrapper splices the body inside fs_main; functions can't
+            // live there, so mark them for extraction.
+            Ok(format!("//__FNS__\n{fns}//__ENDFNS__\n{body}"))
+        }
+    }
+
+    fn emit_fn(&mut self, f: &FnDef, out: &mut String) -> Result<(), String> {
+        // Register up front so recursive/later references resolve.
+        self.fns.insert(
+            f.name.clone(),
+            (f.params.iter().map(|(t, _)| *t).collect(), f.ret),
+        );
+        // WGSL parameters are immutable and share the body scope, so take
+        // prefixed parameters and shadow them with mutable copies.
+        let params: Vec<String> = f
+            .params
+            .iter()
+            .map(|(t, n)| format!("p_{n}: {}", wgsl_ty(*t)))
+            .collect();
+        out.push_str(&format!(
+            "fn fn_{}({}) -> {} {{\n",
+            f.name,
+            params.join(", "),
+            wgsl_ty(f.ret)
+        ));
+        self.scopes.push(HashMap::new());
+        for (t, n) in &f.params {
+            out.push_str(&format!("    var {n} = p_{n};\n"));
+            self.declare(n, *t);
+        }
+        let mut body = String::new();
+        self.stmts(&f.body, &mut body, 1)?;
+        self.scopes.pop();
+        out.push_str(&body);
+        out.push_str("}\n");
+        Ok(())
+    }
+}

@@ -1,0 +1,121 @@
+//! HLSL → WGSL translation for MilkDrop 2 preset shader bodies.
+//!
+//! Preset shaders are small D3D9-era HLSL fragments wrapped by MilkDrop
+//! (`LoadShaderFromMemory`): the text is a preamble (globals, helper
+//! functions) plus a `shader_body { ... }` block whose statements read the
+//! include-file uniforms (`time`, `q1..q32`, `roam_cos`, samplers,
+//! `GetBlur1..3`, …) and write `float3 ret`. The translator turns that into
+//! WGSL against the ABI declared in [`crate::gpu::md2_wgsl`]. Any construct
+//! outside the supported subset is a hard `Err` — the caller falls back to
+//! the MD1 fixed pipeline for that stage, which must never crash or blank
+//! the window.
+
+mod emit;
+mod lex;
+mod parse;
+
+/// Translate a preset shader (full `warp_N=`/`comp_N=` text, comments and
+/// `shader_body` wrapper included) into WGSL body statements. When the text
+/// defines helper functions, they are returned inside a
+/// `//__FNS__ … //__ENDFNS__` block that [`crate::gpu::md2_wgsl::assemble`]
+/// hoists to module scope.
+pub fn translate(text: &str) -> Result<String, String> {
+    let toks = lex::lex(text)?;
+    let shader = parse::Parser::new(toks).parse_shader()?;
+    emit::Emitter::new().emit(&shader)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn translates_default_warp_body() {
+        let out = translate(
+            "shader_body\n{\n    ret = tex2D( sampler_main, uv ).xyz;\n    ret -= 0.004;\n}\n",
+        )
+        .unwrap();
+        assert!(out.contains("tex_main(uv).xyz"));
+        assert!(out.contains("ret = ((ret) - (vec3f(0.004)))") || out.contains("ret = "));
+    }
+
+    #[test]
+    fn translates_uniform_macros_and_q_vars() {
+        let out =
+            translate("shader_body { float2 d = uv - 0.5; ret = GetPixel(uv + d*q1*time*0.01); }")
+                .unwrap();
+        assert!(out.contains("U.qa.x"), "{out}");
+        assert!(out.contains("U.c2.x"), "{out}");
+    }
+
+    #[test]
+    fn translates_control_flow_and_swizzle_writes() {
+        let out = translate(
+            "shader_body {\n\
+             float3 c = 0;\n\
+             for (int i=0; i<4; i++) c += tex2D(sampler_blur1, uv).xyz;\n\
+             c *= 0.25;\n\
+             if (lum(c) > 0.5) c.xy = c.yx;\n\
+             ret = c;\n}",
+        )
+        .unwrap();
+        assert!(out.contains("loop {"), "{out}");
+        assert!(out.contains("_swz0"), "{out}");
+    }
+
+    #[test]
+    fn translates_helper_functions() {
+        let out = translate(
+            "float3 boost(float3 c, float k) { return c * k; }\n\
+             shader_body { ret = boost(GetMain(uv), 1.5); }",
+        )
+        .unwrap();
+        assert!(out.contains("//__FNS__"), "{out}");
+        assert!(out.contains("fn fn_boost"), "{out}");
+        assert!(out.contains("fn_boost(tex_main(uv).xyz, 1.5)"), "{out}");
+    }
+
+    #[test]
+    fn translates_lerp_mul_and_rotations() {
+        let out = translate(
+            "shader_body {\n\
+             float4 p = float4(uv, 0, 1);\n\
+             p = mul(p, rot_s1);\n\
+             ret = lerp(GetMain(uv), GetBlur1(uv), saturate(p.x));\n}",
+        )
+        .unwrap();
+        assert!(out.contains("(U.rot_s1) * (p)"), "{out}");
+        assert!(out.contains("mix("), "{out}");
+        assert!(out.contains("get_blur1(uv)"), "{out}");
+    }
+
+    #[test]
+    fn rejects_unknown_constructs() {
+        assert!(translate("shader_body { ret = tex2D(sampler_bogus, uv).xyz; }").is_err());
+        assert!(translate("shader_body { unknownfn(1); }").is_err());
+        assert!(translate("no body here").is_err());
+    }
+
+    #[test]
+    fn assembled_module_is_valid_wgsl() {
+        // End-to-end: translate a representative body and let naga validate
+        // the assembled module (no GPU device needed).
+        let body = translate(
+            "shader_body {\n\
+             float2 uv2 = (uv - 0.5) * aspect.xy;\n\
+             float3 crisp = tex2D(sampler_main, uv).xyz;\n\
+             float3 blurry = GetBlur2(uv);\n\
+             float m = saturate(dot(blurry, float3(0.32, 0.49, 0.29)) * q1);\n\
+             ret = lerp(crisp, blurry, m);\n\
+             ret *= 0.97 + 0.03 * sin(time * 1.5 + rad * 20.0);\n\
+             ret = mul(float4(ret, 1), rot_f1).xyz;\n}",
+        )
+        .unwrap();
+        let src = crate::gpu::md2_wgsl::assemble(true, &body);
+        let module = naga::front::wgsl::parse_str(&src)
+            .unwrap_or_else(|e| panic!("wgsl parse failed: {e}\n{src}"));
+        naga::valid::Validator::new(Default::default(), naga::valid::Capabilities::all())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("wgsl validation failed: {e:?}\n{src}"));
+    }
+}

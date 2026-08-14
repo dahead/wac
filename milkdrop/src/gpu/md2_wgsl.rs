@@ -134,12 +134,13 @@ fn vs_main(@location(0) pos: vec2f, @location(1) uv: vec2f) -> WVOut {
 fn fs_main(in: WVOut) -> @location(0) vec4f {
     // The engine bakes the CPU rasterizer's half-texel offset into the mesh
     // UVs; GPU interpolation already lands on texel centers, so undo it.
-    let uv = in.uv_warp - 0.5 * U.c7.zw;
-    let uv_orig = in.uv_orig;
+    // All mutable: HLSL shader params are value copies presets may write.
+    var uv = in.uv_warp - 0.5 * U.c7.zw;
+    var uv_orig = in.uv_orig;
     let xn = uv_orig.x * 2.0 - 1.0;
     let yu = 1.0 - 2.0 * uv_orig.y;
-    let rad = length(vec2f(xn * U.c0.x, yu * U.c0.y));
-    let ang = atan2(yu * U.c0.y, xn * U.c0.x);
+    var rad = length(vec2f(xn * U.c0.x, yu * U.c0.y));
+    var ang = atan2(yu * U.c0.y, xn * U.c0.x);
     var ret = vec3f(0.0);
 //__BODY__
     return vec4f(ret, U.diffuse.w);
@@ -165,14 +166,15 @@ fn vs_main(@builtin(vertex_index) i: u32) -> CVOut {
 
 @fragment
 fn fs_main(in: CVOut) -> @location(0) vec4f {
-    let uv = in.uv;
-    let uv_orig = in.uv;
+    // All mutable: HLSL shader params are value copies presets may write.
+    var uv = in.uv;
+    var uv_orig = in.uv;
     let xn = uv.x * 2.0 - 1.0;
     let yu = 1.0 - 2.0 * uv.y;
-    let rad = length(vec2f(xn * U.c0.x, yu * U.c0.y));
-    let ang = atan2(yu * U.c0.y, xn * U.c0.x);
+    var rad = length(vec2f(xn * U.c0.x, yu * U.c0.y));
+    var ang = atan2(yu * U.c0.y, xn * U.c0.x);
     let yfrac = 1.0 - uv.y;
-    let hue_shader = (U.shade0.xyz * uv.x * yfrac
+    var hue_shader = (U.shade0.xyz * uv.x * yfrac
         + U.shade1.xyz * (1.0 - uv.x) * yfrac
         + U.shade2.xyz * uv.x * (1.0 - yfrac)
         + U.shade3.xyz * (1.0 - uv.x) * (1.0 - yfrac));
@@ -182,10 +184,19 @@ fn fs_main(in: CVOut) -> @location(0) vec4f {
 }
 "#;
 
-/// Assemble a complete WGSL module from a translated body.
+/// Assemble a complete WGSL module from a translated body. A leading
+/// `//__FNS__ … //__ENDFNS__` block (user helper functions) is hoisted to
+/// module scope between the header and the wrapper.
 pub fn assemble(warp: bool, body: &str) -> String {
     let wrap = if warp { WARP_WRAP } else { COMP_WRAP };
+    let (fns, body) = match body
+        .strip_prefix("//__FNS__\n")
+        .and_then(|rest| rest.split_once("//__ENDFNS__\n"))
+    {
+        Some((f, b)) => (f, b),
+        None => ("", body),
+    };
     // Indent the body for readability in error messages.
     let indented: String = body.lines().map(|l| format!("    {l}\n")).collect();
-    format!("{HEADER}{}", wrap.replace("//__BODY__\n", &indented))
+    format!("{HEADER}{fns}{}", wrap.replace("//__BODY__\n", &indented))
 }

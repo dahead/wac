@@ -25,3 +25,7 @@ bytemuck = { version = "1.25.0", features = ["derive"] }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# WGSL validation of translated preset shaders without a GPU device.
+naga = { version = "29.0", features = ["wgsl-in"] }
