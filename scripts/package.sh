@@ -31,21 +31,27 @@ rm -rf "$stage"
 mkdir -p "$stage/skins" "$stage/vis"
 
 cp target/release/wac "$stage/"
-# Visualizer plugins (AVS + MilkDrop) — beside the binary so the app auto-loads them.
-[[ -f "target/release/libavs.$dylib" ]] && cp "target/release/libavs.$dylib" "$stage/vis/"
-[[ -f "target/release/libmilkdrop.$dylib" ]] && cp "target/release/libmilkdrop.$dylib" "$stage/vis/"
+# Visualizer plugins (AVS + MilkDrop) — beside the binary so the app auto-loads
+# them. Every platform's archive ships *both* plugins and *both* preset sets, so
+# a missing piece is a hard error: silently skipping one is how a release went
+# out without MilkDrop in it.
+for p in avs milkdrop; do
+    lib="target/release/lib$p.$dylib"
+    [[ -f "$lib" ]] || { echo "error: $lib not built — run scripts/build.sh" >&2; exit 1; }
+    cp "$lib" "$stage/vis/"
+done
 # Bundled presets for both vis plugins (also self-seeded on first run).
-if compgen -G 'avs/presets/*.avs' >/dev/null; then
-    mkdir -p "$stage/vis/avs/presets"
-    cp avs/presets/*.avs "$stage/vis/avs/presets/"
-fi
-if compgen -G 'milkdrop/presets/*.milk' >/dev/null; then
-    mkdir -p "$stage/vis/milkdrop/presets"
-    cp milkdrop/presets/*.milk "$stage/vis/milkdrop/presets/"
-fi
+for spec in "avs:avs:.avs" "milkdrop:milkdrop:.milk"; do
+    IFS=: read -r crate sub ext <<<"$spec"
+    compgen -G "$crate/presets/*$ext" >/dev/null \
+        || { echo "error: no $ext presets in $crate/presets/" >&2; exit 1; }
+    mkdir -p "$stage/vis/$sub/presets"
+    cp "$crate"/presets/*"$ext" "$stage/vis/$sub/presets/"
+done
 # The two skins WAC ships with (cyber is the default; wac is the branded skin).
 for s in cyber.wsz wac.wsz; do
-    if [[ -f "skins/$s" ]]; then cp "skins/$s" "$stage/skins/"; else echo "warning: skins/$s missing" >&2; fi
+    [[ -f "skins/$s" ]] || { echo "error: skins/$s missing" >&2; exit 1; }
+    cp "skins/$s" "$stage/skins/"
 done
 # Demo track: queued automatically on a fresh launch (empty playlist).
 [[ -f assets/demo.mp3 ]] && cp assets/demo.mp3 "$stage/"

@@ -33,25 +33,26 @@ New-Item -ItemType Directory -Force -Path "$stage\vis" | Out-Null
 
 Copy-Item target\release\wac.exe $stage\
 # Visualizer plugins (AVS + MilkDrop) — beside the binary so the app auto-loads
-# them from vis\.
-$vis = 'target\release\avs.dll'
-if (Test-Path $vis) { Copy-Item $vis $stage\vis\ }
-$vis2 = 'target\release\milkdrop.dll'
-if (Test-Path $vis2) { Copy-Item $vis2 $stage\vis\ }
+# them from vis\. Every platform's archive ships *both* plugins and *both*
+# preset sets, so a missing piece is a hard error: silently skipping one is how
+# a release went out without MilkDrop in it.
+foreach ($p in 'avs', 'milkdrop') {
+    $lib = "target\release\$p.dll"
+    if (-not (Test-Path $lib)) { Write-Error "$lib not built - run scripts\build.ps1" }
+    Copy-Item $lib $stage\vis\
+}
 # Bundled presets for both vis plugins (the app also self-seeds these on first
 # run, but shipping them makes the files visible and editable).
-if (Test-Path avs\presets) {
-    New-Item -ItemType Directory -Force -Path "$stage\vis\avs\presets" | Out-Null
-    Copy-Item avs\presets\*.avs "$stage\vis\avs\presets\"
-}
-if (Test-Path milkdrop\presets) {
-    New-Item -ItemType Directory -Force -Path "$stage\vis\milkdrop\presets" | Out-Null
-    Copy-Item milkdrop\presets\*.milk "$stage\vis\milkdrop\presets\"
+foreach ($p in @{ crate = 'avs'; ext = '*.avs' }, @{ crate = 'milkdrop'; ext = '*.milk' }) {
+    $src = Join-Path $p.crate 'presets'
+    if (-not (Test-Path (Join-Path $src $p.ext))) { Write-Error "no $($p.ext) presets in $src\" }
+    New-Item -ItemType Directory -Force -Path "$stage\vis\$($p.crate)\presets" | Out-Null
+    Copy-Item (Join-Path $src $p.ext) "$stage\vis\$($p.crate)\presets\"
 }
 # The two skins WAC ships with (cyber is the default; wac is the branded skin).
 foreach ($s in 'cyber.wsz', 'wac.wsz') {
-    if (Test-Path "skins\$s") { Copy-Item "skins\$s" "$stage\skins\" }
-    else { Write-Warning "skins\$s not found - release will be missing it" }
+    if (-not (Test-Path "skins\$s")) { Write-Error "skins\$s not found" }
+    Copy-Item "skins\$s" "$stage\skins\"
 }
 # Bundled demo track: loaded automatically on a fresh launch (empty playlist).
 if (Test-Path assets\demo.mp3) { Copy-Item assets\demo.mp3 $stage\ }
@@ -80,7 +81,26 @@ in the vis preset folders above.
 
 $zip = "dist\$name.zip"
 if (Test-Path $zip) { Remove-Item -Force $zip }
-Compress-Archive -Path $stage -DestinationPath $zip
+# Not Compress-Archive: on Windows PowerShell 5.1 it writes backslash path
+# separators, which the ZIP spec forbids (APPNOTE 4.4.17). Windows tolerates it,
+# but `unzip` warns and Python's zipfile / macOS Archive Utility create files
+# with literal backslashes in their names. Build the archive entry by entry with
+# explicit forward-slash names instead.
+Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+$zipFull = Join-Path (Get-Location) $zip
+$stageFull = (Resolve-Path $stage).Path
+$fs = [System.IO.File]::Open($zipFull, [System.IO.FileMode]::CreateNew)
+try {
+    $ar = New-Object System.IO.Compression.ZipArchive($fs, [System.IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach ($f in Get-ChildItem -Recurse -File $stageFull | Sort-Object FullName) {
+            $rel = $f.FullName.Substring($stageFull.Length).TrimStart('\') -replace '\\', '/'
+            [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $ar, $f.FullName, "$name/$rel",
+                [System.IO.Compression.CompressionLevel]::Optimal)
+        }
+    } finally { $ar.Dispose() }
+} finally { $fs.Dispose() }
 Remove-Item -Recurse -Force $stage
 
 # Refresh this artifact's line in dist\SHA256SUMS, keeping other platforms'
