@@ -96,9 +96,13 @@ is polish, fidelity, or platform follow-up.
   third-party copyrighted work fetched on demand, never committed — Linux and
   macOS use `scripts/fetch-presets.sh`, Windows now uses the new
   `scripts/fetch-presets.ps1` (verified: 557 presets, matching Linux exactly).
-  **Open decision:** whether to bundle the fetched packs into the release
-  archives. That means redistributing other authors' presets, so it needs an
-  explicit licensing call, not a packaging change.
+  **Decided (2026-08-14): never bundle the fetched packs** (that would mean
+  redistributing other authors' presets); instead each release archive now
+  ships its OS's downloader at the archive root (`fetch-presets.sh` in the
+  Linux/macOS tarballs, `fetch-presets.ps1` in the Windows zip — the scripts
+  default to the user config dir, so they run fine from the unpacked archive),
+  and the INSTALL file explains it. Takes effect in the archives with the next
+  packaging pass.
 - **Windows install/uninstall scripts.** `scripts/install.ps1` /
   `uninstall.ps1` (Start-menu shortcut + deploy `avs.dll`/presets), to match the
   Linux `install.sh`/`uninstall.sh`. The release zip is portable (run in place),

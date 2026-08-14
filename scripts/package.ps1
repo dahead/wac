@@ -4,8 +4,9 @@
 .DESCRIPTION
     Produces dist\wac-<version>-<arch>-windows.zip containing wac.exe, the
     bundled skins, the demo track, the AVS + MilkDrop visualizer plugins with
-    both preset sets, and a README. Updates this artifact's line in
-    dist\SHA256SUMS (other platforms' lines are kept).
+    both preset sets, the fetch-presets.ps1 preset downloader, and a README.
+    Updates this artifact's line in dist\SHA256SUMS (other platforms' lines
+    are kept).
 .EXAMPLE
     pwsh scripts/package.ps1
 #>
@@ -57,6 +58,10 @@ foreach ($s in 'cyber.wsz', 'wac.wsz') {
 # Bundled demo track: loaded automatically on a fresh launch (empty playlist).
 if (Test-Path assets\demo.mp3) { Copy-Item assets\demo.mp3 $stage\ }
 if (Test-Path README.md) { Copy-Item README.md $stage\ }
+# The classic MilkDrop preset packs are third-party copyrighted work and are
+# never bundled; ship the standalone downloader instead (it defaults to
+# %APPDATA%\wac, so it works from inside the unpacked archive).
+Copy-Item scripts\fetch-presets.ps1 $stage\
 
 @"
 wac $version - Winamp clone (Windows build)
@@ -73,6 +78,12 @@ wac.exe — just open the vis window from the main window (the settings panel's
 VIS PLUGIN row switches between them). In it: <- -> cycle presets, r = random,
 Tab = picker, Enter = load. Presets self-seed into
 %APPDATA%\wac\vis\avs\presets\ and %APPDATA%\wac\vis\milkdrop\presets\.
+
+The ~550 classic MilkDrop presets are copyrighted by their authors and not
+bundled; run
+  powershell -ExecutionPolicy Bypass -File fetch-presets.ps1
+to download them (plus the texture pack) into %APPDATA%\wac\vis\milkdrop\.
+Add -Cream for the ~9700-preset community pack.
 
 Config is stored in %APPDATA%\wac\config.toml. Drop extra .wsz skins in skins\,
 DSP plugin .dll files in %APPDATA%\wac\plugins\, and extra presets (.avs/.milk)

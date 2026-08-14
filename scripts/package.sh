@@ -6,8 +6,9 @@
 #
 # The archive is run-in-place: it ships the binary, the two bundled skins, the
 # demo track, the AVS + MilkDrop visualizer plugins (under vis/, auto-loaded
-# from beside the binary) with both preset sets, and the README. No install
-# step is required; scripts/install.sh remains for source-tree installs.
+# from beside the binary) with both preset sets, the fetch-presets.sh preset
+# downloader, and the README. No install step is required; scripts/install.sh
+# remains for source-tree installs.
 # dist/SHA256SUMS is updated in place after packaging (this artifact's line is
 # replaced; other platforms' lines are kept).
 set -euo pipefail
@@ -56,6 +57,10 @@ done
 # Demo track: queued automatically on a fresh launch (empty playlist).
 [[ -f assets/demo.mp3 ]] && cp assets/demo.mp3 "$stage/"
 [[ -f README.md ]] && cp README.md "$stage/"
+# The classic MilkDrop preset packs are third-party copyrighted work and are
+# never bundled; ship the standalone downloader instead (it defaults to the
+# user's config dir, so it works from inside the unpacked archive).
+cp scripts/fetch-presets.sh "$stage/"
 
 cat > "$stage/INSTALL" <<EOF
 wac ${version} — Winamp-skinned audio player (${plat})
@@ -72,6 +77,10 @@ binary; open the vis window from the main window (the settings panel's
 VIS PLUGIN row switches between them). In it: ←/→ cycle presets, r = random,
 Tab = picker, Enter = load. Presets self-seed into
 ~/.config/wac/vis/{avs,milkdrop}/presets/.
+
+The ~550 classic MilkDrop presets are copyrighted by their authors and not
+bundled; run ./fetch-presets.sh to download them (plus the texture pack) into
+~/.config/wac/vis/milkdrop/. Add --cream for the ~9700-preset community pack.
 
 $runtime Config lives in ~/.config/wac/config.toml. Drop extra .wsz skins in
 skins/, DSP plugin .$dylib files in ~/.config/wac/plugins/, and extra presets
