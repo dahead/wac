@@ -41,7 +41,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
-use winit::window::Window;
+use winit::window::{Fullscreen, Window};
 
 use audio::{AudioEngine, DspInit};
 use main_window::{CANVAS_H, CANVAS_W, Hit};
@@ -1122,6 +1122,15 @@ impl ApplicationHandler<UserEvent> for App {
                         Key::Named(NamedKey::Escape) => {
                             if picker {
                                 self.vis_input(VisInput::Cancel);
+                            } else if self
+                                .vis_window
+                                .as_ref()
+                                .is_some_and(|w| w.fullscreen().is_some())
+                            {
+                                // Leave fullscreen first; a second Esc closes.
+                                if let Some(w) = &self.vis_window {
+                                    w.set_fullscreen(None);
+                                }
                             } else {
                                 if let Some(p) = self.vis_host.active_mut() {
                                     p.quit();
@@ -1136,6 +1145,24 @@ impl ApplicationHandler<UserEvent> for App {
                             _ => {}
                         },
                         _ => {}
+                    }
+                }
+                // Double-click toggles borderless fullscreen (classic Winamp
+                // vis behavior).
+                WindowEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    button: MouseButton::Left,
+                    ..
+                } => {
+                    if self.is_double_title_click(id)
+                        && let Some(w) = &self.vis_window
+                    {
+                        let goal = if w.fullscreen().is_some() {
+                            None
+                        } else {
+                            Some(Fullscreen::Borderless(None))
+                        };
+                        w.set_fullscreen(goal);
                     }
                 }
                 _ => {}

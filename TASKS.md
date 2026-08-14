@@ -33,6 +33,9 @@ is polish, fidelity, or platform follow-up.
 
 ## AVS visualizer
 
+- ~~Double-click → fullscreen.~~ Done: a double left-click in the vis window
+  (any plugin) toggles borderless fullscreen; Esc leaves fullscreen first,
+  then a second Esc closes the window.
 - **Main-window preset menu.** Selection today is in the AVS window (←/→ cycle,
   `r` random, Tab picker). A main-window Options entry could open the picker; a
   flat dropdown won't fit 40+ presets in the 116px window (needs the picker or a
