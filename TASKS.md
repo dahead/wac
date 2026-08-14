@@ -45,9 +45,12 @@ is polish, fidelity, or platform follow-up.
   windows both open (`k`) with the configured plugin; 4 global media-key
   hotkeys register; and single-instance works — a second launch forwards its
   file over the named pipe and exits 0 while the primary enqueues it.
-  **Still open** (needs a human at the machine): menus/flyouts, keyboard
-  shortcuts, `Ctrl+D`, shade modes, drag + snap-dock interaction, playlist
-  drag-resize, vis fullscreen/Tab picker, and anything audible. Note both vis
+  **Skin hot-swap (`s`) works** — tested by hand at the VM console, four clean
+  swaps between `cyber.wsz` and `wac.wsz`, which also confirms live keyboard
+  input reaches the main window.
+  **Still open** (needs a human at the machine): menus/flyouts, the remaining
+  keyboard shortcuts, `Ctrl+D`, shade modes, drag + snap-dock interaction,
+  playlist drag-resize, vis fullscreen/Tab picker, and anything audible. Note both vis
   canvases render black on the VM because it has no audio device (silence →
   no waveform); that is consistent but unconfirmed until tested with sound.
 - **Windows install/uninstall scripts.** `scripts/install.ps1` /
