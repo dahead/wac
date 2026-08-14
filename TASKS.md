@@ -6,6 +6,17 @@ is polish, fidelity, or platform follow-up.
 
 ## Known issues
 
+- **`.m3u` playlists do not survive crossing platforms.** `save_playlist`
+  writes native absolute paths (`C:\…` on Windows, `/home/…` on Linux) and
+  `load_playlist` classifies them with `Path::is_absolute()`, which is
+  platform-specific — verified with a probe binary on both OSes: Windows says
+  `/home/…` is relative, Linux says `C:\…` is relative. The foreign path is
+  then joined to the playlist's own directory, yielding garbage like
+  `/home/dh/lists/C:\Users\dh\song.mp3`, and every track silently drops.
+  Same-platform save→load is unaffected. Fixing it properly means writing
+  paths relative to the playlist file when possible (which also makes lists
+  portable between machines), and treating a foreign-looking absolute path as
+  absolute so it fails cleanly instead of resolving to nonsense.
 - **Snap/dock: initial layout docks the wrong window.** On first start the
   playlist comes up docked to the main window but the EQ does not, where
   Winamp docks both. Seen on Windows 2026-08-14.
@@ -61,11 +72,17 @@ is polish, fidelity, or platform follow-up.
   **EQ**, the **playlist**, the **vis-window hotkeys** (Esc, next, …), and the
   remaining **keyboard shortcuts**. Snap/dock works apart from the two layout
   bugs now filed under Known issues.
-  **Still open** (needs a human at the machine): the DSP plugins, ReplayGain,
-  crossfade/fade, output-device selection, `.m3u` save/load round-tripping
-  Windows paths, the title-format presets, both shade modes, playlist
-  drag-resize, and whether the media keys actually drive playback
-  (registration alone is verified).
+  Also confirmed by hand: the **DSP plugins**, **ReplayGain**, **crossfade**,
+  **title-format presets**, **both shade modes**, **playlist drag-resize**, and
+  the **media keys actually driving playback**.
+  **Still open:** **output-device selection**, which needs a machine with real
+  audio hardware (the VM has none) — so it goes with the next laptop session.
+  `.m3u` save/load has not been exercised through the GUI on Windows either;
+  both paths go through `rfd` dialogs, so there is no headless way to reach
+  them. Reading that code turned up the cross-platform path bug now filed
+  under Known issues.
+  With that, the Windows pass is effectively complete: everything except
+  output-device selection has been verified on Windows.
 - **Preset parity across platforms.** Every OS's archive ships the same
   in-house sets (5 `.milk`, 6 `.avs`). The ~550 classic MilkDrop presets are
   third-party copyrighted work fetched on demand, never committed — Linux and
