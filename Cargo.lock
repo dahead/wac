@@ -1606,11 +1606,16 @@ dependencies = [
 name = "milkdrop"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "eel",
+ "image",
+ "naga",
+ "pollster",
  "raw-window-handle",
  "softbuffer",
  "tracing",
  "vis-api",
+ "wgpu",
 ]
 
 [[package]]
