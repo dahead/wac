@@ -20,7 +20,8 @@ use std::path::Path;
 use crate::blend::Blend;
 use crate::effect::{Effect, EffectList};
 use crate::effects::{
-    BassSpin, BlitterFB, Blur, Brightness, BufferSave, Bump, ChannelShift, ClearScreen, ColorClip,
+    Avi, BassSpin, BlitterFB, Blur, Brightness, BufferSave, Bump, ChannelShift, ClearScreen,
+    ColorClip,
     ColorFade, ColorModifier, ColorReduction, Comment, CustomBpm, DotFountain, DotGrid, DotPlane,
     DynamicDistanceModifier, DynamicMovement, DynamicShift, FadeOut, FastBright, Grain,
     Interferences, Interleave, Invert, Mirror, Mosaic, Movement, MovingParticle, Multiplier, Nop,
@@ -233,7 +234,7 @@ fn build_builtin(id: i32, cfg: &[u8], dir: Option<&Path>) -> Option<Box<dyn Effe
         29 => Some(Box::new(Bump::default())),
         30 => Some(Box::new(Mosaic::default())),
         31 => Some(Box::new(Water::default())),
-        32 => Some(Box::new(Nop("AVI"))),
+        32 => Some(Box::new(Avi::from_config(cfg, dir))),
         33 => Some(Box::new(CustomBpm::from_config(cfg))),
         34 => Some(Box::new(Picture::from_config(cfg, dir))),
         35 => Some(Box::new(parse_ddm(cfg))),

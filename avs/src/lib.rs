@@ -8,6 +8,7 @@
 //! `softbuffer`. This mirrors how the original AVS rendered and blitted itself,
 //! independent of Winamp's renderer.
 
+pub mod avi;
 pub mod beat;
 pub mod blend;
 pub mod builder;

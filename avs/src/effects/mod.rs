@@ -1,6 +1,7 @@
 //! Built-in AVS effects. One type per `r_*.cpp` component; the preset loader
 //! ([`crate::preset`]) maps builtin component ids to these.
 
+mod avi;
 mod blit;
 mod blur;
 mod bpm;
@@ -15,6 +16,7 @@ mod stack;
 mod superscope;
 mod text;
 mod trans;
+pub use avi::Avi;
 pub use blit::{BlitterFB, RotoBlitter};
 pub use blur::{Blur, BlurLevel};
 pub use bpm::CustomBpm;
