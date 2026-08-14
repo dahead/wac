@@ -6,6 +6,18 @@ is polish, fidelity, or platform follow-up.
 
 ## Known issues
 
+- ~~Playlist flyout menus render as black boxes; resized playlist's bottom bar
+  smears; `:` renders as a `C` in times.~~ Fixed (2026-08-14): all three were
+  art defects in the two bundled skins, not renderer bugs (reported from
+  Windows but identical on Linux; `base-2.91.wsz` rendered correctly). Both
+  `cyber.wsz` and `wac.wsz` shipped a `PLEDIT.BMP` with the 30 flyout-button
+  cells left black and with title-bar art overlapping the bottom-tile slot at
+  (179,0,25,38), and a `TEXT.BMP` missing the ellipsis glyph so the whole
+  punctuation row sat one cell left (`:` sampled the `(` art). The skins now
+  carry drawn flyout buttons (styled from their `pledit.txt` mbBG/mbFG/Current
+  colors), a rebuilt bottom tile, and the corrected font row; verified via
+  `--shot-pl` on Linux and on the Windows VM (DX12). The `dist/` archives
+  still bundle the pre-fix skins until the next packaging pass.
 - ~~`.m3u` playlists do not survive crossing platforms.~~ Fixed (2026-08-14):
   the format moved to `app/src/m3u.rs` (pure `render`/`parse` beside `eqf.rs`,
   unit-tested without the `rfd` dialogs). Saves now use paths relative to the
