@@ -171,11 +171,13 @@ impl AvsPlugin {
 }
 
 /// `~/.config/wac/vis/avs/presets` (or the platform equivalent).
+///
+/// This must resolve the same way as the host's `config_dir()`, which is what
+/// the plugin itself is loaded from — including on macOS, where the host uses
+/// the XDG path rather than `~/Library/Application Support`.
 fn default_presets_dir() -> PathBuf {
     let base = if cfg!(windows) {
         std::env::var_os("APPDATA").map(PathBuf::from)
-    } else if cfg!(target_os = "macos") {
-        std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support"))
     } else {
         std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
