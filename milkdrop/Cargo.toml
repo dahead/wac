@@ -26,6 +26,20 @@ bytemuck = { version = "1.25.0", features = ["derive"] }
 # formats (dds/dib excluded — no decoder). png also serves md2shot's output.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tga", "bmp"] }
 
+# macOS: the plugin builds its own CAMetalLayer instead of letting wgpu-hal go
+# through `raw-window-metal`, whose process-global ObjC class name collides
+# with the host's statically linked copy. See `src/gpu/metal_layer.rs`.
+# Versions track what wgpu-hal 29 / raw-window-metal 1.1 already resolve to, so
+# no second copy of the objc2 stack is pulled in.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-quartz-core = { version = "0.3", default-features = false, features = [
+    "std",
+    "CALayer",
+    "CAMetalLayer",
+    "objc2-core-foundation",
+] }
+
 [lints]
 workspace = true
 

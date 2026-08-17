@@ -1611,6 +1611,8 @@ dependencies = [
  "eel",
  "image",
  "naga",
+ "objc2 0.6.4",
+ "objc2-quartz-core 0.3.2",
  "pollster",
  "raw-window-handle",
  "softbuffer",

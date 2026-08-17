@@ -11,6 +11,8 @@
 pub mod geom;
 pub mod md2;
 pub mod md2_wgsl;
+#[cfg(target_os = "macos")]
+mod metal_layer;
 pub mod noise;
 pub mod pipe;
 pub mod textures;
@@ -108,6 +110,10 @@ pub struct GpuRenderer {
     queue: wgpu::Queue,
     /// `None` in offscreen (headless verification) mode.
     surface: Option<wgpu::Surface<'static>>,
+    /// The layer `surface` presents into on macOS. Owned here so it outlives
+    /// the surface; see [`metal_layer`] for why the plugin builds its own.
+    #[cfg(target_os = "macos")]
+    metal_layer: Option<metal_layer::MetalLayer>,
     /// The render target in offscreen mode.
     offscreen: Option<Canvas>,
     config: wgpu::SurfaceConfiguration,
@@ -158,7 +164,8 @@ impl std::fmt::Debug for GpuRenderer {
 impl GpuRenderer {
     pub fn new(
         window: RawWindowHandle,
-        display: RawDisplayHandle,
+        // Unused on macOS: the surface is built from a layer, not a handle pair.
+        #[cfg_attr(target_os = "macos", allow(unused_variables))] display: RawDisplayHandle,
         w: u32,
         h: u32,
     ) -> Result<Self, String> {
@@ -171,6 +178,31 @@ impl GpuRenderer {
             desc.backends = wgpu::Backends::DX12;
         }
         let instance = wgpu::Instance::new(desc.with_env());
+
+        // macOS: build the CAMetalLayer ourselves and hand wgpu the layer
+        // rather than the window handle. Going through the handle would pull
+        // in `raw-window-metal`, whose ObjC class the host has already
+        // registered — see the `metal_layer` module.
+        #[cfg(target_os = "macos")]
+        let (surface, metal_layer) = {
+            let RawWindowHandle::AppKit(handle) = window else {
+                return Err("expected an AppKit window handle".into());
+            };
+            // SAFETY: the host guarantees the window outlives the plugin and
+            // calls `quit` (dropping this renderer) before destroying it.
+            let layer = unsafe { metal_layer::MetalLayer::from_ns_view(handle.ns_view) }?;
+            // SAFETY: the layer is a valid `CAMetalLayer` and is kept alive by
+            // the `MetalLayer` stored alongside the surface below.
+            let surface = unsafe {
+                instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(
+                    layer.as_ptr(),
+                ))
+            }
+            .map_err(|e| format!("surface: {e}"))?;
+            (surface, Some(layer))
+        };
+
+        #[cfg(not(target_os = "macos"))]
         // SAFETY: the host guarantees the window/display outlive the plugin
         // and calls `quit` (dropping this renderer) before destroying them.
         let surface = unsafe {
@@ -213,7 +245,13 @@ impl GpuRenderer {
             view_formats: vec![],
         };
         surface.configure(&device, &config);
-        Ok(Self::build(device, queue, Some(surface), config))
+        #[allow(unused_mut)]
+        let mut this = Self::build(device, queue, Some(surface), config);
+        #[cfg(target_os = "macos")]
+        {
+            this.metal_layer = metal_layer;
+        }
+        Ok(this)
     }
 
     /// Headless renderer: no window/surface — frames render into an
@@ -423,6 +461,8 @@ impl GpuRenderer {
             device,
             queue,
             surface,
+            #[cfg(target_os = "macos")]
+            metal_layer: None,
             offscreen,
             config,
             canvas,
@@ -460,6 +500,13 @@ impl GpuRenderer {
     pub fn resize(&mut self, w: u32, h: u32) {
         self.config.width = w.max(1);
         self.config.height = h.max(1);
+        // Our sublayer does not inherit the view's bounds/scale; track them
+        // here (what `raw-window-metal`'s observer would do) before wgpu sizes
+        // the drawable to match.
+        #[cfg(target_os = "macos")]
+        if let Some(layer) = &self.metal_layer {
+            layer.sync();
+        }
         if let Some(surface) = &self.surface {
             surface.configure(&self.device, &self.config);
         }
