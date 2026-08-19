@@ -4,6 +4,8 @@
 use render::Sprite;
 
 const ROW_H: f32 = 9.0;
+/// Smallest row height `new` will shrink to: the 6px glyph plus 1px leading.
+const ROW_H_MIN: f32 = 7.0;
 /// Tighter row height for long lists (e.g. EQ presets) that must fit a window.
 const ROW_H_COMPACT: f32 = 6.0;
 const PAD_X: f32 = 4.0;
@@ -36,11 +38,13 @@ pub struct Menu<A> {
 impl<A: Copy> Menu<A> {
     /// Open a menu at `(px, py)`, clamped to fit within `canvas`.
     pub fn new(px: f32, py: f32, items: Vec<Item<A>>, canvas: (f32, f32)) -> Self {
-        // Fall back to the compact row height when the list wouldn't fit the
-        // canvas at full height (e.g. the main options menu in the 116px
-        // window).
+        // Shrink the row height just enough to fit the canvas (e.g. the main
+        // options menu in the 116px window), but keep at least 1px of leading
+        // above the 6px glyphs — rows that touch are unreadable at 1×.
         let row_h = if items.len() as f32 * ROW_H + 2.0 * PAD_Y > canvas.1 {
-            ROW_H_COMPACT
+            ((canvas.1 - 2.0 * PAD_Y) / items.len() as f32)
+                .floor()
+                .max(ROW_H_MIN)
         } else {
             ROW_H
         };
@@ -155,5 +159,41 @@ fn push_text(out: &mut Vec<Sprite<'static>>, text: &str, x: f32, y: f32, tint: [
             dst: [x + i as f32 * adv, y, gw as f32, gh as f32],
             tint,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn items(n: usize) -> Vec<Item<()>> {
+        (0..n)
+            .map(|_| Item {
+                label: "x",
+                action: (),
+                enabled: true,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn short_list_keeps_full_row_height() {
+        let m = Menu::new(0.0, 0.0, items(5), (275.0, 116.0));
+        assert_eq!(m.row_h, ROW_H);
+    }
+
+    #[test]
+    fn main_options_menu_shrinks_to_fit_but_stays_readable() {
+        // 13 items in the 116px main window: 13*9+4 doesn't fit, so the row
+        // height shrinks — but only to 8px, never to glyph-touching 6px.
+        let m = Menu::new(0.0, 0.0, items(13), (275.0, 116.0));
+        assert_eq!(m.row_h, 8.0);
+        assert!(m.height() <= 116.0);
+    }
+
+    #[test]
+    fn shrink_never_goes_below_min() {
+        let m = Menu::new(0.0, 0.0, items(40), (275.0, 116.0));
+        assert_eq!(m.row_h, ROW_H_MIN);
     }
 }
