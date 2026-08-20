@@ -61,3 +61,27 @@ To work out:
   and where the DSP prefs window (`app/src/prefs_window.rs`) fits.
 - `settings_window.rs` and `menu.rs` are already near the size limit; plan the
   module split before writing.
+
+## macOS: `Ctrl+D` double size does nothing
+
+Reported from the Windows/macOS pass (old backlog, 2026-08-14): the shortcut is
+not picked up on macOS, while toggling double size from the settings panel still
+works. Works on Linux/X11 and Windows.
+
+Re-read it in light of the Hyprland finding (2026-08-20): the same *symptom* is
+produced by a refused resize, not by a lost key. `View::forced_resize` now
+returns whether the size was actually granted and `toggle_double_size` rolls the
+toggle back with a `tracing::warn!` when it wasn't — so the two causes are now
+distinguishable on the machine.
+
+To work out:
+- Run wac on macOS with logging on and press `Ctrl+D`. A warning line means the
+  window refused the size; silence means the key never arrived.
+- If the key never arrives: check whether macOS swallows `Ctrl+D`, and whether
+  `app/src/app_main.rs:348` (`"d" | "D"` + `modifiers.control_key()`) sees the
+  event at all — winit reports `logical_key` text differently per platform.
+- If the resize is refused: `View::forced_resize` pins min==max before
+  requesting; on macOS `NSWindow` min/max constraints may fight a live window.
+- Either way, does the settings-panel toggle really work, or does it only flip
+  the flag while the window keeps its size (the same desync just fixed for
+  Wayland)? Verify visually, not from the config file.
