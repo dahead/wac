@@ -16,8 +16,16 @@ pub const TITLEBAR_H: f32 = 20.0;
 const BOTTOM_H: f32 = 38.0;
 const LEFT_W: f32 = 12.0;
 const RIGHT_W: f32 = 20.0;
-/// Row height (the bitmap font is 6px tall).
-pub const ROW_H: f32 = 6.0;
+/// Glyph size for the track list: the 5×6 `TEXT.BMP` cell blown up by 1px in
+/// each axis. The 5×6 original is unreadable on a 1× Linux surface; the extra
+/// pixel is a nearest-neighbour stretch (the sampler is `FilterMode::Nearest`),
+/// so glyphs stay crisp instead of blurring.
+const GLYPH_W: f32 = skin::font::CHAR_W as f32 + 1.0;
+const GLYPH_H: f32 = skin::font::CHAR_H as f32 + 1.0;
+
+/// Row height: the 7px glyph plus 1px of leading, so adjacent rows no longer
+/// touch (the old 6px rows put a 6px glyph in a 6px row).
+pub const ROW_H: f32 = GLYPH_H + 1.0;
 
 /// Height of the track-list area for a window of total height `h`.
 fn list_h(h: f32) -> f32 {
@@ -318,7 +326,7 @@ pub fn shade_sprites(w: f32, title: &str, time_secs: f64, colors: &Colors) -> Ve
     } else {
         // Current track time at the right (before the corner), title at the left.
         let time = fmt_time(time_secs);
-        let adv = skin::font::CHAR_W as f32;
+        let adv = GLYPH_W;
         let time_w = time.len() as f32 * adv;
         let time_x = w - 27.0 - time_w;
         push_text(&mut out, &time, time_x, 6.0, time_w, colors.current);
@@ -410,7 +418,7 @@ pub fn frame_sprites(
     // Track rows: "N. title" left-aligned, duration right-aligned. Numbers are
     // zero-padded to the playlist's widest index ("01." with 10–99 tracks,
     // "001." with 100+) so the title column stays aligned.
-    let adv = skin::font::CHAR_W as f32;
+    let adv = GLYPH_W;
     let num_w = ui.titles.len().max(1).to_string().len();
     for row in 0..visible_rows(h) {
         let idx = ui.scroll + row;
@@ -477,14 +485,14 @@ fn push_text(
     max_w: f32,
     tint: [f32; 4],
 ) {
-    let advance = skin::font::CHAR_W as f32;
+    let advance = GLYPH_W;
     let max_chars = (max_w / advance) as usize;
     for (i, ch) in text.chars().take(max_chars).enumerate() {
         let (gx, gy, gw, gh) = skin::font::glyph(ch);
         out.push(Sprite {
             sheet: skin::font::SHEET,
             src: [gx as f32, gy as f32, gw as f32, gh as f32],
-            dst: [x + i as f32 * advance, y, gw as f32, gh as f32],
+            dst: [x + i as f32 * advance, y, GLYPH_W, GLYPH_H],
             tint,
         });
     }
