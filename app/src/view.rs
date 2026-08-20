@@ -156,36 +156,71 @@ impl View {
     /// set min==max to force the new size (this also forces shrinking), then drop
     /// the `max` again once it lands so a later `drag_window` has no equal
     /// constraint pair to renegotiate (which made the window flicker mid-drag).
-    pub(crate) fn forced_resize(&mut self, req: LogicalSize<f64>) {
+    /// Returns `false` when the platform answered synchronously with a size other
+    /// than the requested one — i.e. it refused. That happens on Wayland
+    /// compositors that treat the geometry as theirs: winit only honors
+    /// `request_inner_size` while the last xdg configure is *stateless*, and
+    /// Hyprland marks every toplevel tiled, so the call silently returns the
+    /// unchanged size. An async platform (X11) reports `None` and is trusted.
+    pub(crate) fn forced_resize(&mut self, req: LogicalSize<f64>) -> bool {
         self.window.set_min_inner_size(Some(req));
         self.window.set_max_inner_size(Some(req));
-        if let Some(new) = self.window.request_inner_size(req) {
-            // Synchronous resize: it has already landed, so unpin now.
+        let want = req.to_physical::<u32>(self.scale);
+        let granted = if let Some(new) = self.window.request_inner_size(req) {
+            // Synchronous answer: it has already landed (or been refused), so unpin now.
             self.renderer.resize(new.width, new.height);
             self.window.set_max_inner_size(None::<LogicalSize<f64>>);
+            new == want
         } else {
             // Async: unpin when the `Resized` event arrives (see `resized`).
             self.unpin_pending = true;
-        }
+            true
+        };
         self.window.request_redraw();
+        granted
     }
 
+    /// Map a physical cursor position into canvas (skin) coordinates.
+    ///
+    /// The factor comes from the **actual surface size**, not from
+    /// `scale * ui_scale`: the renderer stretches the canvas to fill whatever
+    /// surface the window ended up with, and that is not always the size we
+    /// asked for. Wayland compositors own window geometry — Hyprland marks every
+    /// toplevel tiled, which makes winit drop `request_inner_size` on the floor
+    /// (see [`View::forced_resize`]) — so a window can sit at a size we never
+    /// requested. Deriving the factor from the surface keeps the hit boxes on
+    /// the pixels the user actually sees; on platforms that grant the request it
+    /// is identical to `scale * ui_scale`.
     pub(crate) fn set_cursor(&mut self, pos: PhysicalPosition<f64>) {
-        let f = self.scale * self.ui_scale;
-        self.cursor = ((pos.x / f) as f32, (pos.y / f) as f32);
+        let (cw, ch) = self.renderer.canvas();
+        let surface = self.window.inner_size();
+        let fallback = self.scale * self.ui_scale;
+        let fx = if cw > 0.0 && surface.width > 0 {
+            surface.width as f64 / cw as f64
+        } else {
+            fallback
+        };
+        let fy = if ch > 0.0 && surface.height > 0 {
+            surface.height as f64 / ch as f64
+        } else {
+            fallback
+        };
+        self.cursor = ((pos.x / fx) as f32, (pos.y / fy) as f32);
         self.cursor_phys = (pos.x, pos.y);
     }
 
     /// Re-magnify the window to `ui_scale`× its current canvas size. The `Resized`
     /// event that follows reconfigures the surface; the canvas is unchanged so
     /// sprites simply stretch.
-    pub(crate) fn apply_ui_scale(&mut self, ui_scale: f64) {
+    /// Returns `false` if the window kept its old size because the platform
+    /// refused (see [`View::forced_resize`]).
+    pub(crate) fn apply_ui_scale(&mut self, ui_scale: f64) -> bool {
         self.ui_scale = ui_scale;
         let (cw, ch) = self.renderer.canvas();
         let req = LogicalSize::new(cw as f64 * ui_scale, ch as f64 * ui_scale);
         match self.min_size {
             // Fixed windows: force the size, then unpin (see `forced_resize`).
-            None => self.forced_resize(req),
+            None => return self.forced_resize(req),
             // The resizable playlist isn't pinned, so just rescale its minimum
             // floor and request the new size.
             Some((mw, mh)) => {
@@ -197,6 +232,7 @@ impl View {
                 self.window.request_redraw();
             }
         }
+        true
     }
 
     pub(crate) fn request_redraw(&self) {

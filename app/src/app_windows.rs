@@ -6,25 +6,40 @@ use crate::dock;
 use crate::prefs_window;
 use crate::settings_window;
 use crate::view::is_wayland;
-use crate::view::{positioning_supported, view_rect, View, DOCK_TOLERANCE, FIRST_RUN_MAIN_POS};
+use crate::view::{DOCK_TOLERANCE, FIRST_RUN_MAIN_POS, View, positioning_supported, view_rect};
 use crate::{App, Drag, WinKind};
 
 impl App {
     /// Current window magnification factor (2× in double-size mode, else 1×).
     pub(crate) fn ui_scale(&self) -> f64 {
-        if self.double_size {
-            2.0
-        } else {
-            1.0
-        }
+        if self.double_size { 2.0 } else { 1.0 }
     }
 
     /// Toggle double-size mode and re-magnify every open window.
+    ///
+    /// The main window is probed first. Where the platform refuses a client-set
+    /// size — Wayland compositors own window geometry, and Hyprland in particular
+    /// marks every toplevel tiled, which makes winit ignore the request — the
+    /// toggle is rolled back instead of left half-applied. Flipping the scale
+    /// anyway used to desync the app from the screen: the window kept its size,
+    /// so nothing appeared to happen, while every hit box moved to the layout of
+    /// the size we never got (the close button, say, no longer reachable at the
+    /// top right).
     pub(crate) fn toggle_double_size(&mut self) {
-        self.double_size = !self.double_size;
-        let f = self.ui_scale();
+        let want = !self.double_size;
+        let f = if want { 2.0 } else { 1.0 };
+        let previous = self.ui_scale();
+        if let Some(v) = self.main.as_mut()
+            && !v.apply_ui_scale(f)
+        {
+            v.apply_ui_scale(previous);
+            tracing::warn!(
+                "double size needs a client-set window size, which this compositor                  refuses (Hyprland marks every window tiled); the window would keep                  its size while the controls moved, so the toggle is a no-op here"
+            );
+            return;
+        }
+        self.double_size = want;
         for v in [
-            self.main.as_mut(),
             self.eq.as_mut(),
             self.pl.as_mut(),
             self.prefs.as_mut(),
