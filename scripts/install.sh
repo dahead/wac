@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Install wac: binary, bundled skins, a desktop launcher, and the AVS plugin.
+# Install wac: binary, bundled skins, a desktop launcher, and the visualizer
+# plugins (AVS + MilkDrop) with their bundled presets.
 #
 # Defaults to a per-user install under ~/.local (no root). For a system install:
 #   sudo PREFIX=/usr/local scripts/install.sh
@@ -7,8 +8,8 @@
 # Honors:
 #   PREFIX        install prefix              (default: ~/.local)
 #   PROFILE       release|debug               (default: release)
-#   NO_VIS=1      skip installing the AVS visualizer plugin
-#   NO_PRESETS=1  skip installing the bundled AVS presets
+#   NO_VIS=1      skip installing the visualizer plugins
+#   NO_PRESETS=1  skip installing the bundled visualizer presets
 set -euo pipefail
 
 cd "$(dirname "$(readlink -f "$0")")/.."
@@ -20,10 +21,12 @@ bin_dir="$PREFIX/bin"
 data_dir="$PREFIX/share/wac"
 apps_dir="$PREFIX/share/applications"
 vis_dir="${XDG_CONFIG_HOME:-$HOME/.config}/wac/vis"
-presets_dir="$vis_dir/avs/presets"
 
 binary="target/$PROFILE/wac"
-vis="target/$PROFILE/libavs.so"
+
+# Visualizer plugins: <crate>:<preset extension>. Both ship as cdylibs loaded
+# over vis-api, and both self-seed their presets on first run.
+vis_plugins=("avs:.avs" "milkdrop:.milk")
 
 [[ -x "$binary" ]] || {
     echo "error: $binary not found — run scripts/build.sh first" >&2
@@ -62,17 +65,27 @@ Categories=AudioVideo;Audio;Player;
 MimeType=audio/mpeg;
 EOF
 
-# AVS visualizer plugin (optional) — into the vis-plugin dir the app loads from.
-if [[ "${NO_VIS:-}" != "1" && -f "$vis" ]]; then
-    install -Dm755 "$vis" "$vis_dir/libavs.so"
-fi
-
-# Bundled AVS presets (optional). The app self-seeds these on first run too;
+# Visualizer plugins (optional) — into the vis-plugin dir the app loads from,
+# plus their bundled presets. The app self-seeds the presets on first run too;
 # installing them up front means they're present even before the first launch.
-if [[ "${NO_PRESETS:-}" != "1" ]] && compgen -G 'avs/presets/*.avs' >/dev/null; then
-    install -d "$presets_dir"
-    install -Dm644 avs/presets/*.avs -t "$presets_dir"
-fi
+installed_vis=()
+installed_presets=()
+for spec in "${vis_plugins[@]}"; do
+    crate="${spec%%:*}"
+    ext="${spec##*:}"
+    lib="target/$PROFILE/lib$crate.so"
+
+    if [[ "${NO_VIS:-}" != "1" && -f "$lib" ]]; then
+        install -Dm755 "$lib" "$vis_dir/lib$crate.so"
+        installed_vis+=("$vis_dir/lib$crate.so")
+    fi
+
+    if [[ "${NO_PRESETS:-}" != "1" ]] && compgen -G "$crate/presets/*$ext" >/dev/null; then
+        install -d "$vis_dir/$crate/presets"
+        install -Dm644 "$crate"/presets/*"$ext" -t "$vis_dir/$crate/presets"
+        installed_presets+=("$vis_dir/$crate/presets")
+    fi
+done
 
 # Refresh the application database (best-effort).
 command -v update-desktop-database >/dev/null && \
@@ -83,9 +96,8 @@ echo "installed:"
 echo "  $bin_dir/wac"
 echo "  $data_dir/skins/ (${#public_skins[@]} skins)"
 echo "  $apps_dir/wac.desktop"
-[[ "${NO_VIS:-}" != "1" && -f "$vis" ]] && echo "  $vis_dir/libavs.so"
-[[ "${NO_PRESETS:-}" != "1" ]] && compgen -G 'avs/presets/*.avs' >/dev/null && \
-    echo "  $presets_dir/ (AVS presets)"
+for f in "${installed_vis[@]+"${installed_vis[@]}"}"; do echo "  $f"; done
+for d in "${installed_presets[@]+"${installed_presets[@]}"}"; do echo "  $d/ (presets)"; done
 echo
 case ":$PATH:" in
     *":$bin_dir:"*) ;;

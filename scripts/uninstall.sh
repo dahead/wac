@@ -12,7 +12,7 @@ vis_dir="${XDG_CONFIG_HOME:-$HOME/.config}/wac/vis"
 rm -fv "$PREFIX/bin/wac"
 rm -rfv "$PREFIX/share/wac"
 rm -fv "$apps_dir/wac.desktop"
-rm -fv "$vis_dir/libavs.so"
+rm -fv "$vis_dir/libavs.so" "$vis_dir/libmilkdrop.so"
 
 command -v update-desktop-database >/dev/null && \
     update-desktop-database "$apps_dir" 2>/dev/null || true
