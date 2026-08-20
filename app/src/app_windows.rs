@@ -6,16 +6,17 @@ use crate::dock;
 use crate::prefs_window;
 use crate::settings_window;
 use crate::view::is_wayland;
-use crate::view::{
-    DOCK_TOLERANCE, FIRST_RUN_EQ_POS, FIRST_RUN_MAIN_POS, FIRST_RUN_PL_POS, View,
-    positioning_supported, view_rect,
-};
+use crate::view::{positioning_supported, view_rect, View, DOCK_TOLERANCE, FIRST_RUN_MAIN_POS};
 use crate::{App, Drag, WinKind};
 
 impl App {
     /// Current window magnification factor (2× in double-size mode, else 1×).
     pub(crate) fn ui_scale(&self) -> f64 {
-        if self.double_size { 2.0 } else { 1.0 }
+        if self.double_size {
+            2.0
+        } else {
+            1.0
+        }
     }
 
     /// Toggle double-size mode and re-magnify every open window.
@@ -145,22 +146,31 @@ impl App {
         if !positioning_supported() {
             return;
         }
+        // First-run stack cursor. The step is the **magnified** window height:
+        // in double-size mode every window is `ui_scale`× taller, so stepping by
+        // the bare canvas height would drop the EQ on top of the main window
+        // instead of below it. It also skips the EQ's slot when the EQ is hidden,
+        // so the playlist docks straight under the main window.
+        let step = (crate::main_window::CANVAS_H as f64 * self.ui_scale()).round() as i32;
+        let (x, mut y) = FIRST_RUN_MAIN_POS;
         if let Some(v) = &self.main {
             match self.init_main_pos {
                 Some(p) => v.restore_position(p),
-                None => v.place_default(FIRST_RUN_MAIN_POS.0, FIRST_RUN_MAIN_POS.1),
+                None => v.place_default(x, y),
             }
+            y += step;
         }
         if let Some(v) = &self.eq {
             match self.init_eq_pos {
                 Some(p) => v.restore_position(p),
-                None => v.place_default(FIRST_RUN_EQ_POS.0, FIRST_RUN_EQ_POS.1),
+                None => v.place_default(x, y),
             }
+            y += step;
         }
         if let Some(v) = &self.pl {
             match self.init_pl_pos {
                 Some(p) => v.restore_position(p),
-                None => v.place_default(FIRST_RUN_PL_POS.0, FIRST_RUN_PL_POS.1),
+                None => v.place_default(x, y),
             }
         }
         // The DSP and settings panels are hidden on first run, so they have no
@@ -240,9 +250,10 @@ impl App {
         true
     }
 
-    /// The set of open windows transitively docked to `dragged` (excluding it),
-    /// each with its current outer position — the rigid group that moves with
-    /// it. Empty when snapping is off or the window stands alone.
+    /// The set of open windows that move rigidly with `dragged` — its docked
+    /// subtree, rooted at the main window (see [`dock::drag_group`]) — each with
+    /// its current outer position. Empty when snapping is off, the window stands
+    /// alone, or it is a leaf being pulled off the stack.
     pub(crate) fn docked_group(&self, dragged: WindowId) -> Vec<(WindowId, [i32; 2])> {
         if !self.window_snap {
             return Vec::new();
@@ -256,34 +267,14 @@ impl App {
         let Some(seed) = nodes.iter().position(|(id, _)| *id == dragged) else {
             return Vec::new();
         };
-        // Grow the cluster by docked adjacency until it stops changing.
-        let mut in_group = vec![false; nodes.len()];
-        in_group[seed] = true;
-        loop {
-            let mut added = false;
-            for i in 0..nodes.len() {
-                if in_group[i] {
-                    continue;
-                }
-                let touches = (0..nodes.len()).any(|j| {
-                    in_group[j]
-                        && (dock::is_docked(nodes[i].1, nodes[j].1, DOCK_TOLERANCE)
-                            || dock::is_docked(nodes[j].1, nodes[i].1, DOCK_TOLERANCE))
-                });
-                if touches {
-                    in_group[i] = true;
-                    added = true;
-                }
-            }
-            if !added {
-                break;
-            }
-        }
-        nodes
-            .iter()
-            .enumerate()
-            .filter(|(i, (id, _))| in_group[*i] && *id != dragged)
-            .map(|(_, (id, r))| (*id, [r.x, r.y]))
+        let root = self
+            .main
+            .as_ref()
+            .and_then(|m| nodes.iter().position(|(id, _)| *id == m.window.id()));
+        let rects: Vec<dock::Rect> = nodes.iter().map(|(_, r)| *r).collect();
+        dock::drag_group(&rects, seed, root, DOCK_TOLERANCE)
+            .into_iter()
+            .map(|i| (nodes[i].0, [nodes[i].1.x, nodes[i].1.y]))
             .collect()
     }
 

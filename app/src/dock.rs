@@ -86,6 +86,58 @@ pub fn is_docked(m: Rect, a: Rect, tol: i32) -> bool {
     (h_overlap && touch_y) || (v_overlap && touch_x)
 }
 
+/// The windows that must move rigidly with `dragged`, as indices into `rects`.
+///
+/// Winamp's attachment graph is a **tree rooted at the main window**: dragging a
+/// window carries the windows hanging *off* it (further from the root), never
+/// the ones between it and the root. That asymmetry is what lets a docked
+/// secondary window be pulled free again — without it, dragging the playlist
+/// would drag its whole cluster (main window included) and nothing could ever be
+/// undocked.
+///
+/// So: take `dragged`'s docked cluster, then subtract everything still reachable
+/// from `root` without passing through `dragged`. Dragging the root itself
+/// carries the entire cluster.
+pub fn drag_group(rects: &[Rect], dragged: usize, root: Option<usize>, tol: i32) -> Vec<usize> {
+    if dragged >= rects.len() {
+        return Vec::new();
+    }
+    let cluster = reachable(rects, dragged, None, tol);
+    let anchored = match root {
+        Some(r) if r < rects.len() && r != dragged => reachable(rects, r, Some(dragged), tol),
+        _ => vec![false; rects.len()],
+    };
+    (0..rects.len())
+        .filter(|&i| i != dragged && cluster[i] && !anchored[i])
+        .collect()
+}
+
+/// Flood-fill the docked-adjacency graph from `start`, optionally treating
+/// `skip` as absent (so paths *through* it don't connect).
+fn reachable(rects: &[Rect], start: usize, skip: Option<usize>, tol: i32) -> Vec<bool> {
+    let mut seen = vec![false; rects.len()];
+    seen[start] = true;
+    loop {
+        let mut added = false;
+        for i in 0..rects.len() {
+            if seen[i] || skip == Some(i) {
+                continue;
+            }
+            let touches = (0..rects.len()).any(|j| {
+                seen[j]
+                    && (is_docked(rects[i], rects[j], tol) || is_docked(rects[j], rects[i], tol))
+            });
+            if touches {
+                seen[i] = true;
+                added = true;
+            }
+        }
+        if !added {
+            return seen;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -125,6 +177,66 @@ mod tests {
         let (x, y) = snapped(side, &[MAIN]);
         assert_eq!(x, 375, "docks to main's right edge (100+275)");
         assert_eq!(y, 100, "top edges align");
+    }
+
+    /// Winamp's default stack: main, EQ flush below it, playlist below the EQ.
+    fn stack() -> Vec<Rect> {
+        vec![
+            MAIN,                          // 0: main   y 100..216
+            Rect::new(100, 216, 275, 116), // 1: eq     y 216..332
+            Rect::new(100, 332, 275, 232), // 2: pl     y 332..564
+        ]
+    }
+
+    #[test]
+    fn dragging_main_carries_the_whole_stack() {
+        assert_eq!(drag_group(&stack(), 0, Some(0), 2), vec![1, 2]);
+    }
+
+    #[test]
+    fn dragging_the_eq_carries_only_what_hangs_off_it() {
+        // The playlist is further from the root than the EQ, so it follows;
+        // the main window anchors the other side and stays put.
+        assert_eq!(drag_group(&stack(), 1, Some(0), 2), vec![2]);
+    }
+
+    #[test]
+    fn dragging_the_leaf_detaches_it_alone() {
+        // The regression this guards: the playlist used to take its whole
+        // cluster along, so it could never be undocked.
+        assert!(drag_group(&stack(), 2, Some(0), 2).is_empty());
+    }
+
+    #[test]
+    fn siblings_do_not_carry_each_other() {
+        // EQ below main, playlist to main's right: both are root children.
+        let rects = [
+            MAIN,
+            Rect::new(100, 216, 275, 116),
+            Rect::new(375, 100, 275, 232),
+        ];
+        assert!(drag_group(&rects, 1, Some(0), 2).is_empty());
+        assert_eq!(drag_group(&rects, 0, Some(0), 2), vec![1, 2]);
+    }
+
+    #[test]
+    fn undocked_window_drags_alone() {
+        let rects = [MAIN, Rect::new(900, 900, 275, 116)];
+        assert!(drag_group(&rects, 1, Some(0), 2).is_empty());
+        assert!(drag_group(&rects, 0, Some(0), 2).is_empty());
+    }
+
+    #[test]
+    fn first_run_stack_docks_every_window_at_double_size() {
+        // The magnified stack must step by the *magnified* height (232), not by
+        // the canvas height — otherwise the EQ overlaps main instead of docking.
+        let step = 232;
+        let rects = [
+            Rect::new(120, 80, 550, 232),
+            Rect::new(120, 80 + step, 550, 232),
+            Rect::new(120, 80 + 2 * step, 550, 464),
+        ];
+        assert_eq!(drag_group(&rects, 0, Some(0), 2), vec![1, 2]);
     }
 
     #[test]

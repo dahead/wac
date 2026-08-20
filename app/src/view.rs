@@ -12,12 +12,11 @@ use crate::tracks::upload_skin_textures;
 /// considered docked to it (and so move along when the main window is dragged).
 pub(crate) const DOCK_TOLERANCE: i32 = 2;
 
-/// First-run window layout (logical pixels): Winamp stacks the main window, then
-/// the EQ directly below it, then the playlist below the EQ. Used only when there
-/// is no saved position yet and the platform allows positioning.
+/// First-run position of the main window (logical pixels). The EQ and playlist
+/// stack below it, stepped by the magnified window height — see
+/// [`crate::App::restore_positions`]. Used only when there is no saved position
+/// yet and the platform allows positioning.
 pub(crate) const FIRST_RUN_MAIN_POS: (i32, i32) = (120, 80);
-pub(crate) const FIRST_RUN_EQ_POS: (i32, i32) = (120, 80 + CANVAS_H as i32);
-pub(crate) const FIRST_RUN_PL_POS: (i32, i32) = (120, 80 + 2 * CANVAS_H as i32);
 
 /// Whether we're running on a Wayland session. Only meaningful on Linux/BSD —
 /// macOS and Windows never use Wayland. winit selects the Wayland backend when
