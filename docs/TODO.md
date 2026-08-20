@@ -2,9 +2,11 @@
 
 Backlog of things that are **not yet specified** — each entry is a sketch plus
 the questions that have to be answered before it can be built. Nothing here is
-decided. (Earlier open items — snap/dock follow-ups, `install.sh` parity,
-Windows/macOS install scripts, macOS packaging — live in the history of this
-file: `git show ec4cc20^:TASKS.md`.)
+decided.
+
+Earlier open items — snap/dock follow-ups, `install.sh` parity, Windows/macOS
+install scripts, macOS packaging — are not repeated here; they live in the old
+root-level `TASKS.md`: `git show ec4cc20^:TASKS.md`.
 
 ## Tray icon (Linux / macOS / Windows)
 
