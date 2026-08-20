@@ -87,3 +87,34 @@ To work out:
 - Either way, does the settings-panel toggle really work, or does it only flip
   the flag while the window keeps its size (the same desync just fixed for
   Wayland)? Verify visually, not from the config file.
+
+## Jump-to bookmarks (in-track marks)
+
+Save the playing track together with its playback position, so a good passage or
+a chapter inside a long track can be jumped to directly later. A mark is
+`(path, seconds)`; a track can carry several.
+
+To work out:
+- Winamp's own "Bookmarks" (`Ctrl+Alt+B`) store whole *tracks*, no position.
+  Decide whether wac ships in-track marks only, Winamp-parity track bookmarks
+  too, or both in one list.
+- Storage: a separate `~/.config/wac/bookmarks.toml`, or a section in the
+  existing `config.toml` (`app/src/config.rs`). `.m3u` cannot express an offset,
+  so exporting marks is a new file format either way.
+- Track identity: absolute path? What happens when the file is moved or renamed
+  — drop the mark silently, keep it dangling, or match by metadata tags?
+- Labelling a mark ("chorus", "solo") needs a text-input widget, which the app
+  does not have — `TEXT.BMP` is a single-case bitmap font and no editing control
+  exists. Either build one, or keep marks unlabeled and identified by timestamp.
+- UI surface: own window (skinned like the playlist, or unskinned like the
+  settings panel), a playlist MISC flyout entry, the main Options menu, or only
+  keyboard shortcuts — set-mark, next-mark, previous-mark.
+- Should marks be drawn as ticks on the main-window seek bar? That means drawing
+  over the skin's posbar sprite; check it stays readable across skins.
+- Jump semantics: seek exactly to the stored second, or a lead-in of 1–2 s
+  before it? What happens when the bookmarked track is not the current one —
+  enqueue and play, or replace the queue?
+- Overlap with the "copy title/artist + current time" item above: both need one
+  definition of "current position" while paused, stopped, or crossfading.
+- Write timing: persist on every set/delete, or once at exit like the rest of
+  the saved state?
