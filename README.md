@@ -333,6 +333,9 @@ The full layout of the config directory:
 WAC is a v1 release. It plays MP3, FLAC, Ogg/Vorbis, MP4/AAC/ALAC, WAV and AIFF; modern `.wal`
 skins and streaming are out of scope for this release.
 
+What is still open — known issues and ideas not yet specified — is tracked in
+[`docs/TODO.md`](docs/TODO.md).
+
 ---
 
 ## Links
