@@ -145,6 +145,12 @@ Two consequences on a tiling compositor, both cosmetic:
   the title-bar height. A tiling compositor won't shrink the tiled playlist, so float it first (the
   fixed windows shade fine). On floating WMs / macOS / Windows this just works.
 
+Wayland hands window geometry to the compositor, and Hyprland marks every toplevel tiled — which
+makes a client-set size (double size, shade mode) silently do nothing. Where that happens, WAC
+**re-creates the window** at the requested size instead, so `Ctrl`+`D` and shade mode work there
+too; the compositor then places the new window itself, since Wayland has no client-set positions
+anyway.
+
 ### Windows
 
 `wac` also builds natively on Windows (audio via WASAPI, rendering via DX12/Vulkan —
