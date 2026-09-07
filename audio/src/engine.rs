@@ -4,7 +4,7 @@ use std::sync::mpsc::{self, Sender};
 use std::thread::{self, JoinHandle};
 
 use crate::output::Output;
-use crate::shared::{Shared, Command, RELAXED};
+use crate::shared::{Command, RELAXED, Shared};
 use crate::thread::decoder_thread;
 
 /// Errors from setting up the audio output.
@@ -146,7 +146,9 @@ impl AudioEngine {
     }
     /// Set the ReplayGain mode (0 = off, 1 = track, 2 = album).
     pub fn set_replaygain_mode(&self, mode: u8) {
-        self.shared.replaygain_mode.store(mode.min(2) as u32, RELAXED);
+        self.shared
+            .replaygain_mode
+            .store(mode.min(2) as u32, RELAXED);
     }
     /// Current ReplayGain mode (0 = off, 1 = track, 2 = album).
     pub fn replaygain_mode(&self) -> u8 {

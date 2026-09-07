@@ -137,7 +137,12 @@ impl Skin {
                 break;
             }
             let i = ((y * bmp.width + x) * 4) as usize;
-            out.push([bmp.rgba[i], bmp.rgba[i + 1], bmp.rgba[i + 2], bmp.rgba[i + 3]]);
+            out.push([
+                bmp.rgba[i],
+                bmp.rgba[i + 1],
+                bmp.rgba[i + 2],
+                bmp.rgba[i + 3],
+            ]);
         }
         out
     }

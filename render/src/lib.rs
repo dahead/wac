@@ -20,7 +20,7 @@ mod batch;
 mod capture;
 mod gpu;
 
-use batch::{TextureEntry, SceneTarget, Uploader, begin_clear_pass, blit_quad, build_quads};
+use batch::{SceneTarget, TextureEntry, Uploader, begin_clear_pass, blit_quad, build_quads};
 use gpu::{Gpu, Pipelines};
 
 pub use capture::{capture_offscreen, capture_offscreen_masked};
@@ -316,20 +316,23 @@ impl Renderer {
         });
         let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
         // The bind group keeps the texture+view alive (wgpu refcounts).
-        let bind_group = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("scene bind group"),
-            layout: &self.gpu.bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.gpu.sampler),
-                },
-            ],
-        });
+        let bind_group = self
+            .gpu
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("scene bind group"),
+                layout: &self.gpu.bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.gpu.sampler),
+                    },
+                ],
+            });
         self.scene = Some(SceneTarget {
             view,
             bind_group,
@@ -385,24 +388,28 @@ impl Renderer {
         if self.mask_bind.is_none()
             && let (Some(mask_view), Some(scene)) = (&self.region_mask, &self.scene)
         {
-            self.mask_bind = Some(self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("mask blit bind group"),
-                layout: &self.gpu.mask_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&scene.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.gpu.sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(mask_view),
-                    },
-                ],
-            }));
+            self.mask_bind = Some(
+                self.gpu
+                    .device
+                    .create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("mask blit bind group"),
+                        layout: &self.gpu.mask_layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::TextureView(&scene.view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::Sampler(&self.gpu.sampler),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: wgpu::BindingResource::TextureView(mask_view),
+                            },
+                        ],
+                    }),
+            );
         }
 
         let scene = self.scene.as_ref().expect("scene created above");
@@ -459,7 +466,10 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gpu::{request_device, create_bind_group_layout, create_pipeline, create_mask_layout, create_mask_pipeline, create_sampler};
+    use crate::gpu::{
+        create_bind_group_layout, create_mask_layout, create_mask_pipeline, create_pipeline,
+        create_sampler, request_device,
+    };
 
     /// Blit a 2×2 scene to a 4×4 target (2× scale) and check each corner keeps
     /// its color and orientation. Guards the scene→surface blit used by
@@ -479,7 +489,11 @@ mod tests {
         assert_eq!(at(0, 0), [255, 0, 0, 255], "top-left should be red");
         assert_eq!(at(3, 0), [0, 255, 0, 255], "top-right should be green");
         assert_eq!(at(0, 3), [0, 0, 255, 255], "bottom-left should be blue");
-        assert_eq!(at(3, 3), [255, 255, 255, 255], "bottom-right should be white");
+        assert_eq!(
+            at(3, 3),
+            [255, 255, 255, 255],
+            "bottom-right should be white"
+        );
     }
 
     /// A masked blit must zero out pixels where the mask alpha is 0 and keep

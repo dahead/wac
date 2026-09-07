@@ -21,9 +21,8 @@ use crate::blend::Blend;
 use crate::effect::{Effect, EffectList};
 use crate::effects::{
     Avi, BassSpin, BlitterFB, Blur, Brightness, BufferSave, Bump, ChannelShift, ClearScreen,
-    ColorClip,
-    ColorFade, ColorModifier, ColorReduction, Comment, CustomBpm, DotFountain, DotGrid, DotPlane,
-    DynamicDistanceModifier, DynamicMovement, DynamicShift, FadeOut, FastBright, Grain,
+    ColorClip, ColorFade, ColorModifier, ColorReduction, Comment, CustomBpm, DotFountain, DotGrid,
+    DotPlane, DynamicDistanceModifier, DynamicMovement, DynamicShift, FadeOut, FastBright, Grain,
     Interferences, Interleave, Invert, Mirror, Mosaic, Movement, MovingParticle, Multiplier, Nop,
     OneTone, OscRing, OscStar, Picture, RotatingStars, RotoBlitter, Scatter, SetRenderMode,
     SimpleSpectrum, Starfield, Superscope, Text, Timescope, Water,

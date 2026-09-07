@@ -10,7 +10,7 @@ use std::sync::Arc;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 use crate::engine::AudioError;
-use crate::shared::{Shared, RELAXED};
+use crate::shared::{RELAXED, Shared};
 
 /// Handle to the running output device. Dropping it stops playback.
 pub(crate) struct Output {
@@ -42,27 +42,31 @@ impl Output {
         let host = cpal::default_host();
         // Resolve the requested device by name, falling back to the default.
         let (device, active_name) = match want {
-            Some(name) => match host
-                .output_devices()
-                .ok()
-                .and_then(|mut ds| {
-                    ds.find(|d| {
-                        d.description().ok().map(|desc| desc.name().to_string()).as_deref()
-                            == Some(name)
-                    })
+            Some(name) => match host.output_devices().ok().and_then(|mut ds| {
+                ds.find(|d| {
+                    d.description()
+                        .ok()
+                        .map(|desc| desc.name().to_string())
+                        .as_deref()
+                        == Some(name)
                 })
-            {
+            }) {
                 Some(d) => (d, Some(name.to_string())),
                 None => {
-                    tracing::warn!(device = name, "requested output device not found; using default");
+                    tracing::warn!(
+                        device = name,
+                        "requested output device not found; using default"
+                    );
                     (
-                        host.default_output_device().ok_or(AudioError::NoOutputDevice)?,
+                        host.default_output_device()
+                            .ok_or(AudioError::NoOutputDevice)?,
                         None,
                     )
                 }
             },
             None => (
-                host.default_output_device().ok_or(AudioError::NoOutputDevice)?,
+                host.default_output_device()
+                    .ok_or(AudioError::NoOutputDevice)?,
                 None,
             ),
         };

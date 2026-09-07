@@ -20,7 +20,9 @@ fn walk(list: &EffectList, depth: usize) {
 }
 
 fn main() {
-    let path = std::env::args().nth(1).expect("usage: dump_preset <file.avs>");
+    let path = std::env::args()
+        .nth(1)
+        .expect("usage: dump_preset <file.avs>");
     let bytes = std::fs::read(&path).expect("read");
     match preset::parse(&bytes) {
         Ok(list) => walk(&list, 0),

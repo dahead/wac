@@ -155,7 +155,10 @@ mod tests {
     fn contains_inside_and_outside_a_square() {
         let r = Region::parse("[Normal]\nNumPoints=4\nPointList=0,0,10,0,10,10,0,10\n");
         assert!(r.contains("normal", 5.0, 5.0), "centre is inside");
-        assert!(!r.contains("normal", 15.0, 5.0), "right of the square is outside");
+        assert!(
+            !r.contains("normal", 15.0, 5.0),
+            "right of the square is outside"
+        );
         assert!(!r.contains("normal", -1.0, -1.0), "above-left is outside");
     }
 
@@ -168,7 +171,10 @@ mod tests {
         );
         assert!(r.contains("normal", 5.0, 5.0));
         assert!(r.contains("normal", 25.0, 5.0));
-        assert!(!r.contains("normal", 15.0, 5.0), "the gap between is outside");
+        assert!(
+            !r.contains("normal", 15.0, 5.0),
+            "the gap between is outside"
+        );
     }
 
     #[test]

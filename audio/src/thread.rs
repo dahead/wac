@@ -5,12 +5,12 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant};
 
-use crate::eq;
 use crate::engine::DspInit;
+use crate::eq;
 
 use crate::decode;
 use crate::resample;
-use crate::shared::{Shared, Command, RELAXED};
+use crate::shared::{Command, RELAXED, Shared};
 
 /// The user plugin directory: `%APPDATA%\wac\plugins` on Windows, else
 /// `~/.config/wac/plugins/` (honoring `XDG_CONFIG_HOME`).
@@ -242,7 +242,12 @@ fn produce_crossfade(
         return;
     }
     let rg_a = feed_rg_gain(primary.rg_track_db, primary.rg_album_db, rg_mode, rg_preamp);
-    let rg_b = feed_rg_gain(incoming.rg_track_db, incoming.rg_album_db, rg_mode, rg_preamp);
+    let rg_b = feed_rg_gain(
+        incoming.rg_track_db,
+        incoming.rg_album_db,
+        rg_mode,
+        rg_preamp,
+    );
     scratch.clear();
     scratch.reserve(n * out_ch);
     // Bulk-drain both feeds (one head update each) instead of a `pop_front`
@@ -515,8 +520,7 @@ pub(crate) fn decoder_thread(rx: Receiver<Command>, shared: Arc<Shared>, dsp_ini
         let rg_preamp = f32::from_bits(shared.replaygain_preamp_bits.load(RELAXED));
         // Configured buffer depth (frames→interleaved samples), floored at one
         // block so it can never starve the producer.
-        let target =
-            ((shared.buffer_frames.load(RELAXED) as usize) * out_ch).max(block);
+        let target = ((shared.buffer_frames.load(RELAXED) as usize) * out_ch).max(block);
 
         if !(active && primary.is_some() && buffered < target) {
             // Nothing to produce: block on the channel instead of busy-polling.
@@ -537,7 +541,10 @@ pub(crate) fn decoder_thread(rx: Receiver<Command>, shared: Arc<Shared>, dsp_ini
         }
 
         // Auto-crossfade trigger: near the end of the primary with a queued next.
-        if pending == Pending::None && xfade.is_none() && crossfade_frames > 0 && next_path.is_some()
+        if pending == Pending::None
+            && xfade.is_none()
+            && crossfade_frames > 0
+            && next_path.is_some()
         {
             let p = primary.as_ref().unwrap();
             let total_frames = (p.dec.total_secs * out_rate as f64) as u64;
@@ -565,7 +572,11 @@ pub(crate) fn decoder_thread(rx: Receiver<Command>, shared: Arc<Shared>, dsp_ini
         // so read from it — the readout used to freeze for the fade's duration.
         let now = Instant::now();
         if now >= next_kbps_at {
-            let feed = if xfade.is_some() { incoming.as_ref() } else { primary.as_ref() };
+            let feed = if xfade.is_some() {
+                incoming.as_ref()
+            } else {
+                primary.as_ref()
+            };
             if let Some(p) = feed {
                 shared.track_kbps.store(p.dec.live_kbps(), RELAXED);
                 next_kbps_at = now + Duration::from_millis(700);
@@ -648,8 +659,14 @@ mod tests {
         // Off → unity regardless of tags.
         assert_eq!(feed_rg_gain(Some(-6.0), Some(-3.0), 0, 0.0), 1.0);
         // Track mode uses track gain; album mode uses album gain.
-        assert_eq!(feed_rg_gain(Some(-6.0), Some(-3.0), 1, 0.0), rg_linear(-6.0));
-        assert_eq!(feed_rg_gain(Some(-6.0), Some(-3.0), 2, 0.0), rg_linear(-3.0));
+        assert_eq!(
+            feed_rg_gain(Some(-6.0), Some(-3.0), 1, 0.0),
+            rg_linear(-6.0)
+        );
+        assert_eq!(
+            feed_rg_gain(Some(-6.0), Some(-3.0), 2, 0.0),
+            rg_linear(-3.0)
+        );
         // Missing requested tag falls back to the other.
         assert_eq!(feed_rg_gain(None, Some(-3.0), 1, 0.0), rg_linear(-3.0));
         assert_eq!(feed_rg_gain(Some(-6.0), None, 2, 0.0), rg_linear(-6.0));

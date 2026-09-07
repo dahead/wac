@@ -57,14 +57,9 @@ impl Resampler {
                 window: WindowFunction::BlackmanHarris2,
             };
             // ratio = out/in; fixed ratio (no live changes), so relative max = 1.0.
-            let r = SincFixedIn::<f32>::new(
-                out_rate as f64 / in_rate as f64,
-                1.0,
-                params,
-                CHUNK,
-                ch,
-            )
-            .expect("construct sinc resampler");
+            let r =
+                SincFixedIn::<f32>::new(out_rate as f64 / in_rate as f64, 1.0, params, CHUNK, ch)
+                    .expect("construct sinc resampler");
             Some(r)
         };
         let out_block = inner.as_ref().map(|r| r.output_frames_max()).unwrap_or(0);
@@ -139,12 +134,11 @@ impl Resampler {
         while self.in_buf[0].len() >= CHUNK {
             let written = {
                 let ins: Vec<&[f32]> = self.in_buf.iter().map(|b| &b[..CHUNK]).collect();
-                match self
-                    .inner
-                    .as_mut()
-                    .unwrap()
-                    .process_into_buffer(&ins, &mut self.out_buf, None)
-                {
+                match self.inner.as_mut().unwrap().process_into_buffer(
+                    &ins,
+                    &mut self.out_buf,
+                    None,
+                ) {
                     Ok((_read, written)) => written,
                     Err(e) => {
                         tracing::warn!(error = %e, "resample block failed");
@@ -237,7 +231,10 @@ mod tests {
         let out_frames = out.len() / 2;
         assert!(out_frames > 0, "expected some output");
         // Roughly half the consumed input frames (minus filter latency).
-        assert!(out_frames < 6000, "expected downsampling, got {out_frames} frames");
+        assert!(
+            out_frames < 6000,
+            "expected downsampling, got {out_frames} frames"
+        );
     }
 
     #[test]
@@ -255,12 +252,19 @@ mod tests {
         let before_flush = out.len();
         r.flush(&mut out);
         let expected = (in_frames as f64 * 48_000.0 / 44_100.0).round() as usize;
-        assert_eq!(out.len(), expected, "flush should complete the stream exactly");
+        assert_eq!(
+            out.len(),
+            expected,
+            "flush should complete the stream exactly"
+        );
         // The flushed tail must contain real signal, not just silence.
         let tail_peak = out[before_flush..]
             .iter()
             .fold(0.0f32, |m, s| m.max(s.abs()));
-        assert!(tail_peak > 0.5, "flushed tail should carry the sine, got peak {tail_peak}");
+        assert!(
+            tail_peak > 0.5,
+            "flushed tail should carry the sine, got peak {tail_peak}"
+        );
     }
 
     #[test]

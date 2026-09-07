@@ -1,4 +1,4 @@
-use crate::{Sprite, NO_TINT};
+use crate::{NO_TINT, Sprite};
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -35,7 +35,13 @@ pub(crate) struct Uploader<'a> {
 impl Uploader<'_> {
     /// Create a texture + bind group from RGBA bytes. The returned texture is
     /// kept alive internally by the bind group (wgpu refcounts resources).
-    pub(crate) fn upload(&self, key: &str, rgba: &[u8], width: u32, height: u32) -> wgpu::BindGroup {
+    pub(crate) fn upload(
+        &self,
+        key: &str,
+        rgba: &[u8],
+        width: u32,
+        height: u32,
+    ) -> wgpu::BindGroup {
         let size = wgpu::Extent3d {
             width,
             height,

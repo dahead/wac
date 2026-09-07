@@ -194,25 +194,32 @@ pub const MENU_BUTTONS: [PlButton; 5] = [
 /// Number of items in each flyout.
 pub const FLYOUT_LEN: usize = 3;
 
-const MENU_BTN_H: f32 = 12.0;
+/// Menu buttons are the same 22x18 as the flyout items they open: they are
+/// painted into the bottom corner sprites of `PLEDIT.BMP`, and these boxes are
+/// measured off those pixels (base-2.91: raised button faces at sprite-local
+/// x 16/45/74/103 and y 10, each with a 2px bevel around them).
+const MENU_BTN_H: f32 = 18.0;
 const FLY_W: f32 = 22.0;
 const FLY_H: f32 = 18.0;
 
-/// Top y of the bottom menu-button row, for a window of height `h` (22px up from
-/// the bottom edge, matching the classic layout).
+/// Top y of the bottom menu-button row, for a window of height `h`. The bottom
+/// corner sprites are 38px tall and drawn at `h - 38`; the buttons sit 8px into
+/// them.
 fn menu_btn_y(h: f32) -> f32 {
-    h - 22.0
+    h - 30.0
 }
 
 /// Left x of menu button `b` (and its flyout column) for a window of width `w`.
-/// ADD/REM/SEL/MISC cluster at the bottom-left; LIST sits at the bottom-right.
+/// ADD/REM/SEL/MISC cluster at the bottom-left, 29px apart; LIST sits at
+/// sprite-local x 106 of the 150-wide bottom-right corner, which is drawn at
+/// `w - 150`.
 fn menu_btn_x(b: PlButton, w: f32) -> f32 {
     match b {
-        PlButton::Add => 11.0,
-        PlButton::Remove => 40.0,
-        PlButton::Select => 67.0,
-        PlButton::Misc => 92.0,
-        PlButton::List => w - 47.0,
+        PlButton::Add => 14.0,
+        PlButton::Remove => 43.0,
+        PlButton::Select => 72.0,
+        PlButton::Misc => 101.0,
+        PlButton::List => w - 44.0,
     }
 }
 
@@ -568,5 +575,54 @@ fn push(out: &mut Vec<Sprite<'static>>, name: &str, x: f32, y: f32) {
             [s.x as f32, s.y as f32, s.width as f32, s.height as f32],
             [x, y, s.width as f32, s.height as f32],
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The bottom menu buttons, as measured in `PLEDIT.BMP` (base-2.91): each
+    /// raised button is 22x18 and sits 8px into the 38px-tall bottom corner
+    /// sprite. The hit boxes used to be 3-9px left of, and 8px below, the pixels
+    /// the user sees, so clicks near MISC in particular went nowhere.
+    #[test]
+    fn menu_buttons_match_the_painted_pixels() {
+        let (w, h) = (MIN_W, MIN_H);
+        for (b, x0) in [
+            (PlButton::Add, 14.0),
+            (PlButton::Remove, 43.0),
+            (PlButton::Select, 72.0),
+            (PlButton::Misc, 101.0),
+            (PlButton::List, w - 44.0),
+        ] {
+            let y0 = h - 30.0;
+            for (x, y) in [
+                (x0, y0),                             // top-left corner
+                (x0 + FLY_W / 2.0, y0 + FLY_H / 2.0), // center
+                (x0 + FLY_W - 1.0, y0 + FLY_H - 1.0), // bottom-right corner
+            ] {
+                assert_eq!(menu_button_at(x, y, w, h), Some(b), "({x}, {y})");
+            }
+            assert_ne!(menu_button_at(x0 - 1.0, y0, w, h), Some(b), "left of {b:?}");
+            assert_eq!(menu_button_at(x0, y0 - 1.0, w, h), None, "above {b:?}");
+            assert_eq!(menu_button_at(x0, y0 + FLY_H, w, h), None, "below {b:?}");
+        }
+    }
+
+    /// A flyout stacks directly on top of its button, in the same column.
+    #[test]
+    fn flyout_sits_on_top_of_its_button() {
+        let (w, h) = (MIN_W, 200.0);
+        for b in MENU_BUTTONS {
+            let x = menu_btn_x(b, w) + 1.0;
+            // The bottom item's lower edge touches the button's top edge.
+            assert_eq!(flyout_y(FLYOUT_LEN - 1, h) + FLY_H, menu_btn_y(h));
+            for i in 0..FLYOUT_LEN {
+                let y = flyout_y(i, h) + FLY_H / 2.0;
+                assert_eq!(flyout_item_at(b, x, y, w, h), Some(i));
+            }
+            assert_eq!(flyout_item_at(b, x, menu_btn_y(h) + 1.0, w, h), None);
+        }
     }
 }

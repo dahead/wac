@@ -35,7 +35,11 @@ pub(crate) struct VizRing {
 
 impl VizRing {
     pub fn new() -> Self {
-        let mk = || (0..VIZ_RING).map(|_| AtomicU32::new(0)).collect::<Box<[_]>>();
+        let mk = || {
+            (0..VIZ_RING)
+                .map(|_| AtomicU32::new(0))
+                .collect::<Box<[_]>>()
+        };
         Self {
             bufl: mk(),
             bufr: mk(),
@@ -190,7 +194,10 @@ impl VisAnalyzer {
     fn waveform_into(samples: &[f32], out: &mut [u8; vis_api::VIS_POINTS]) {
         let n = vis_api::VIS_POINTS;
         let start = samples.len().saturating_sub(n);
-        for (o, s) in out.iter_mut().zip(samples[start..].iter().chain(std::iter::repeat(&0.0))) {
+        for (o, s) in out
+            .iter_mut()
+            .zip(samples[start..].iter().chain(std::iter::repeat(&0.0)))
+        {
             *o = (128.0 + (s.clamp(-1.0, 1.0) * 127.0)).round() as u8;
         }
     }

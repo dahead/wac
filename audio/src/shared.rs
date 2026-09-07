@@ -72,12 +72,10 @@ impl PcmRing {
         for (i, d) in dst[..n].iter_mut().enumerate() {
             *d = f32::from_bits(self.buf[h.wrapping_add(i) & self.mask].load(Ordering::Relaxed));
         }
-        match self.head.compare_exchange(
-            h,
-            h.wrapping_add(n),
-            Ordering::AcqRel,
-            Ordering::Relaxed,
-        ) {
+        match self
+            .head
+            .compare_exchange(h, h.wrapping_add(n), Ordering::AcqRel, Ordering::Relaxed)
+        {
             Ok(_) => n,
             Err(_) => 0,
         }
@@ -85,7 +83,8 @@ impl PcmRing {
 
     /// Producer: discard everything buffered (a hard cut).
     pub(crate) fn clear(&self) {
-        self.head.store(self.tail.load(Ordering::Relaxed), Ordering::Release);
+        self.head
+            .store(self.tail.load(Ordering::Relaxed), Ordering::Release);
     }
 }
 
@@ -249,13 +248,19 @@ impl Shared {
         f32::from_bits(self.master_step_bits.load(RELAXED))
     }
     pub(crate) fn set_master_gain(&self, g: f32) {
-        self.master_gain_bits.store(g.clamp(0.0, 1.0).to_bits(), RELAXED);
+        self.master_gain_bits
+            .store(g.clamp(0.0, 1.0).to_bits(), RELAXED);
     }
     /// Begin (or set) a master-gain ramp toward `target` at `step` per frame.
     /// A `frames` of 0 means instant (step ≥ 1.0).
     pub(crate) fn set_master_ramp(&self, target: f32, frames: u32) {
-        let step = if frames == 0 { 1.0 } else { 1.0 / frames as f32 };
-        self.master_target_bits.store(target.clamp(0.0, 1.0).to_bits(), RELAXED);
+        let step = if frames == 0 {
+            1.0
+        } else {
+            1.0 / frames as f32
+        };
+        self.master_target_bits
+            .store(target.clamp(0.0, 1.0).to_bits(), RELAXED);
         self.master_step_bits.store(step.to_bits(), RELAXED);
     }
 
@@ -270,7 +275,10 @@ impl Shared {
         if n < src.len() {
             // The controller paces production against `buffer_frames`, so this
             // only fires if the target somehow exceeds the ring capacity.
-            tracing::warn!(dropped = src.len() - n, "output ring full; dropping samples");
+            tracing::warn!(
+                dropped = src.len() - n,
+                "output ring full; dropping samples"
+            );
         }
         src.clear();
     }

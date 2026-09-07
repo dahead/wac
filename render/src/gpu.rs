@@ -101,8 +101,11 @@ impl Gpu {
                     &self.bind_group_layout,
                     format,
                 ));
-                let mask =
-                    Arc::new(create_mask_pipeline(&self.device, &self.mask_layout, format));
+                let mask = Arc::new(create_mask_pipeline(
+                    &self.device,
+                    &self.mask_layout,
+                    format,
+                ));
                 Pipelines { sprite, mask }
             })
             .clone()
@@ -169,7 +172,13 @@ pub(crate) fn create_pipeline(
     bind_group_layout: &wgpu::BindGroupLayout,
     format: wgpu::TextureFormat,
 ) -> wgpu::RenderPipeline {
-    build_pipeline(device, bind_group_layout, format, "fs_main", "sprite pipeline")
+    build_pipeline(
+        device,
+        bind_group_layout,
+        format,
+        "fs_main",
+        "sprite pipeline",
+    )
 }
 
 /// Pipeline for the masked scene→surface blit (`fs_mask`); takes a 3-binding
