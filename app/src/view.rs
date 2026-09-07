@@ -49,6 +49,8 @@ pub(crate) fn view_rect(v: &View) -> Option<crate::dock::Rect> {
 /// One on-screen window: its winit handle, wgpu renderer, scale, and cursor.
 pub(crate) struct View {
     pub(crate) window: Arc<Window>,
+    /// The window's title, kept so [`View::rebuilt`] can re-create it.
+    title: String,
     pub(crate) renderer: render::Renderer,
     /// DPI scale factor, to map physical cursor coords to canvas space.
     pub(crate) scale: f64,
@@ -118,6 +120,7 @@ impl View {
         window.request_redraw();
         Self {
             window,
+            title: title.to_string(),
             renderer,
             scale,
             ui_scale,
@@ -209,30 +212,40 @@ impl View {
         self.cursor_phys = (pos.x, pos.y);
     }
 
-    /// Re-magnify the window to `ui_scale`× its current canvas size. The `Resized`
-    /// event that follows reconfigures the surface; the canvas is unchanged so
-    /// sprites simply stretch.
-    /// Returns `false` if the window kept its old size because the platform
-    /// refused (see [`View::forced_resize`]).
-    pub(crate) fn apply_ui_scale(&mut self, ui_scale: f64) -> bool {
-        self.ui_scale = ui_scale;
-        let (cw, ch) = self.renderer.canvas();
-        let req = LogicalSize::new(cw as f64 * ui_scale, ch as f64 * ui_scale);
-        match self.min_size {
-            // Fixed windows: force the size, then unpin (see `forced_resize`).
-            None => return self.forced_resize(req),
-            // The resizable playlist isn't pinned, so just rescale its minimum
-            // floor and request the new size.
-            Some((mw, mh)) => {
-                let min = LogicalSize::new(mw as f64 * ui_scale, mh as f64 * ui_scale);
-                self.window.set_min_inner_size(Some(min));
-                if let Some(new) = self.window.request_inner_size(req) {
-                    self.renderer.resize(new.width, new.height);
-                }
-                self.window.request_redraw();
-            }
+    /// Re-create this window at `cw × ch` canvas pixels and `ui_scale`, keeping
+    /// its title, resizability, minimum size, position and window level.
+    ///
+    /// This is the fallback for compositors that refuse a client-set size.
+    /// Wayland hands window geometry to the compositor, and winit only honors
+    /// `request_inner_size` while the last xdg configure is *stateless* —
+    /// Hyprland marks every toplevel tiled, so the request is silently dropped
+    /// (see [`View::forced_resize`]). A new window comes up at the size we ask
+    /// for, which is the only way to change it there. SC reached the same
+    /// conclusion: a new size means a new window.
+    pub(crate) fn rebuilt(
+        &self,
+        event_loop: &ActiveEventLoop,
+        skin: &Skin,
+        cw: f32,
+        ch: f32,
+        ui_scale: f64,
+        level: winit::window::WindowLevel,
+    ) -> Self {
+        let position = self.position();
+        let v = Self::sized(
+            event_loop,
+            skin,
+            &self.title,
+            cw,
+            ch,
+            self.min_size,
+            ui_scale,
+        );
+        v.window.set_window_level(level);
+        if let Some(p) = position {
+            v.restore_position(p);
         }
-        true
+        v
     }
 
     pub(crate) fn request_redraw(&self) {

@@ -1,4 +1,4 @@
-use crate::{NO_TINT, Sprite};
+use crate::Sprite;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -12,16 +12,6 @@ pub(crate) struct TextureEntry {
     pub(crate) bind_group: wgpu::BindGroup,
     pub(crate) width: f32,
     pub(crate) height: f32,
-}
-
-/// Offscreen canvas-resolution render target. Sprites are drawn here at an
-/// integer 1:1 skin-pixel grid (so tiled chrome seams land on whole pixels),
-/// then blitted to the surface as one continuous texture. This decouples
-/// tiling from window scaling, so fractional HiDPI no longer seams the tiles.
-pub(crate) struct SceneTarget {
-    pub(crate) view: wgpu::TextureView,
-    pub(crate) bind_group: wgpu::BindGroup,
-    pub(crate) size: (u32, u32),
 }
 
 /// Bundles the GPU handles needed to turn RGBA bytes into texture bind groups.
@@ -107,41 +97,27 @@ pub(crate) fn begin_clear_pass<'e>(
     })
 }
 
-/// Six vertices for a fullscreen clip-space quad sampling the whole scene
-/// texture, untinted — used to blit the scene onto the surface.
-pub(crate) fn blit_quad() -> [Vertex; 6] {
-    let c = NO_TINT;
-    let tl = Vertex {
-        pos: [-1.0, 1.0],
-        uv: [0.0, 0.0],
-        color: c,
-    };
-    let tr = Vertex {
-        pos: [1.0, 1.0],
-        uv: [1.0, 0.0],
-        color: c,
-    };
-    let br = Vertex {
-        pos: [1.0, -1.0],
-        uv: [1.0, 1.0],
-        color: c,
-    };
-    let bl = Vertex {
-        pos: [-1.0, -1.0],
-        uv: [0.0, 1.0],
-        color: c,
-    };
-    [tl, tr, br, tl, br, bl]
-}
-
-/// Build 6 vertices per sprite (two triangles), converting canvas px → clip space
-/// and texture px → uv. Returns vertices and the parallel list of sheet keys.
+/// Build 6 vertices per sprite (two triangles), converting canvas px → clip
+/// space and texture px → uv. Returns vertices and the parallel list of sheet
+/// keys.
+///
+/// Destination edges are **snapped to whole device pixels** before the clip
+/// conversion. Sprites are drawn straight onto the surface, so a tile whose edge
+/// fell mid-pixel would leave a seam (or a doubled column) against its
+/// neighbour; snapping is a function of the canvas coordinate alone, so two
+/// tiles sharing an edge always land on the same device pixel and the chrome
+/// tiles seamlessly at any fractional scale.
 pub(crate) fn build_quads<'a>(
     sprites: &[Sprite<'a>],
     canvas: (f32, f32),
+    surface: (f32, f32),
     tex_size: impl Fn(&str) -> Option<(f32, f32)>,
 ) -> (Vec<Vertex>, Vec<&'a str>) {
     let (cw, ch) = canvas;
+    let (sw_px, sh_px) = surface;
+    let (fx, fy) = (sw_px / cw, sh_px / ch);
+    let clip_x = |d: f32| d / sw_px * 2.0 - 1.0;
+    let clip_y = |d: f32| 1.0 - d / sh_px * 2.0;
     let mut verts = Vec::with_capacity(sprites.len() * 6);
     let mut keys = Vec::with_capacity(sprites.len());
     for s in sprites {
@@ -150,10 +126,21 @@ pub(crate) fn build_quads<'a>(
         };
         let [dx, dy, dw, dh] = s.dst;
         let [sx, sy, sw, sh] = s.src;
-        let x0 = dx / cw * 2.0 - 1.0;
-        let x1 = (dx + dw) / cw * 2.0 - 1.0;
-        let y0 = 1.0 - dy / ch * 2.0;
-        let y1 = 1.0 - (dy + dh) / ch * 2.0;
+        // Destination rect in device pixels, snapped to the pixel grid. A sprite
+        // thinner than one device pixel would snap away entirely, so keep it at
+        // one pixel — 1px separators and hairlines have to survive downscaling.
+        let x0d = (dx * fx).round();
+        let y0d = (dy * fy).round();
+        let mut x1d = ((dx + dw) * fx).round();
+        let mut y1d = ((dy + dh) * fy).round();
+        if dw > 0.0 && x1d <= x0d {
+            x1d = x0d + 1.0;
+        }
+        if dh > 0.0 && y1d <= y0d {
+            y1d = y0d + 1.0;
+        }
+        let (x0, x1) = (clip_x(x0d), clip_x(x1d));
+        let (y0, y1) = (clip_y(y0d), clip_y(y1d));
         let u0 = sx / tw;
         let u1 = (sx + sw) / tw;
         let v0 = sy / th;

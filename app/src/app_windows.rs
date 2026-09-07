@@ -1,4 +1,5 @@
-use winit::dpi::PhysicalPosition;
+use skin::Skin;
+use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::WindowId;
 
@@ -17,40 +18,54 @@ impl App {
 
     /// Toggle double-size mode and re-magnify every open window.
     ///
-    /// The main window is probed first. Where the platform refuses a client-set
-    /// size — Wayland compositors own window geometry, and Hyprland in particular
-    /// marks every toplevel tiled, which makes winit ignore the request — the
-    /// toggle is rolled back instead of left half-applied. Flipping the scale
-    /// anyway used to desync the app from the screen: the window kept its size,
-    /// so nothing appeared to happen, while every hit box moved to the layout of
-    /// the size we never got (the close button, say, no longer reachable at the
-    /// top right).
-    pub(crate) fn toggle_double_size(&mut self) {
-        let want = !self.double_size;
-        let f = if want { 2.0 } else { 1.0 };
-        let previous = self.ui_scale();
-        if let Some(v) = self.main.as_mut()
-            && !v.apply_ui_scale(f)
-        {
-            v.apply_ui_scale(previous);
-            tracing::warn!(
-                "double size needs a client-set window size, which this compositor                  refuses (Hyprland marks every window tiled); the window would keep                  its size while the controls moved, so the toggle is a no-op here"
-            );
-            return;
+    /// Where the compositor refuses a client-set size — Wayland hands window
+    /// geometry to the compositor, and Hyprland in particular marks every
+    /// toplevel tiled, which makes winit drop the request — the window is
+    /// re-created at the new size instead (see [`resize_view`]). Leaving the
+    /// scale flipped without the resize used to desync the app from the screen:
+    /// the window kept its size while every hit box moved to the layout of a size
+    /// we never got.
+    pub(crate) fn toggle_double_size(&mut self, event_loop: &ActiveEventLoop) {
+        self.double_size = !self.double_size;
+        let f = self.ui_scale();
+        let level = self.window_level();
+        let skin = &self.skin;
+        let mut rebuilt = false;
+        for slot in [
+            &mut self.main,
+            &mut self.eq,
+            &mut self.pl,
+            &mut self.prefs,
+            &mut self.settings,
+        ] {
+            let Some((cw, ch)) = slot.as_ref().map(|v| v.renderer.canvas()) else {
+                continue;
+            };
+            rebuilt |= resize_view(slot, skin, event_loop, cw, ch, f, level);
         }
-        self.double_size = want;
-        for v in [
-            self.eq.as_mut(),
-            self.pl.as_mut(),
-            self.prefs.as_mut(),
-            self.settings.as_mut(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            v.apply_ui_scale(f);
+        if rebuilt {
+            // The old windows are gone; anything keyed on their ids is stale.
+            self.forget_window_interaction();
+            self.apply_main_region_mask();
         }
+        // Paint each window's first frame now, so a re-created (still hidden)
+        // window reveals already skinned instead of flashing blank.
+        self.redraw_main();
+        self.redraw_eq();
+        self.redraw_pl();
+        self.redraw_prefs();
+        self.redraw_settings();
     }
+
+    /// Forget interaction state that names a window by id — after a window is
+    /// re-created its id is different, and a half-finished drag or double-click
+    /// would otherwise wait for a window that no longer exists.
+    pub(crate) fn forget_window_interaction(&mut self) {
+        self.drag = None;
+        self.pending_drag = None;
+        self.last_title_click = None;
+    }
+
     /// Show/hide a secondary window (recreating it if it was closed).
     pub(crate) fn toggle_window(&mut self, event_loop: &ActiveEventLoop, kind: WinKind) {
         // The playlist is resizable, so it gets its own constructor.
@@ -367,4 +382,57 @@ impl App {
                 .set_outer_position(PhysicalPosition::new(sx, sy));
         }
     }
+}
+
+/// Resize a window to `cw × ch` canvas pixels at `ui_scale`, re-creating it when
+/// the platform refuses the client-set size. Returns `true` when the window was
+/// re-created, so the caller can re-apply what was bound to the old one (the
+/// region mask, any state keyed on the window id).
+///
+/// SC hit the same wall on Hyprland and settled it the same way: a new size
+/// means a new window.
+pub(crate) fn resize_view(
+    slot: &mut Option<View>,
+    skin: &Skin,
+    event_loop: &ActiveEventLoop,
+    cw: f32,
+    ch: f32,
+    ui_scale: f64,
+    level: winit::window::WindowLevel,
+) -> bool {
+    let Some(v) = slot.as_mut() else {
+        return false;
+    };
+    v.ui_scale = ui_scale;
+    v.renderer.set_canvas(cw, ch);
+    let req = LogicalSize::new(cw as f64 * ui_scale, ch as f64 * ui_scale);
+    // A resizable window (the playlist) has no min==max pin to fight; ask, and
+    // lower its floor to the new scale first so the request isn't clamped away.
+    if let Some((mw, mh)) = v.min_size {
+        v.window.set_min_inner_size(Some(LogicalSize::new(
+            mw as f64 * ui_scale,
+            mh as f64 * ui_scale,
+        )));
+        let granted = match v.window.request_inner_size(req) {
+            Some(new) => {
+                v.renderer.resize(new.width, new.height);
+                new == req.to_physical::<u32>(v.scale)
+            }
+            // An async platform (X11) answers with the `Resized` event; trust it.
+            None => true,
+        };
+        v.window.request_redraw();
+        if granted {
+            return false;
+        }
+    } else if v.forced_resize(req) {
+        return false;
+    }
+    *slot = Some(v.rebuilt(event_loop, skin, cw, ch, ui_scale, level));
+    tracing::info!(
+        width = req.width,
+        height = req.height,
+        "compositor refused the window size; re-created the window instead"
+    );
+    true
 }

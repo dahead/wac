@@ -1,6 +1,6 @@
 use audio::AudioEngine;
-use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{Key, NamedKey};
 
 use crate::App;
@@ -55,19 +55,30 @@ impl App {
         }
     }
 
-    /// Toggle the EQ window between full and shade (collapsed) mode.
-    pub(crate) fn toggle_eq_shade(&mut self) {
+    /// Toggle the EQ window between full and shade (collapsed) mode. Re-creates
+    /// the window where the compositor refuses the size (see
+    /// [`crate::app_windows::resize_view`]).
+    pub(crate) fn toggle_eq_shade(&mut self, event_loop: &ActiveEventLoop) {
         self.eq_shaded = !self.eq_shaded;
         let h = if self.eq_shaded {
             eq_window::SHADE_H
         } else {
             CANVAS_H
         };
-        if let Some(v) = self.eq.as_mut() {
-            v.renderer.set_canvas(CANVAS_W, h);
-            let req = LogicalSize::new(CANVAS_W as f64 * v.ui_scale, h as f64 * v.ui_scale);
-            v.forced_resize(req);
+        let level = self.window_level();
+        let scale = self.ui_scale();
+        if crate::app_windows::resize_view(
+            &mut self.eq,
+            &self.skin,
+            event_loop,
+            CANVAS_W,
+            h,
+            scale,
+            level,
+        ) {
+            self.forget_window_interaction();
         }
+        self.redraw_eq();
     }
 
     /// Open the EQ presets dropdown below the PRESETS button. Lists the built-in
@@ -246,7 +257,7 @@ impl App {
         }
     }
 
-    pub(crate) fn eq_event(&mut self, event: WindowEvent) {
+    pub(crate) fn eq_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
         // An open presets dropdown intercepts cursor/click/keyboard input.
         if self.eq_menu.is_some() {
             match &event {
@@ -382,7 +393,7 @@ impl App {
                         self.redraw_eq();
                     }
                     Some(eq_window::Hit::Close) => self.eq = None,
-                    Some(eq_window::Hit::Shade) => self.toggle_eq_shade(),
+                    Some(eq_window::Hit::Shade) => self.toggle_eq_shade(event_loop),
                     Some(eq_window::Hit::Presets) => {
                         self.open_eq_presets();
                         self.redraw_eq();
@@ -416,7 +427,7 @@ impl App {
                             && let Some(id) = self.eq.as_ref().map(|v| v.window.id())
                         {
                             if self.is_double_title_click(id) {
-                                self.toggle_eq_shade();
+                                self.toggle_eq_shade(event_loop);
                             } else {
                                 self.arm_titlebar_drag(id);
                             }

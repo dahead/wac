@@ -2,7 +2,6 @@ use crate::pseudo_random;
 use crate::tracks::track_stub;
 use audio::AudioEngine;
 use std::time::{Duration, Instant};
-use winit::dpi::LogicalSize;
 use winit::keyboard::{Key, NamedKey};
 use winit::window::ResizeDirection;
 
@@ -205,34 +204,36 @@ impl App {
     }
 
     /// Toggle the playlist window between full and shade (collapsed) mode. The
-    /// playlist is resizable, so (unlike the fixed windows) we lower its minimum
-    /// inner size to let it collapse, then restore the floor on the way back —
-    /// rather than `forced_resize`, which would pin the min size permanently.
-    pub(crate) fn toggle_pl_shade(&mut self) {
+    /// playlist is resizable, so (unlike the fixed windows) its minimum inner
+    /// size is lowered to let it collapse and restored on the way back — that is
+    /// [`crate::app_windows::resize_view`]'s resizable path, which also re-creates
+    /// the window where the compositor refuses the size.
+    pub(crate) fn toggle_pl_shade(&mut self, event_loop: &ActiveEventLoop) {
         self.pl_shaded = !self.pl_shaded;
         let (w, h) = if self.pl_shaded {
             (self.pl_size.0, playlist_window::SHADE_H)
         } else {
             self.pl_size
         };
+        let level = self.window_level();
+        let scale = self.ui_scale();
+        // The collapsed bar is shorter than the normal floor, so the floor moves
+        // with it (`resize_view` applies `min_size`, which is set here first).
         if let Some(v) = self.pl.as_mut() {
-            v.renderer.set_canvas(w, h);
-            let f = v.ui_scale;
-            let min_h = if self.pl_shaded {
-                playlist_window::SHADE_H
-            } else {
-                playlist_window::MIN_H
-            };
-            v.window.set_min_inner_size(Some(LogicalSize::new(
-                playlist_window::MIN_W as f64 * f,
-                min_h as f64 * f,
-            )));
-            let req = LogicalSize::new(w as f64 * f, h as f64 * f);
-            if let Some(new) = v.window.request_inner_size(req) {
-                v.renderer.resize(new.width, new.height);
-            }
-            v.window.request_redraw();
+            v.min_size = Some((
+                playlist_window::MIN_W,
+                if self.pl_shaded {
+                    playlist_window::SHADE_H
+                } else {
+                    playlist_window::MIN_H
+                },
+            ));
         }
+        if crate::app_windows::resize_view(&mut self.pl, &self.skin, event_loop, w, h, scale, level)
+        {
+            self.forget_window_interaction();
+        }
+        self.redraw_pl();
     }
 
     /// Absolute track index under a visible-row offset, if it maps to a track.
@@ -355,8 +356,11 @@ impl App {
                         );
                         v.renderer.set_canvas(self.pl_size.0, self.pl_size.1);
                     }
+                    // Ask for a frame rather than painting inline: a live
+                    // drag-resize delivers a configure per frame, and the event
+                    // loop coalesces the redraws into one paint per frame.
+                    v.request_redraw();
                 }
-                self.redraw_pl();
             }
             WindowEvent::CursorMoved { position, .. } => {
                 if let Some(v) = self.pl.as_mut() {
@@ -396,7 +400,7 @@ impl App {
                         _ => {
                             if let Some(id) = self.pl.as_ref().map(|v| v.window.id()) {
                                 if self.is_double_title_click(id) {
-                                    self.toggle_pl_shade();
+                                    self.toggle_pl_shade(event_loop);
                                 } else {
                                     self.arm_titlebar_drag(id);
                                 }
@@ -444,7 +448,7 @@ impl App {
                         // Double-click shades; a single click drags.
                         if let Some(id) = self.pl.as_ref().map(|v| v.window.id()) {
                             if self.is_double_title_click(id) {
-                                self.toggle_pl_shade();
+                                self.toggle_pl_shade(event_loop);
                             } else {
                                 self.arm_titlebar_drag(id);
                             }

@@ -6,6 +6,13 @@
 //! grid, e.g. 275×116) and converted to clip space on the CPU, so rendering is
 //! independent of the physical surface size / HiDPI scale.
 //!
+//! Sprites go **straight onto the surface in one pass**, scaled by their own
+//! geometry: quad edges are snapped to whole device pixels (see
+//! [`batch::build_quads`]), which keeps tiled chrome seam-free without the
+//! detour through an offscreen canvas-resolution target — that detour cost a
+//! full-surface texture per window, a re-allocation on every resize event, and a
+//! second nearest resampling of an already-resampled image.
+//!
 //! [`capture_offscreen`] renders the same sprite list headlessly to RGBA bytes —
 //! used to verify compositing without a window/compositor.
 //!
@@ -14,13 +21,11 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use wgpu::util::DeviceExt;
-
 mod batch;
 mod capture;
 mod gpu;
 
-use batch::{SceneTarget, TextureEntry, Uploader, begin_clear_pass, blit_quad, build_quads};
+use batch::{TextureEntry, Uploader, begin_clear_pass, build_quads};
 use gpu::{Gpu, Pipelines};
 
 pub use capture::{capture_offscreen, capture_offscreen_masked};
@@ -79,14 +84,9 @@ pub struct Renderer {
     textures: HashMap<String, TextureEntry>,
     /// Logical skin-space canvas size used to map sprite coords to clip space.
     canvas: (f32, f32),
-    /// Cached offscreen scene target, re-created when the canvas size changes.
-    scene: Option<SceneTarget>,
-    /// Region coverage mask (texture view), or `None` for a rectangular window.
-    region_mask: Option<wgpu::TextureView>,
-    /// Cached mask-pass bind group (scene + mask); rebuilt when either changes.
+    /// Region coverage mask as a group-1 bind group, or `None` for a
+    /// rectangular window.
     mask_bind: Option<wgpu::BindGroup>,
-    /// The constant fullscreen blit quad, uploaded once.
-    blit_vbuf: wgpu::Buffer,
     /// Persistent sprite vertex buffer, grown as needed and refilled per frame
     /// via `queue.write_buffer` (avoids a buffer allocation every frame).
     sprite_vbuf: wgpu::Buffer,
@@ -164,14 +164,6 @@ impl Renderer {
         surface.configure(&gpu.device, &config);
 
         let pipelines = gpu.pipelines(format);
-        let blit = blit_quad();
-        let blit_vbuf = gpu
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("blit vertices"),
-                contents: bytemuck::cast_slice(&blit),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
         let sprite_vbuf_cap = 4096;
         let sprite_vbuf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("sprite vertices"),
@@ -186,10 +178,7 @@ impl Renderer {
             pipelines,
             textures: HashMap::new(),
             canvas: (canvas_w, canvas_h),
-            scene: None,
-            region_mask: None,
             mask_bind: None,
-            blit_vbuf,
             sprite_vbuf,
             sprite_vbuf_cap,
         };
@@ -229,12 +218,12 @@ impl Renderer {
     }
 
     /// Set (or clear) the window-shape coverage mask. `coverage` is one byte per
-    /// pixel of a `w × h` grid (`255` inside the shape, `0` outside); the scene
-    /// is multiplied by it on the final blit, so out-of-shape pixels render fully
+    /// pixel of a `w × h` grid (`255` inside the shape, `0` outside); every sprite
+    /// fragment is multiplied by it, so out-of-shape pixels render fully
     /// transparent and the compositor shapes the window. `None` clears it (the
     /// window is rectangular again).
     pub fn set_region_mask(&mut self, coverage: Option<(&[u8], u32, u32)>) {
-        self.region_mask = coverage.and_then(|(cov, w, h)| {
+        self.mask_bind = coverage.and_then(|(cov, w, h)| {
             if cov.len() < (w * h) as usize {
                 return None;
             }
@@ -272,15 +261,26 @@ impl Renderer {
                     depth_or_array_layers: 1,
                 },
             );
-            // The view keeps the texture alive (wgpu refcounts resources).
-            Some(texture.create_view(&wgpu::TextureViewDescriptor::default()))
+            // The bind group keeps texture and view alive (wgpu refcounts).
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            Some(
+                self.gpu
+                    .device
+                    .create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("region mask"),
+                        layout: &self.gpu.mask_layout,
+                        entries: &[wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&view),
+                        }],
+                    }),
+            )
         });
-        self.mask_bind = None; // rebuilt against the new mask on next render
     }
 
     /// Whether a region mask is currently applied.
     pub fn has_region_mask(&self) -> bool {
-        self.region_mask.is_some()
+        self.mask_bind.is_some()
     }
 
     /// Reconfigure the surface after a window resize.
@@ -293,63 +293,31 @@ impl Renderer {
         self.surface.configure(&self.gpu.device, &self.config);
     }
 
-    /// (Re)create the offscreen scene target if its size no longer matches the
-    /// integer canvas. Sized to the rounded canvas so sprites land on a whole
-    /// skin-pixel grid.
-    fn ensure_scene(&mut self, w: u32, h: u32) {
-        if self.scene.as_ref().is_some_and(|s| s.size == (w, h)) {
-            return;
-        }
-        let tex = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("scene"),
-            size: wgpu::Extent3d {
-                width: w,
-                height: h,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: self.config.format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-        // The bind group keeps the texture+view alive (wgpu refcounts).
-        let bind_group = self
-            .gpu
-            .device
-            .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("scene bind group"),
-                layout: &self.gpu.bind_group_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.gpu.sampler),
-                    },
-                ],
-            });
-        self.scene = Some(SceneTarget {
-            view,
-            bind_group,
-            size: (w, h),
-        });
-        self.mask_bind = None; // bound the old scene view; rebuild
-    }
-
-    /// Draw one frame: sprites into the canvas-resolution scene target, then a
-    /// single quad blits the scene to the surface (scaling without seaming).
+    /// Draw one frame: every sprite straight onto the surface in a single pass,
+    /// scaled by its own snapped geometry. Consecutive sprites sharing a sheet
+    /// are merged into one draw call (font glyphs and playlist rows would
+    /// otherwise cost a draw each).
     pub fn render(&mut self, sprites: &[Sprite]) {
         use wgpu::CurrentSurfaceTexture as Cst;
         let frame = match self.surface.get_current_texture() {
-            Cst::Success(t) | Cst::Suboptimal(t) => t,
+            Cst::Success(t) => t,
+            // Usable this frame; reconfigure so the next one is optimal again.
+            Cst::Suboptimal(t) => {
+                self.surface.configure(&self.gpu.device, &self.config);
+                t
+            }
+            // A resize invalidates the swapchain. Reconfigure and take the frame
+            // straight away — returning here would drop a frame per configure,
+            // which is exactly what a live resize delivers.
             Cst::Outdated | Cst::Lost => {
                 self.surface.configure(&self.gpu.device, &self.config);
-                return;
+                match self.surface.get_current_texture() {
+                    Cst::Success(t) | Cst::Suboptimal(t) => t,
+                    other => {
+                        tracing::warn!(?other, "no surface after reconfiguration");
+                        return;
+                    }
+                }
             }
             other => {
                 tracing::warn!(?other, "dropped frame");
@@ -360,12 +328,12 @@ impl Renderer {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
 
-        // Scene is the integer skin-pixel grid; sprites map 1:1 into it.
-        let sw = self.canvas.0.round().max(1.0);
-        let sh = self.canvas.1.round().max(1.0);
-        self.ensure_scene(sw as u32, sh as u32);
-
-        let (verts, keys) = build_quads(sprites, (sw, sh), |k| {
+        let canvas = (self.canvas.0.max(1.0), self.canvas.1.max(1.0));
+        let surface = (
+            self.config.width.max(1) as f32,
+            self.config.height.max(1) as f32,
+        );
+        let (verts, keys) = build_quads(sprites, canvas, surface, |k| {
             self.textures.get(k).map(|t| (t.width, t.height))
         });
         // Refill the persistent sprite vertex buffer (grow when it overflows)
@@ -384,47 +352,24 @@ impl Renderer {
             self.gpu.queue.write_buffer(&self.sprite_vbuf, 0, vdata);
         }
 
-        // (Re)build the cached mask bind group if the mask or scene changed.
-        if self.mask_bind.is_none()
-            && let (Some(mask_view), Some(scene)) = (&self.region_mask, &self.scene)
-        {
-            self.mask_bind = Some(
-                self.gpu
-                    .device
-                    .create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("mask blit bind group"),
-                        layout: &self.gpu.mask_layout,
-                        entries: &[
-                            wgpu::BindGroupEntry {
-                                binding: 0,
-                                resource: wgpu::BindingResource::TextureView(&scene.view),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 1,
-                                resource: wgpu::BindingResource::Sampler(&self.gpu.sampler),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 2,
-                                resource: wgpu::BindingResource::TextureView(mask_view),
-                            },
-                        ],
-                    }),
-            );
-        }
-
-        let scene = self.scene.as_ref().expect("scene created above");
         let mut encoder = self
             .gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("frame encoder"),
             });
-        // Pass 1: sprites → scene (1:1, integer pixels — seam-free tiling).
-        // Consecutive sprites sharing a sheet are merged into one draw call
-        // (font glyphs and playlist rows otherwise cost a draw each).
         {
-            let mut pass = begin_clear_pass(&mut encoder, &scene.view);
-            pass.set_pipeline(&self.pipelines.sprite);
+            let mut pass = begin_clear_pass(&mut encoder, &surf_view);
+            // A region-shaped window draws through the masking pipeline, which
+            // reads the coverage mask from group 1 and clears everything outside
+            // the shape.
+            match &self.mask_bind {
+                Some(mask) => {
+                    pass.set_pipeline(&self.pipelines.mask);
+                    pass.set_bind_group(1, mask, &[]);
+                }
+                None => pass.set_pipeline(&self.pipelines.sprite),
+            }
             pass.set_vertex_buffer(0, self.sprite_vbuf.slice(..));
             let mut i = 0;
             while i < keys.len() {
@@ -440,24 +385,6 @@ impl Renderer {
                 i = end;
             }
         }
-        // Pass 2: scene → surface (one continuous texture, scaled to fit). With a
-        // region mask, use the masking pipeline so out-of-shape pixels go clear.
-        {
-            let mut pass = begin_clear_pass(&mut encoder, &surf_view);
-            pass.set_vertex_buffer(0, self.blit_vbuf.slice(..));
-            match &self.mask_bind {
-                Some(bind) => {
-                    pass.set_pipeline(&self.pipelines.mask);
-                    pass.set_bind_group(0, bind, &[]);
-                    pass.draw(0..6, 0..1);
-                }
-                None => {
-                    pass.set_pipeline(&self.pipelines.sprite);
-                    pass.set_bind_group(0, &scene.bind_group, &[]);
-                    pass.draw(0..6, 0..1);
-                }
-            }
-        }
         self.gpu.queue.submit(Some(encoder.finish()));
         frame.present();
     }
@@ -466,22 +393,30 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::batch::build_quads;
     use crate::gpu::{
-        create_bind_group_layout, create_mask_layout, create_mask_pipeline, create_pipeline,
-        create_sampler, request_device,
+        create_bind_group_layout, create_mask_layout, create_mask_pipeline, create_sampler,
+        request_device,
     };
+    use wgpu::util::DeviceExt;
 
-    /// Blit a 2×2 scene to a 4×4 target (2× scale) and check each corner keeps
-    /// its color and orientation. Guards the scene→surface blit used by
+    /// Draw a 2×2 texture over a 4×4 target (2× scale) and check each corner
+    /// keeps its color and orientation. Guards the one-pass sprite path used by
     /// `render`: a flipped uv, wrong blend, or a sampling bug would show here.
     /// Skips silently if no GPU adapter is available (headless CI).
     #[test]
-    fn blit_preserves_orientation_and_color() {
-        let Some(px) = pollster::block_on(blit_2x2_to_4x4()) else {
-            eprintln!("no GPU adapter; skipping blit test");
+    fn sprite_scales_preserving_orientation_and_color() {
+        // TL red, TR green, BL blue, BR white (row-major RGBA).
+        #[rustfmt::skip]
+        let rgba: [u8; 16] = [
+            255, 0, 0, 255,   0, 255, 0, 255,
+            0, 0, 255, 255,   255, 255, 255, 255,
+        ];
+        let sprites = [Sprite::new("t", [0.0, 0.0, 2.0, 2.0], [0.0, 0.0, 4.0, 4.0])];
+        let Some(px) = capture_if_gpu(4, 4, &[("t", &rgba, 2, 2)], &sprites) else {
+            eprintln!("no GPU adapter; skipping sprite test");
             return;
         };
-        // px[(x,y)] -> [r,g,b,a]. Corners of the 4×4 target map to the 2×2 scene.
         let at = |x: usize, y: usize| {
             let i = (y * 4 + x) * 4;
             [px[i], px[i + 1], px[i + 2], px[i + 3]]
@@ -496,12 +431,12 @@ mod tests {
         );
     }
 
-    /// A masked blit must zero out pixels where the mask alpha is 0 and keep
-    /// pixels where it's 255. Guards the `fs_mask` shader + mask pipeline used by
-    /// region shaping. Skips silently if no GPU adapter is available.
+    /// A masked draw must zero out pixels where the mask alpha is 0 and keep
+    /// pixels where it's 255. Guards the `fs_mask` shader and the group-1 mask
+    /// binding used by region shaping. Skips silently without a GPU adapter.
     #[test]
-    fn mask_blit_clips_to_coverage() {
-        let Some(px) = pollster::block_on(masked_blit_2x2()) else {
+    fn mask_clips_sprites_to_coverage() {
+        let Some(px) = pollster::block_on(masked_draw_2x2()) else {
             eprintln!("no GPU adapter; skipping mask test");
             return;
         };
@@ -509,14 +444,69 @@ mod tests {
             let i = (y * 2 + x) * 4;
             [px[i], px[i + 1], px[i + 2], px[i + 3]]
         };
-        // Scene is white everywhere; mask covers only the top-left texel.
+        // A white sprite covers the window; the mask covers only the top-left.
         assert_eq!(at(0, 0), [255, 255, 255, 255], "covered texel kept");
         assert_eq!(at(1, 0), [0, 0, 0, 0], "uncovered texel cleared");
         assert_eq!(at(1, 1), [0, 0, 0, 0], "uncovered texel cleared");
     }
 
-    /// Blit a 2×2 white scene through a 2×2 mask (TL covered, rest clear).
-    async fn masked_blit_2x2() -> Option<Vec<u8>> {
+    /// Neighbouring tiles must land on the same device pixel where they meet,
+    /// at any scale — otherwise the chrome shows a seam (or a doubled column) on
+    /// fractional-scale displays. This is what the offscreen scene target used
+    /// to buy, and what the snapping in `build_quads` buys instead.
+    #[test]
+    fn adjacent_tiles_share_their_edge_at_fractional_scale() {
+        let tiles: Vec<Sprite> = (0..7)
+            .map(|i| {
+                let x = i as f32 * 25.0;
+                Sprite::new("t", [0.0, 0.0, 25.0, 20.0], [x, 0.0, 25.0, 20.0])
+            })
+            .collect();
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.4] {
+            let surface = (275.0 * scale, 116.0 * scale);
+            let (verts, _) = build_quads(&tiles, (275.0, 116.0), surface, |_| Some((25.0, 20.0)));
+            // Vertex 0 of each quad is its top-left, vertex 1 its top-right.
+            for i in 1..tiles.len() {
+                let left_edge = verts[i * 6].pos[0];
+                let previous_right_edge = verts[(i - 1) * 6 + 1].pos[0];
+                assert_eq!(
+                    left_edge,
+                    previous_right_edge,
+                    "seam between tile {} and {} at scale {scale}",
+                    i - 1,
+                    i
+                );
+            }
+        }
+    }
+
+    /// A sprite thinner than one device pixel still gets one pixel, so 1px
+    /// separators don't vanish when the window is scaled down.
+    #[test]
+    fn hairlines_survive_downscaling() {
+        let line = [Sprite::fill([10.0, 0.0, 1.0, 20.0], NO_TINT)];
+        let (verts, _) = build_quads(&line, (275.0, 116.0), (137.0, 58.0), |_| Some((1.0, 1.0)));
+        assert!(
+            verts[1].pos[0] > verts[0].pos[0],
+            "a 1px sprite must keep a non-zero width"
+        );
+    }
+
+    /// `capture_offscreen`, or `None` when the machine has no GPU adapter.
+    fn capture_if_gpu(
+        w: u32,
+        h: u32,
+        textures: &[(&str, &[u8], u32, u32)],
+        sprites: &[Sprite],
+    ) -> Option<Vec<u8>> {
+        let instance = wgpu::Instance::default();
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .ok()?;
+        Some(capture_offscreen(w, h, textures, sprites))
+    }
+
+    /// Draw a white sprite over a 2×2 target through a 2×2 mask (TL covered).
+    async fn masked_draw_2x2() -> Option<Vec<u8>> {
         let instance = wgpu::Instance::default();
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions::default())
@@ -524,37 +514,32 @@ mod tests {
             .ok()?;
         let (device, queue) = request_device(&adapter).await;
         let format = wgpu::TextureFormat::Rgba8Unorm;
+        let tex_layout = create_bind_group_layout(&device);
         let mask_layout = create_mask_layout(&device);
-        let pipeline = create_mask_pipeline(&device, &mask_layout, format);
+        let pipeline = create_mask_pipeline(&device, &tex_layout, &mask_layout, format);
         let sampler = create_sampler(&device);
 
-        // Scene: all white opaque.
-        let scene_tex = make_view(&device, &queue, &[255; 16], 2, 2);
-        // Mask: TL alpha 255, others 0 (rgb irrelevant, shader reads .a).
+        let white = Uploader {
+            device: &device,
+            queue: &queue,
+            layout: &tex_layout,
+            sampler: &sampler,
+        }
+        .upload("white", &[255; 4], 1, 1);
+        // Mask: TL alpha 255, others 0 (rgb irrelevant, the shader reads .a).
         #[rustfmt::skip]
         let mask_rgba: [u8; 16] = [
             255, 255, 255, 255,   0, 0, 0, 0,
             0, 0, 0, 0,           0, 0, 0, 0,
         ];
         let mask_view = make_view(&device, &queue, &mask_rgba, 2, 2);
-
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let mask_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &mask_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&scene_tex),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&mask_view),
-                },
-            ],
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&mask_view),
+            }],
         });
 
         let target = device.create_texture(&wgpu::TextureDescriptor {
@@ -572,7 +557,12 @@ mod tests {
             view_formats: &[],
         });
         let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
-        let verts = blit_quad();
+        let sprites = [Sprite::new(
+            "white",
+            [0.0, 0.0, 1.0, 1.0],
+            [0.0, 0.0, 2.0, 2.0],
+        )];
+        let (verts, _) = build_quads(&sprites, (2.0, 2.0), (2.0, 2.0), |_| Some((1.0, 1.0)));
         let vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: None,
             contents: bytemuck::cast_slice(&verts),
@@ -592,7 +582,8 @@ mod tests {
             let mut pass = begin_clear_pass(&mut encoder, &target_view);
             pass.set_pipeline(&pipeline);
             pass.set_vertex_buffer(0, vbuf.slice(..));
-            pass.set_bind_group(0, &bind, &[]);
+            pass.set_bind_group(0, &white, &[]);
+            pass.set_bind_group(1, &mask_bind, &[]);
             pass.draw(0..6, 0..1);
         }
         encoder.copy_texture_to_buffer(
@@ -669,113 +660,5 @@ mod tests {
             },
         );
         tex.create_view(&wgpu::TextureViewDescriptor::default())
-    }
-
-    /// Render a 2×2 colored scene, blit it onto a 4×4 target, and read it back.
-    async fn blit_2x2_to_4x4() -> Option<Vec<u8>> {
-        let instance = wgpu::Instance::default();
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions::default())
-            .await
-            .ok()?;
-        let (device, queue) = request_device(&adapter).await;
-
-        let format = wgpu::TextureFormat::Rgba8Unorm;
-        let layout = create_bind_group_layout(&device);
-        let pipeline = create_pipeline(&device, &layout, format);
-        let sampler = create_sampler(&device);
-
-        // Scene: TL red, TR green, BL blue, BR white (row-major RGBA).
-        #[rustfmt::skip]
-        let scene_rgba: [u8; 16] = [
-            255, 0, 0, 255,   0, 255, 0, 255,
-            0, 0, 255, 255,   255, 255, 255, 255,
-        ];
-        let scene_bind = Uploader {
-            device: &device,
-            queue: &queue,
-            layout: &layout,
-            sampler: &sampler,
-        }
-        .upload("scene", &scene_rgba, 2, 2);
-
-        let target = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("blit target"),
-            size: wgpu::Extent3d {
-                width: 4,
-                height: 4,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
-
-        let verts = blit_quad();
-        let vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("blit verts"),
-            contents: bytemuck::cast_slice(&verts),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-
-        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let padded = (4u32 * 4).div_ceil(align) * align;
-        let readback = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("readback"),
-            size: (padded * 4) as u64,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        let mut encoder =
-            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        {
-            let mut pass = begin_clear_pass(&mut encoder, &target_view);
-            pass.set_pipeline(&pipeline);
-            pass.set_vertex_buffer(0, vbuf.slice(..));
-            pass.set_bind_group(0, &scene_bind, &[]);
-            pass.draw(0..6, 0..1);
-        }
-        encoder.copy_texture_to_buffer(
-            target.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &readback,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(padded),
-                    rows_per_image: Some(4),
-                },
-            },
-            wgpu::Extent3d {
-                width: 4,
-                height: 4,
-                depth_or_array_layers: 1,
-            },
-        );
-        queue.submit(Some(encoder.finish()));
-
-        let slice = readback.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .expect("poll");
-        rx.recv().expect("map channel").expect("map readback");
-
-        let data = slice.get_mapped_range();
-        let mut out = Vec::with_capacity(64);
-        for row in 0..4 {
-            let start = (row * padded) as usize;
-            out.extend_from_slice(&data[start..start + 16]);
-        }
-        drop(data);
-        readback.unmap();
-        Some(out)
     }
 }

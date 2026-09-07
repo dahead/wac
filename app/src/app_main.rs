@@ -318,7 +318,7 @@ impl App {
                     v.window.set_minimized(true);
                 }
             }
-            Action::Shade => self.toggle_shade(),
+            Action::Shade => self.toggle_shade(event_loop),
             // The options button drops the main menu just below it.
             Action::Options => self.open_menu(6.0, main_window::TITLEBAR_H),
             Action::Close => event_loop.exit(),
@@ -345,7 +345,7 @@ impl App {
         };
         match key {
             Key::Character(c) => match c.as_str() {
-                "d" | "D" if self.modifiers.control_key() => self.toggle_double_size(),
+                "d" | "D" if self.modifiers.control_key() => self.toggle_double_size(event_loop),
                 "x" | "X" => self.activate(Action::Play, event_loop),
                 "c" | "C" => self.activate(Action::Pause, event_loop),
                 "v" | "V" => self.activate(Action::Stop, event_loop),
@@ -637,7 +637,7 @@ impl App {
                                 self.apply_always_on_top();
                             }
                             Cb::I => self.invoke(MenuAction::FileInfo, event_loop),
-                            Cb::D => self.toggle_double_size(),
+                            Cb::D => self.toggle_double_size(event_loop),
                             Cb::V => self.viz_mode = self.viz_mode.next(),
                         }
                         if !matches!(b, Cb::O) {
@@ -657,7 +657,7 @@ impl App {
                             && let Some(id) = self.main.as_ref().map(|v| v.window.id())
                         {
                             if self.is_double_title_click(id) {
-                                self.toggle_shade();
+                                self.toggle_shade(event_loop);
                                 self.redraw_main();
                             } else {
                                 self.arm_titlebar_drag(id);
@@ -841,7 +841,7 @@ impl App {
                 self.vis_input(vis_api::VisInput::TogglePicker);
             }
             MenuAction::NextSkin => self.cycle_skin(),
-            MenuAction::Shade => self.toggle_shade(),
+            MenuAction::Shade => self.toggle_shade(event_loop),
             MenuAction::Quit => event_loop.exit(),
         }
         // Repaint windows whose state may have changed.

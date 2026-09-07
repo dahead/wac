@@ -97,7 +97,9 @@ async fn capture_async(
         ),
     );
 
-    let (verts, keys) = build_quads(sprites, (canvas_w as f32, canvas_h as f32), |k| {
+    let canvas = (canvas_w as f32, canvas_h as f32);
+    // Headless capture renders at canvas resolution, so surface == canvas.
+    let (verts, keys) = build_quads(sprites, canvas, canvas, |k| {
         texmap.get(k).map(|(_, sz)| *sz)
     });
     let vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {

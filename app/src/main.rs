@@ -781,26 +781,42 @@ impl App {
     }
 
     /// Toggle the main window between full and shade (collapsed) mode.
-    fn toggle_shade(&mut self) {
+    /// Toggle the main window between full and shade (collapsed) mode. Falls
+    /// back to re-creating the window where the compositor refuses the size (see
+    /// [`crate::app_windows::resize_view`]) — without that, shade mode on
+    /// Hyprland left the window at its full height with the 14px bar stretched
+    /// over it.
+    fn toggle_shade(&mut self, event_loop: &ActiveEventLoop) {
         self.shaded = !self.shaded;
         let h = if self.shaded {
             main_window::SHADE_H
         } else {
             CANVAS_H
         };
-        if let Some(v) = self.main.as_mut() {
-            v.renderer.set_canvas(CANVAS_W, h);
-            let req = LogicalSize::new(CANVAS_W as f64 * v.ui_scale, h as f64 * v.ui_scale);
-            v.forced_resize(req);
-            if self.shaded {
-                // The shade bar is rectangular — drop the region shape.
+        let level = self.window_level();
+        let scale = self.ui_scale();
+        if app_windows::resize_view(
+            &mut self.main,
+            &self.skin,
+            event_loop,
+            CANVAS_W,
+            h,
+            scale,
+            level,
+        ) {
+            self.forget_window_interaction();
+        }
+        if self.shaded {
+            // The shade bar is rectangular — drop the region shape.
+            if let Some(v) = self.main.as_mut() {
                 v.renderer.set_region_mask(None);
             }
-        }
-        if !self.shaded {
+        } else {
             self.apply_main_region_mask();
         }
+        self.redraw_main();
     }
+
     /// Persist the current state to the config file.
     fn save_config(&self) {
         let (volume, eq_enabled, eq_preamp, eq_gains) = match &self.engine {
@@ -1340,7 +1356,7 @@ impl ApplicationHandler<UserEvent> for App {
         if self.main.as_ref().is_some_and(|v| v.window.id() == id) {
             self.main_event(event_loop, event);
         } else if self.eq.as_ref().is_some_and(|v| v.window.id() == id) {
-            self.eq_event(event);
+            self.eq_event(event_loop, event);
         } else if self.pl.as_ref().is_some_and(|v| v.window.id() == id) {
             self.pl_event(event_loop, event);
         } else if self.prefs.as_ref().is_some_and(|v| v.window.id() == id) {

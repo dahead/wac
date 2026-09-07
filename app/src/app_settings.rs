@@ -238,7 +238,7 @@ impl App {
                 self.show_remaining = !self.show_remaining;
                 self.redraw_main();
             }
-            A::ToggleDoubleSize => self.toggle_double_size(),
+            A::ToggleDoubleSize => self.toggle_double_size(event_loop),
             A::CycleSkin => self.cycle_skin(),
             A::OpenDsp => {
                 if self.prefs.is_none() {

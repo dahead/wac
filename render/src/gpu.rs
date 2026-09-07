@@ -5,7 +5,7 @@ use crate::batch::Vertex;
 
 pub(crate) const SHADER: &str = include_str!("shader.wgsl");
 
-/// The format-dependent render pipelines (sprite blit + masked blit). Built once
+/// The format-dependent render pipelines (plain sprites + region-masked). Built once
 /// per surface format and shared across every window using that format.
 #[derive(Clone)]
 pub(crate) struct Pipelines {
@@ -103,6 +103,7 @@ impl Gpu {
                 ));
                 let mask = Arc::new(create_mask_pipeline(
                     &self.device,
+                    &self.bind_group_layout,
                     &self.mask_layout,
                     format,
                 ));
@@ -174,26 +175,34 @@ pub(crate) fn create_pipeline(
 ) -> wgpu::RenderPipeline {
     build_pipeline(
         device,
-        bind_group_layout,
+        &[bind_group_layout],
         format,
         "fs_main",
         "sprite pipeline",
     )
 }
 
-/// Pipeline for the masked scene→surface blit (`fs_mask`); takes a 3-binding
-/// layout (scene texture, sampler, mask texture).
+/// Pipeline for region-shaped windows (`fs_mask`): the same sprite draw, with
+/// the coverage mask bound in group 1 so each fragment outside the window shape
+/// is discarded.
 pub(crate) fn create_mask_pipeline(
     device: &wgpu::Device,
+    bind_group_layout: &wgpu::BindGroupLayout,
     mask_layout: &wgpu::BindGroupLayout,
     format: wgpu::TextureFormat,
 ) -> wgpu::RenderPipeline {
-    build_pipeline(device, mask_layout, format, "fs_mask", "mask blit pipeline")
+    build_pipeline(
+        device,
+        &[bind_group_layout, mask_layout],
+        format,
+        "fs_mask",
+        "masked sprite pipeline",
+    )
 }
 
 pub(crate) fn build_pipeline(
     device: &wgpu::Device,
-    bind_group_layout: &wgpu::BindGroupLayout,
+    bind_group_layouts: &[&wgpu::BindGroupLayout],
     format: wgpu::TextureFormat,
     fs_entry: &str,
     label: &str,
@@ -202,9 +211,11 @@ pub(crate) fn build_pipeline(
         label: Some("sprite shader"),
         source: wgpu::ShaderSource::Wgsl(SHADER.into()),
     });
+    let groups: Vec<Option<&wgpu::BindGroupLayout>> =
+        bind_group_layouts.iter().copied().map(Some).collect();
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("sprite pipeline layout"),
-        bind_group_layouts: &[Some(bind_group_layout)],
+        bind_group_layouts: &groups,
         immediate_size: 0,
     });
     let vertex_layout = wgpu::VertexBufferLayout {
@@ -239,30 +250,21 @@ pub(crate) fn build_pipeline(
     })
 }
 
-/// Bind-group layout for the masked blit: scene texture, sampler, mask texture.
+/// Bind-group layout for the region mask (group 1): just the coverage texture.
+/// The sampler comes from group 0, which every sprite draw already binds.
 pub(crate) fn create_mask_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    let tex = |binding| wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-            view_dimension: wgpu::TextureViewDimension::D2,
-            multisampled: false,
-        },
-        count: None,
-    };
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("mask blit layout"),
-        entries: &[
-            tex(0),
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
+        label: Some("region mask layout"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
             },
-            tex(2),
-        ],
+            count: None,
+        }],
     })
 }
 
