@@ -71,22 +71,24 @@ not picked up on macOS, while toggling double size from the settings panel still
 works. Works on Linux/X11 and Windows.
 
 Re-read it in light of the Hyprland finding (2026-08-20): the same *symptom* is
-produced by a refused resize, not by a lost key. `View::forced_resize` now
-returns whether the size was actually granted and `toggle_double_size` rolls the
-toggle back with a `tracing::warn!` when it wasn't — so the two causes are now
-distinguishable on the machine.
+produced by a refused resize, not by a lost key. Since 2026-09-07 a refused
+resize is no longer a dead end — `crate::app_windows::resize_view` re-creates the
+window at the requested size and logs `compositor refused the window size;
+re-created the window instead`. On macOS that means the shortcut either works
+now, or the key never arrives at all.
 
 To work out:
-- Run wac on macOS with logging on and press `Ctrl+D`. A warning line means the
-  window refused the size; silence means the key never arrived.
+- Run wac on macOS with logging on and press `Ctrl+D`. The window resizing (with
+  or without that info line) means it works; nothing at all in the log and no
+  resize means the key never arrived.
 - If the key never arrives: check whether macOS swallows `Ctrl+D`, and whether
-  `app/src/app_main.rs:348` (`"d" | "D"` + `modifiers.control_key()`) sees the
-  event at all — winit reports `logical_key` text differently per platform.
-- If the resize is refused: `View::forced_resize` pins min==max before
-  requesting; on macOS `NSWindow` min/max constraints may fight a live window.
-- Either way, does the settings-panel toggle really work, or does it only flip
-  the flag while the window keeps its size (the same desync just fixed for
-  Wayland)? Verify visually, not from the config file.
+  the `"d" | "D"` + `modifiers.control_key()` arm in `app/src/app_main.rs` sees
+  the event at all — winit reports `logical_key` text differently per platform.
+- Does the settings-panel toggle behave the same way? Verify visually, not from
+  the config file.
+- If the window is re-created on macOS where it need not be, check why
+  `View::forced_resize` reports a refusal there: it pins min==max before
+  requesting, and `NSWindow` min/max constraints may fight a live window.
 
 ## Jump-to bookmarks (in-track marks)
 
