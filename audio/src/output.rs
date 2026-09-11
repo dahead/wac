@@ -79,18 +79,114 @@ pub(crate) struct Output {
     lost: bool,
 }
 
+/// Sample formats this stage can hand a device, in the order it prefers them.
+/// `f32` first: it is what the mixer already produces, so nothing is quantized
+/// on the way out at all. Kept in step with the match in [`start_stream`].
+const PREFERRED: [cpal::SampleFormat; 3] = [
+    cpal::SampleFormat::F32,
+    cpal::SampleFormat::I16,
+    cpal::SampleFormat::U16,
+];
+
 /// Names of the available output devices (for the device-selection UI).
+///
+/// Two filters, both of which remove entries that could never have worked:
+///
+/// * A device whose format cannot be opened is not offered. ALSA enumerates its
+///   plugin stubs — the rate converters, the up/downmixers, OSS, the card-level
+///   entries with no subdevice — and none of them can be opened at all.
+/// * A name is offered once. [`resolve_device`] resolves a name to the *first*
+///   device that carries it, so the ninth "UAC3556B, USB Audio" in the list was
+///   never reachable; showing it eleven times only made the list unusable.
+///
+/// Measured here 2026-09-11 (the `output_devices` report in this module's
+/// tests): the host enumerates 22 distinct names, of which 15 could not be
+/// opened — 10 stubs, and 5 devices whose default format [`choose_config`] now
+/// works around. 12 are offered now against 7 that worked before.
 pub(crate) fn output_device_names() -> Vec<String> {
     let host = cpal::default_host();
-    match host.output_devices() {
-        Ok(devs) => devs
-            .filter_map(|d| d.description().ok().map(|desc| desc.name().to_string()))
-            .collect(),
+    let devs = match host.output_devices() {
+        Ok(devs) => devs,
         Err(e) => {
             tracing::warn!(error = %e, "could not enumerate output devices");
-            Vec::new()
+            return Vec::new();
+        }
+    };
+    let mut seen: Vec<String> = Vec::new();
+    let mut usable: Vec<String> = Vec::new();
+    for d in devs {
+        let Ok(desc) = d.description() else { continue };
+        let name = desc.name().to_string();
+        // Every name is judged on its first device and no other, because that
+        // is the only one selecting the name can ever open.
+        if seen.contains(&name) {
+            continue;
+        }
+        seen.push(name.clone());
+        if choose_config(&d).is_ok() {
+            usable.push(name);
         }
     }
+    if usable.len() < seen.len() {
+        tracing::debug!(
+            offered = usable.len(),
+            enumerated = seen.len(),
+            "output devices that cannot be opened are not offered"
+        );
+    }
+    usable
+}
+
+/// Pick a stream config this stage can actually build.
+///
+/// The device's own default wins whenever we can use it — it is what the sound
+/// server has already negotiated with everything else. Taking *only* that,
+/// though, rejected devices that were ready to speak a format we handle: every
+/// HDA output on this machine (all three HDMIs, the S/PDIF, the second analog
+/// path) reports I32 as its default and I16 as an alternative, and giving up on
+/// the default cost 5 of the 22 devices in the picker — every one of which
+/// takes I16, which this stage has always been able to write.
+///
+/// So when the default is unusable, the rate and channel count of that default
+/// are held and only the sample format moves. Returns the config together with
+/// the default format it had to leave behind, for the caller to log.
+fn choose_config(
+    device: &cpal::Device,
+) -> Result<(cpal::SupportedStreamConfig, Option<cpal::SampleFormat>), AudioError> {
+    let default = device.default_output_config()?;
+    if PREFERRED.contains(&default.sample_format()) {
+        return Ok((default, None));
+    }
+    let picked = pick_supported(
+        device.supported_output_configs()?,
+        default.sample_rate(),
+        default.channels(),
+    )
+    .ok_or(AudioError::UnsupportedFormat(default.sample_format()))?;
+    Ok((picked, Some(default.sample_format())))
+}
+
+/// The choice itself, over what the device reported. Separate from
+/// [`choose_config`] because a `cpal::Device` cannot be conjured in a test and
+/// a list of ranges can.
+///
+/// Ranked by how far each candidate moves from what the device asked for:
+/// channel count first (the one difference the rest of the engine is built
+/// around), then the format preference, then the sample rate.
+fn pick_supported(
+    ranges: impl Iterator<Item = cpal::SupportedStreamConfigRange>,
+    rate: cpal::SampleRate,
+    channels: cpal::ChannelCount,
+) -> Option<cpal::SupportedStreamConfig> {
+    ranges
+        .filter_map(|range| {
+            let format = PREFERRED.iter().position(|f| *f == range.sample_format())?;
+            let got = rate.clamp(range.min_sample_rate(), range.max_sample_rate());
+            let rank = (range.channels() != channels, format, got != rate);
+            Some((rank, range.with_sample_rate(got)))
+        })
+        .min_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, cfg)| cfg)
 }
 
 /// Resolve the output device to open: `want` by name, else the system default.
@@ -130,7 +226,14 @@ impl Output {
         want: Option<&str>,
     ) -> Result<(Self, Arc<Shared>, Option<String>), AudioError> {
         let (device, active) = resolve_device(want)?;
-        let supported = device.default_output_config()?;
+        let (supported, rejected) = choose_config(&device)?;
+        if let Some(f) = rejected {
+            tracing::info!(
+                device_default = ?f,
+                using = ?supported.sample_format(),
+                "device's default sample format is not one this stage can convert to"
+            );
+        }
         let out_rate = supported.sample_rate();
         let out_channels = supported.channels() as usize;
 
@@ -255,7 +358,9 @@ impl Output {
     /// one the pipeline was built for.
     fn reopen(&mut self) -> Result<(), AudioError> {
         let (device, active) = resolve_device(self.want.as_deref())?;
-        let supported = device.default_output_config()?;
+        // Same choice as the first open, so a device that needed a format other
+        // than its default comes back on that same format rather than failing.
+        let (supported, _) = choose_config(&device)?;
         let rate = supported.sample_rate();
         let channels = supported.channels() as usize;
         if rate != self.shared.out_rate || channels != self.shared.out_channels {
@@ -290,6 +395,8 @@ fn start_stream(
     failed: Arc<AtomicBool>,
 ) -> Result<cpal::Stream, AudioError> {
     let config: cpal::StreamConfig = supported.config();
+    // These three arms are what [`PREFERRED`] lists; adding one means adding it
+    // there too, or the format will never be chosen.
     let stream = match supported.sample_format() {
         cpal::SampleFormat::F32 => build_stream::<f32>(device, &config, shared, failed),
         cpal::SampleFormat::I16 => build_stream::<i16>(device, &config, shared, failed),
@@ -613,7 +720,7 @@ fn fill<T: OutSample>(
 
 #[cfg(test)]
 mod tests {
-    use super::{LATE_FACTOR, OutSample, Tpdf, fill, note_callback};
+    use super::{LATE_FACTOR, OutSample, Tpdf, fill, note_callback, pick_supported};
     use crate::shared::{RELAXED, Shared};
     use std::time::{Duration, Instant};
 
@@ -744,6 +851,112 @@ mod tests {
         );
     }
 
+    // --- Choosing a stream config ---
+    //
+    // The case these come from is real and was measured, not imagined: on this
+    // machine all three HDMI outputs, the S/PDIF and the second analog path
+    // report I32 as their default and I16 as an alternative, and taking the
+    // default alone rejected all five.
+
+    /// One entry as a device reports it.
+    fn range(
+        format: cpal::SampleFormat,
+        channels: u16,
+        rates: std::ops::RangeInclusive<u32>,
+    ) -> cpal::SupportedStreamConfigRange {
+        cpal::SupportedStreamConfigRange::new(
+            channels,
+            *rates.start(),
+            *rates.end(),
+            cpal::SupportedBufferSize::Unknown,
+            format,
+        )
+    }
+
+    #[test]
+    fn an_i32_device_that_also_offers_i16_opens_on_i16() {
+        use cpal::SampleFormat::{I16, I32};
+        // Exactly what "HDA NVidia, HDMI 1" reports.
+        let got = pick_supported(
+            [
+                range(I16, 2, 44_100..=192_000),
+                range(I32, 2, 44_100..=192_000),
+            ]
+            .into_iter(),
+            44_100,
+            2,
+        )
+        .expect("a device offering I16 must not be rejected");
+        assert_eq!(got.sample_format(), I16);
+        assert_eq!(got.sample_rate(), 44_100, "the device's own rate is held");
+        assert_eq!(got.channels(), 2);
+    }
+
+    #[test]
+    fn a_float_format_is_preferred_over_an_integer_one() {
+        use cpal::SampleFormat::{F32, I16, I32};
+        let got = pick_supported(
+            [
+                range(I16, 2, 48_000..=48_000),
+                range(I32, 2, 48_000..=48_000),
+                range(F32, 2, 48_000..=48_000),
+            ]
+            .into_iter(),
+            48_000,
+            2,
+        )
+        .unwrap();
+        assert_eq!(
+            got.sample_format(),
+            F32,
+            "nothing should be quantized if it need not be"
+        );
+    }
+
+    #[test]
+    fn the_channel_count_outranks_the_format_preference() {
+        use cpal::SampleFormat::{F32, I16};
+        // Moving to 8 channels would resize everything downstream of the mixer;
+        // moving to I16 costs one conversion. The cheaper change wins.
+        let got = pick_supported(
+            [
+                range(F32, 8, 48_000..=48_000),
+                range(I16, 2, 48_000..=48_000),
+            ]
+            .into_iter(),
+            48_000,
+            2,
+        )
+        .unwrap();
+        assert_eq!((got.sample_format(), got.channels()), (I16, 2));
+    }
+
+    #[test]
+    fn a_rate_the_device_cannot_reach_is_clamped_into_range() {
+        use cpal::SampleFormat::I16;
+        let got = pick_supported([range(I16, 2, 48_000..=96_000)].into_iter(), 44_100, 2).unwrap();
+        assert_eq!(got.sample_rate(), 48_000);
+    }
+
+    #[test]
+    fn a_device_offering_nothing_we_can_convert_to_is_rejected() {
+        use cpal::SampleFormat::{I8, I24, I32};
+        assert!(
+            pick_supported(
+                [
+                    range(I32, 2, 48_000..=48_000),
+                    range(I24, 2, 48_000..=48_000),
+                    range(I8, 2, 48_000..=48_000)
+                ]
+                .into_iter(),
+                48_000,
+                2,
+            )
+            .is_none(),
+            "picking a format the output stage cannot build would fail later, louder"
+        );
+    }
+
     // The integer path only runs when a device negotiates I16/U16 — PipeWire
     // here negotiates F32 — so the conversion is exercised directly rather than
     // through a device that may never ask for it.
@@ -769,6 +982,62 @@ mod tests {
         assert_eq!(u16::from_f32(0.0), 32_768);
         assert_eq!(u16::from_f32(1.0), u16::MAX);
         assert_eq!(u16::from_f32(-1.0), u16::MIN);
+    }
+
+    /// What this host offers and what the output stage makes of it — the report
+    /// the numbers on [`output_device_names`] and [`choose_config`] came from,
+    /// and the way to re-read them on another machine:
+    ///
+    /// ```text
+    /// cargo test --release -p audio -- --ignored --nocapture output_devices
+    /// ```
+    ///
+    /// Printed, not asserted: the answer belongs to whatever hardware is
+    /// plugged in. It also times the enumeration, which is not free — every row
+    /// is an ALSA open — and runs on a click of the OUTPUT row in the settings
+    /// panel.
+    #[test]
+    #[ignore = "measurement report, printed rather than asserted"]
+    fn output_devices() {
+        use cpal::traits::{DeviceTrait, HostTrait};
+
+        let host = cpal::default_host();
+        let mut seen: Vec<String> = Vec::new();
+        println!("\n=== output devices, as this stage resolves them ===");
+        println!(
+            "{:<46}{:>6}{:>9}{:>9}",
+            "name", "dupes", "default", "opened"
+        );
+        for d in host.output_devices().unwrap() {
+            let Ok(desc) = d.description() else { continue };
+            let name = desc.name().to_string();
+            if seen.contains(&name) {
+                continue;
+            }
+            seen.push(name.clone());
+            let (default, opened) = match super::choose_config(&d) {
+                Ok((cfg, Some(was))) => (format!("{was:?}"), format!("{:?}", cfg.sample_format())),
+                Ok((cfg, None)) => {
+                    let f = format!("{:?}", cfg.sample_format());
+                    (f.clone(), f)
+                }
+                Err(_) => ("-".to_string(), "not offered".to_string()),
+            };
+            println!(
+                "{:<46}{:>6}{default:>9}{opened:>9}",
+                &name[..name.len().min(46)],
+                ""
+            );
+        }
+        let t = std::time::Instant::now();
+        let offered = super::output_device_names();
+        let took = t.elapsed();
+        println!(
+            "\n{} of {} names offered; enumerating them took {:.1} ms",
+            offered.len(),
+            seen.len(),
+            took.as_secs_f64() * 1000.0
+        );
     }
 
     // --- The late-callback instrument ---

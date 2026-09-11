@@ -143,22 +143,23 @@ shrink.)
 
 ### Quality
 
-**Integer formats past 16 bits never open.** `start_stream` handles F32, I16 and
-U16 and returns `AudioError::UnsupportedFormat` for anything else — so choosing
-an ALSA hardware device by name fails outright on this machine, where every HDA
-output (the analog jack, all three HDMIs) negotiates I32 and only the USB DAC
-comes up I16. Found while checking whether the integer path was reachable at
-all, by enumerating `default_output_config()` across `cpal::default_host()`.
+**Nothing deeper than 16 bits is ever written.** The devices that report I32 do
+open now — `choose_config` drops to I16, which they all also accept, and the
+dither covers the quantization — but a 24- or 32-bit device is still written at
+16. `PREFERRED` lists F32, I16, U16 and nothing else.
 
 To work out:
 - I32 and I24 are one `OutSample` impl each, and `LSB` already tells the dither
-  what one step is worth — at 24 bits that is -139 dBFS, so the honest answer
-  is probably to open the format and leave dither to the 16-bit path alone.
+  what one step is worth — at 24 bits that is -139 dBFS, well under any
+  analogue noise floor, so the 16-bit path would keep dither to itself.
 - cpal's I24 is a packed three-byte type; check what the ALSA backend hands the
   callback before assuming the `SizedSample` impl lines up with it.
-- Is the whole thing moot? Opening a hardware device directly takes the card
-  away from PipeWire — the same "bit-perfect output" question the device-rate
-  item below turns on. Both want one answer.
+- Is it worth anything? A 16-bit write with TPDF dither is transparent by every
+  measure in `dither_response`, and the deeper format only helps a signal that
+  was never quantized to 16 bits upstream. Measure a case where it matters
+  before building it.
+- It is the same "bit-perfect output" question the device-rate item below turns
+  on, and both want one answer.
 
 **The device rate is inherited, never chosen.** `audio/src/output.rs:118` takes
 `default_output_config()`, so every 44.1 kHz file is resampled to whatever the

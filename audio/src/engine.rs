@@ -14,6 +14,8 @@ pub enum AudioError {
     NoOutputDevice,
     #[error("default output config: {0}")]
     DefaultConfig(#[from] cpal::DefaultStreamConfigError),
+    #[error("supported output configs: {0}")]
+    SupportedConfigs(#[from] cpal::SupportedStreamConfigsError),
     #[error("unsupported sample format: {0:?}")]
     UnsupportedFormat(cpal::SampleFormat),
     #[error("output device returned in a different sample rate or channel count")]
