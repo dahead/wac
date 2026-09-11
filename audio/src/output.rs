@@ -1274,6 +1274,46 @@ mod tests {
         }
     }
 
+    /// Opening at a rate the device does not default to, on the real host —
+    /// the half of source-rate following that a selection test cannot reach:
+    ///
+    /// ```text
+    /// cargo test --release -p audio -- --ignored --nocapture opens_at_a_requested_rate
+    /// ```
+    ///
+    /// Asserted rather than printed, because there is a right answer: the
+    /// stream has to come up at the rate asked for and its callbacks have to
+    /// run. It plays silence — the shared state is idle, so `fill` writes
+    /// zeros.
+    #[test]
+    #[ignore = "opens the real output device"]
+    fn opens_at_a_requested_rate() {
+        let (_out, base, _) = super::Output::open(None, None).expect("no output device");
+        let default_rate = base.out_rate;
+        drop(_out);
+        // Somewhere the device is not already sitting, so this proves the rate
+        // was acted on rather than inherited.
+        let want = if default_rate == 48_000 {
+            44_100
+        } else {
+            48_000
+        };
+
+        let (_out, shared, _) = super::Output::open(None, Some(want)).expect("could not reopen");
+        assert_eq!(
+            shared.out_rate, want,
+            "asked for {want} Hz, opened at {} (device default {default_rate})",
+            shared.out_rate
+        );
+        std::thread::sleep(Duration::from_millis(300));
+        let callbacks = shared.callbacks.load(RELAXED);
+        println!("default {default_rate} Hz, opened {want} Hz, {callbacks} callbacks in 300 ms");
+        assert!(
+            callbacks > 0,
+            "the stream opened at {want} Hz but never ran a callback"
+        );
+    }
+
     // --- The late-callback instrument ---
     //
     // Same discipline as the underrun tests above, and the reason this
