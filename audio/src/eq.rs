@@ -198,3 +198,7 @@ mod tests {
         assert_eq!(buf, copy);
     }
 }
+
+#[cfg(test)]
+#[path = "eq_response.rs"]
+mod response;
