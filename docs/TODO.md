@@ -132,14 +132,14 @@ mapping and the Opus decoder. What the measurements said is recorded in `bench_*
 (`cargo test --release -p audio -- --ignored --nocapture bench`) and, for the
 quantizer, in `dither_response`.
 
-The six below are what is left — one of them the unbuilt half of an item that is
-otherwise done, and one of them found while finishing another. Grouped by what
-they affect, not by priority.
+Four are left below, and two more were closed without being built — those are
+under "Decided against" at the end, with the measurements behind each, so they
+are not proposed again from scratch.
 
 (Counts in this section have been wrong twice. "Twelve items, seven done, five
 below" listed seven; "five below" after the dither item was finished still
 listed six, because finishing it uncovered the I32 one and the list did not
-shrink.)
+shrink. Four: the two Quality items, streaming, and CUE sheets.)
 
 ### Quality
 
@@ -161,10 +161,12 @@ To work out:
 - It is the same "bit-perfect output" question the device-rate item below turns
   on, and both want one answer.
 
-**The device rate is inherited, never chosen.** `audio/src/output.rs:118` takes
-`default_output_config()`, so every 44.1 kHz file is resampled to whatever the
-device defaults to. `supported_output_configs()` would allow opening at the
-source rate, and the resampler already has an exact passthrough for that case.
+**The device rate is inherited, never chosen.** `choose_config` in
+`audio/src/output.rs` holds whatever rate the device reports as its default, so
+every 44.1 kHz file is resampled to it. Since the I32 fix that function already
+reads `supported_output_configs()` and already ranks candidates — opening at the
+source rate would be a fourth term in that ranking rather than new machinery,
+and the resampler has an exact passthrough for the case where they match.
 
 To work out:
 - Changing rate per track means reopening the stream *and* re-sizing `Shared`,
@@ -177,73 +179,7 @@ To work out:
   anyway unless the graph follows. Measure before assuming a gain exists.
 - Does this belong behind a preference ("bit-perfect / exclusive output")?
 
-### Stability and cost
-
-**No realtime thread priority.** cpal does not request it and the decoder
-thread is an ordinary thread, so a compositor repaint can preempt either. The
-`audio_thread_priority` crate handles both platforms.
-
-The measurement is no longer missing. The output callback now times itself —
-`note_callback` in `audio/src/output.rs`, counters next to the underrun ones in
-`Shared` — and the decision below is a judgement call, not a blocked one.
-
-*The instrument.* Every callback records the wall-clock gap since the previous
-one against the audio that one delivered. Over the period, jitter; over twice
-the period, the device has nothing left to play. Twice is not a guess: cpal's
-ALSA backend starts playback at two periods filled, and the lead the same
-callback reads from the stream timestamps (`playback - callback`, which cpal
-derives from `snd_pcm_status_get_delay()`) confirms it at 23.7 ms against an
-11.61 ms period.
-
-*Validated, because a zero reading is otherwise worth nothing.* The same
-1.2-second `SIGSTOP` that `pw-top`'s ERR column slept through registers here as
-one late callback with a 1202 ms gap —
-`cargo test --release -p audio -- --ignored --nocapture stall`. The lead half
-does **not** see that stall: it stayed at a healthy 23.7 ms right through it,
-because ALSA takes the xrun and re-prepares the stream before the next callback
-is entered. The lead calibrates the threshold; only the gap detects the fault.
-
-*What it measures* (16 cores, PipeWire via cpal's ALSA backend, 48 kHz, 11.61 ms
-period; `cargo test --release -p audio -- --ignored --nocapture under_load`,
-25 s ≈ 2150 callbacks per run):
-
-- Idle, 4 runs: **zero** late callbacks. Worst gap 21.4 ms — 1.84 periods, so
-  the normal jitter on this stack comes within 6% of the threshold without ever
-  crossing it.
-- 32 spinning threads on 16 cores, 15 runs: 0 late in 8 of them, 1–5 in 6, and
-  14 in one outlier. Worst gap seen 38.8 ms (3.3 periods). Ring underruns: 0 in
-  every run, loaded or not.
-- The callback's own work is 0.01–0.10 ms typical, 2.4 ms at worst, against the
-  11.61 ms period. So `fill` is never what makes the gap — the thread simply is
-  not scheduled. If priority goes anywhere it is the cpal callback thread; the
-  decoder thread still shows nothing.
-
-*The limit of this reading.* Neither counter can say whether a late callback was
-audible. The ring-underrun counter measures the decoder keeping up, not the
-device, and the lead resets across ALSA's own recovery. What is established is
-frequency and magnitude, not cost.
-
-To decide:
-- Is a handful of misses per 25 seconds, only under 2x core oversubscription and
-  never at idle, worth the RTKit plumbing? On these numbers the honest answer
-  looks like no — but that is a call to make, not one to assume.
-- Linux needs RTKit or `CAP_SYS_NICE`; what is the behaviour when the request
-  is refused, and should that be visible or silent?
-- Windows/WASAPI and macOS are unmeasured; the instrument is portable, the
-  numbers above are not.
-
 ### Formats
-
-**Codecs beyond Opus.** Opus is in (`audio/src/opus.rs`, libopus registered as
-a symphonia codec). Still absent: WavPack, Musepack, APE, WMA, TTA, DSD.
-
-To work out:
-- Which of these actually matter for this collection? Count the extensions in
-  the music directories before deciding — the answer may well be none of them,
-  and each one is a second decoder to keep working.
-- Opus needed no new abstraction because symphonia's OGG demuxer already read
-  the stream. A codec symphonia cannot demux either (WavPack, APE, DSD) is a
-  different job: `audio/src/decode.rs` assumes one symphonia `FormatReader`.
 
 **Local files only.** `decode::open_format` is `File::open`, so there is no
 http/https and therefore no internet radio — arguably Winamp's second feature
@@ -266,3 +202,66 @@ To work out:
 - This is the same "a playlist entry is a path" assumption the streaming item
   hits, plus an in-file offset — and the jump-to-bookmarks item above needs the
   same thing. Worth settling the three together.
+
+### Decided against
+
+Not built, and not open either. Both were closed on a measurement rather than a
+preference; the numbers are here so the question does not get reopened from a
+blank page.
+
+**Realtime thread priority — no.** cpal does not request it and the decoder
+thread is an ordinary thread, so a compositor repaint can preempt either, and
+the `audio_thread_priority` crate would have handled both platforms. The
+instrument that was built to justify it argued the other way.
+
+*The instrument.* Every output callback records the wall-clock gap since the
+previous one against the audio that one delivered (`note_callback` in
+`audio/src/output.rs`, counters beside the underrun ones in `Shared`). Over the
+period, jitter; over twice the period, the device has nothing left to play.
+Twice is not a guess: cpal's ALSA backend starts playback at two periods filled,
+and the lead the same callback reads from the stream timestamps
+(`playback - callback`, from `snd_pcm_status_get_delay()`) confirms it at 23.7 ms
+against an 11.61 ms period.
+
+*Validated, because a zero reading is otherwise worth nothing.* The same
+1.2-second `SIGSTOP` that `pw-top`'s ERR column slept through registers here as
+one late callback with a 1202 ms gap —
+`cargo test --release -p audio -- --ignored --nocapture stall`. The lead half
+does **not** see that stall: it stayed at 23.7 ms right through it, because ALSA
+takes the xrun and re-prepares the stream before the next callback is entered.
+The lead calibrates the threshold; only the gap detects the fault.
+
+*What it measured* (16 cores, PipeWire via cpal's ALSA backend, 48 kHz, 11.61 ms
+period; `cargo test --release -p audio -- --ignored --nocapture under_load`,
+25 s ≈ 2150 callbacks per run):
+
+- Idle, 4 runs: **zero** late callbacks. Worst gap 21.4 ms — 1.84 periods, so
+  the normal jitter on this stack comes within 6% of the threshold without ever
+  crossing it.
+- 32 spinning threads on 16 cores, 15 runs: 0 late in 8 of them, 1–5 in 6, and
+  14 in one outlier. Worst gap 38.8 ms (3.3 periods). Ring underruns: 0 in every
+  run, loaded or not.
+- The callback's own work is 0.01–0.10 ms typical, 2.4 ms at worst, against the
+  11.61 ms period. `fill` is never what makes the gap — the thread simply is not
+  scheduled.
+
+*The decision*, 2026-09-11: a handful of misses per 25 seconds, only under
+double core oversubscription and never at idle, with no underrun behind any of
+them, does not earn the RTKit plumbing and the "what if the request is refused"
+question that comes with it. What would reopen it: the same instrument reading
+worse on Windows or macOS, which are unmeasured, or on a machine with fewer
+cores than this one.
+
+**Codecs beyond Opus — no.** WavPack, Musepack, APE, WMA, TTA and DSD are
+absent, and the entry said to count the extensions in the music directories
+before deciding. Counted, 2026-09-11, over 509 files in `~/Music`: 454 mp3, 8
+webm, 3 mp4, 1 m4a, and nothing else audio. Not one file in any of the six
+formats. Each would have been a second decoder to keep working, and the ones
+symphonia cannot demux either (WavPack, APE, DSD) would have needed
+`audio/src/decode.rs` to stop assuming a single symphonia `FormatReader`.
+
+That count did turn up something smaller: `AUDIO_EXTS` in `app/src/tracks.rs`
+takes `mka` but not `webm`, and `m4a`/`m4b` but not `mp4`, though symphonia's
+`all` feature reads each pair with one demuxer. The 11 video-container files in
+that library are filtered out by extension, not by any decoder limit. Whether
+they belong in a playlist at all is undecided.

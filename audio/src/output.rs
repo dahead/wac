@@ -104,6 +104,30 @@ const PREFERRED: [cpal::SampleFormat; 3] = [
 /// opened — 10 stubs, and 5 devices whose default format [`choose_config`] now
 /// works around. 12 are offered now against 7 that worked before.
 pub(crate) fn output_device_names() -> Vec<String> {
+    let mut cache = DEVICE_LIST.lock().unwrap();
+    if let Some((at, names)) = cache.as_ref()
+        && at.elapsed() < DEVICE_LIST_TTL
+    {
+        return names.clone();
+    }
+    let names = enumerate_output_devices();
+    *cache = Some((Instant::now(), names.clone()));
+    names
+}
+
+/// How long one enumeration is reused.
+///
+/// Deciding what to offer means opening every device, which costs ~33 ms here
+/// and makes ALSA write its own complaints about the plugin devices it cannot
+/// open straight to stderr — and cycling the OUTPUT row asks for the list on
+/// every single click. Short enough that a device plugged in mid-session turns
+/// up on the next pass through the list.
+const DEVICE_LIST_TTL: Duration = Duration::from_secs(5);
+
+static DEVICE_LIST: std::sync::Mutex<Option<(Instant, Vec<String>)>> = std::sync::Mutex::new(None);
+
+/// The enumeration itself, behind the cache above.
+fn enumerate_output_devices() -> Vec<String> {
     let host = cpal::default_host();
     let devs = match host.output_devices() {
         Ok(devs) => devs,
@@ -1029,14 +1053,24 @@ mod tests {
                 ""
             );
         }
-        let t = std::time::Instant::now();
-        let offered = super::output_device_names();
-        let took = t.elapsed();
+        let t = Instant::now();
+        let offered = super::enumerate_output_devices();
+        let cold = t.elapsed();
+        let t = Instant::now();
+        super::output_device_names();
+        let first = t.elapsed();
+        let t = Instant::now();
+        super::output_device_names();
+        let cached = t.elapsed();
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
         println!(
-            "\n{} of {} names offered; enumerating them took {:.1} ms",
+            "\n{} of {} names offered; enumerating them takes {:.1} ms \
+             ({:.1} ms uncached, {:.3} ms from the cache)",
             offered.len(),
             seen.len(),
-            took.as_secs_f64() * 1000.0
+            ms(cold),
+            ms(first),
+            ms(cached),
         );
     }
 
