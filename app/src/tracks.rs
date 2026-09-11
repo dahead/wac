@@ -66,8 +66,8 @@ pub(crate) fn format_title(
 /// Audio file extensions we attempt to decode (covers the symphonia codecs and
 /// containers enabled in the `audio` crate). Used to filter directory scans.
 pub(crate) const AUDIO_EXTS: &[&str] = &[
-    "mp3", "m4a", "m4b", "aac", "flac", "ogg", "oga", "wav", "wave", "aiff", "aif", "aifc", "caf",
-    "mka", "mp1", "mp2", "mpa",
+    "mp3", "m4a", "m4b", "aac", "flac", "ogg", "oga", "opus", "wav", "wave", "aiff", "aif", "aifc",
+    "caf", "mka", "mp1", "mp2", "mpa",
 ];
 
 /// Convert a light-on-dark font BMP into a white alpha mask: glyph pixels become

@@ -1,11 +1,13 @@
-//! Audio decoding via symphonia (mp3, flac, ogg/vorbis, mp4/aac/alac, wav,
-//! aiff, …), yielding interleaved `f32` frames.
+//! Audio decoding via symphonia (mp3, flac, ogg/vorbis, opus, mp4/aac/alac,
+//! wav, aiff, …), yielding interleaved `f32` frames.
 
 use std::fs::File;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use symphonia::core::codecs::CodecParameters;
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
+use symphonia::core::codecs::registry::CodecRegistry;
 use symphonia::core::errors::Error as Sym;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
@@ -14,6 +16,22 @@ use symphonia::core::meta::{MetadataOptions, StandardTag};
 use symphonia::core::units::Time;
 
 use crate::channels::{ChannelRole, canonical_roles, roles_from};
+use crate::opus::OpusDecoder;
+
+/// symphonia's decoders plus our own, built once.
+///
+/// The only addition is Opus, which symphonia has no decoder for; its OGG
+/// demuxer reads the stream fine, so registering a decoder is all `.opus`
+/// playback needs.
+fn codecs() -> &'static CodecRegistry {
+    static REGISTRY: OnceLock<CodecRegistry> = OnceLock::new();
+    REGISTRY.get_or_init(|| {
+        let mut registry = CodecRegistry::new();
+        symphonia::default::register_enabled_codecs(&mut registry);
+        registry.register_audio_decoder::<OpusDecoder>();
+        registry
+    })
+}
 
 /// Errors from opening/decoding a file.
 #[derive(Debug, thiserror::Error)]
@@ -99,8 +117,7 @@ impl Decoder {
             0
         };
 
-        let decoder = symphonia::default::get_codecs()
-            .make_audio_decoder(params, &AudioDecoderOptions::default())?;
+        let decoder = codecs().make_audio_decoder(params, &AudioDecoderOptions::default())?;
 
         Ok(Self {
             format,
@@ -153,10 +170,18 @@ impl Decoder {
                 continue;
             }
             let packet_bytes = packet.data.len();
+            // Encoder delay and padding, in frames. Opus always has a pre-skip
+            // (~6.5 ms of decoder warm-up at the head of every file); MP4/AAC
+            // and LAME-tagged MP3 carry their own gapless trims here.
+            let (trim_start, trim_end) = (
+                packet.trim_start.get() as usize,
+                packet.trim_end.get() as usize,
+            );
             match self.decoder.decode(&packet) {
                 Ok(decoded) => {
                     self.buf.clear();
                     decoded.copy_to_vec_interleaved::<f32>(&mut self.buf);
+                    self.trim(trim_start, trim_end);
                     if self.buf.is_empty() {
                         continue;
                     }
@@ -168,6 +193,22 @@ impl Decoder {
                 Err(_) => return None,
             }
         }
+    }
+
+    /// Drop `start` frames from the head of the decoded buffer and `end` from
+    /// its tail — the encoder delay and padding the container asks to be
+    /// discarded. Without it every Opus track starts with the decoder's
+    /// warm-up, which is audible at a gapless transition.
+    fn trim(&mut self, start: usize, end: usize) {
+        if start == 0 && end == 0 {
+            return;
+        }
+        let ch = self.channels.max(1);
+        let frames = self.buf.len() / ch;
+        let head = start.min(frames);
+        let tail = frames.saturating_sub(end).max(head);
+        self.buf.truncate(tail * ch);
+        self.buf.drain(..head * ch);
     }
 
     /// Seek to `secs` from the start (best-effort).
@@ -334,7 +375,8 @@ pub fn probe(path: &Path) -> Result<DecodeStats, DecodeError> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_gain_db;
+    use super::{Decoder, parse_gain_db};
+    use std::path::Path;
 
     #[test]
     fn parse_replaygain_value() {
@@ -343,5 +385,30 @@ mod tests {
         assert_eq!(parse_gain_db("+1.5 dB"), Some(1.5));
         assert_eq!(parse_gain_db(""), None);
         assert_eq!(parse_gain_db("loud"), None);
+    }
+
+    /// Three seconds of the demo track, encoded to Opus (`testdata/demo.opus`,
+    /// from `assets/demo.mp3`). symphonia ships no Opus decoder, so this is the
+    /// check that ours is registered and that a real file — OGG pages, pre-skip
+    /// and all — opens and plays.
+    #[test]
+    fn an_opus_file_opens_and_decodes_to_its_declared_length() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/demo.opus");
+        let mut dec = Decoder::open(&path).expect("open demo.opus");
+        assert_eq!(dec.sample_rate, 48_000, "libopus always decodes at 48 kHz");
+        assert_eq!(dec.channels, 2);
+
+        let (channels, declared) = (dec.channels, dec.total_secs);
+        let (mut frames, mut peak) = (0usize, 0.0f32);
+        while let Some(chunk) = dec.next_chunk() {
+            frames += chunk.len() / channels;
+            peak = chunk.iter().fold(peak, |m, s| m.max(s.abs()));
+        }
+        assert!(peak > 0.1, "decoded silence (peak {peak}), not audio");
+        // Exactly the declared length, because the encoder delay at the head
+        // and the padding at the tail are trimmed away. Measured without the
+        // trim this file decodes 648 frames longer, 13 ms that a gapless
+        // transition would play as a stutter.
+        assert_eq!(frames, (declared * 48_000.0).round() as usize);
     }
 }

@@ -22,8 +22,9 @@ More screenshots (all windows, both bundled skins, MilkDrop): [`SCREENSHOTS.md`]
 
 - **Skinned UI.** Loads `.wsz` skin archives and renders the five-window layout: main player,
   equalizer, playlist editor, a DSP-plugins panel, and a settings panel.
-- **Audio playback** of MP3, FLAC, Ogg/Vorbis, MP4/AAC/ALAC, WAV and AIFF, with play / pause /
-  stop / previous / next, a draggable seek bar, and a volume slider, driven by the skin's buttons.
+- **Audio playback** of MP3, FLAC, Ogg/Vorbis, Opus, MP4/AAC/ALAC, WAV and AIFF, with play /
+  pause / stop / previous / next, a draggable seek bar, and a volume slider, driven by the skin's
+  buttons.
 - **Metadata tags.** Reads title / artist / album tags (ID3v1/v2, Vorbis comments, MP4 atoms, …)
   and shows tracks as "Artist – Title", falling back to the file name (four title formats are
   selectable in the settings panel). Read-only — tags are never modified.
@@ -78,22 +79,24 @@ More screenshots (all windows, both bundled skins, MilkDrop): [`SCREENSHOTS.md`]
 - **Linux** desktop running **Wayland** (developed and run on Hyprland; other Wayland compositors
   should work but aren't yet verified — see *Window management* below), **Windows** 10/11, or
   **macOS**. Audio plays through ALSA (Linux), WASAPI (Windows), or CoreAudio (macOS).
-- For building from source: a **stable Rust** toolchain (1.95+, edition 2024). On Windows use the
-  **MSVC** toolchain — no ALSA/`pkg-config` needed there.
+- For building from source: a **stable Rust** toolchain (1.95+, edition 2024), plus **CMake** and
+  a **C compiler** — libopus is built from source for Opus playback. On Windows use the **MSVC**
+  toolchain — no ALSA/`pkg-config` needed there, but CMake still is.
 
 ### Build dependencies (Linux)
 
 The audio backend links against ALSA, which requires `pkg-config` and the ALSA development library
-at build time:
+at build time, and builds libopus from source, which requires CMake and a C compiler:
 
-| Distro            | Install command                              |
-|-------------------|----------------------------------------------|
-| Arch / Manjaro    | `sudo pacman -S pkgconf alsa-lib`            |
-| Debian / Ubuntu   | `sudo apt install pkg-config libasound2-dev` |
-| Fedora            | `sudo dnf install pkgconf-pkg-config alsa-lib-devel` |
+| Distro            | Install command                                            |
+|-------------------|------------------------------------------------------------|
+| Arch / Manjaro    | `sudo pacman -S pkgconf alsa-lib cmake gcc`                |
+| Debian / Ubuntu   | `sudo apt install pkg-config libasound2-dev cmake build-essential` |
+| Fedora            | `sudo dnf install pkgconf-pkg-config alsa-lib-devel cmake gcc` |
 
-Without `pkg-config`, the build fails while compiling the ALSA bindings. This is a missing build
-dependency, not a code error.
+Without `pkg-config`, the build fails while compiling the ALSA bindings; without CMake, while
+compiling libopus. Both are missing build dependencies, not code errors. Neither is needed at
+runtime — libopus is linked in.
 
 ---
 
@@ -340,8 +343,8 @@ The full layout of the config directory:
 
 ## Status and scope
 
-WAC is a v1 release. It plays MP3, FLAC, Ogg/Vorbis, MP4/AAC/ALAC, WAV and AIFF; modern `.wal`
-skins and streaming are out of scope for this release.
+WAC is a v1 release. It plays MP3, FLAC, Ogg/Vorbis, Opus, MP4/AAC/ALAC, WAV and AIFF; modern
+`.wal` skins and streaming are out of scope for this release.
 
 What is still open — known issues and ideas not yet specified — is tracked in
 [`docs/TODO.md`](docs/TODO.md).
@@ -371,4 +374,4 @@ holders.
 
 ## License
 
-MIT.
+MIT. Binaries statically link libopus (BSD-3-Clause), built from source for Opus playback.

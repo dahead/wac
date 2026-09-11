@@ -124,21 +124,27 @@ To work out:
 ## Audio output: the rest of the review
 
 A read-through of the output path (`audio/src/{output,resample,decode,thread,
-eq,shared}.rs`) turned up twelve items. Seven are done: dropout counting, the
-5.1 downmix and reopening a stream the device dropped in `860dc0f`; the clip
-guard; and the three cost items — the resampler kernel, the buffer plumbing and
-the controller's poll interval. What the measurements said is recorded in
-`bench_*` (`cargo test --release -p audio -- --ignored --nocapture bench`).
+eq,shared}.rs`). Ten pieces of it are built: dropout counting, the 5.1 downmix
+and reopening a stream the device dropped in `860dc0f`; the clip guard; the
+three cost items — the resampler kernel, the buffer plumbing and the
+controller's poll interval; and integer rounding, the mono mapping and the Opus
+decoder. What the measurements said is recorded in `bench_*`
+(`cargo test --release -p audio -- --ignored --nocapture bench`).
 
-The five below are the remainder, unpicked and undecided. Grouped by what they
-affect, not by priority.
+The six below are what is left — two of them the unbuilt half of an item that is
+otherwise done. Grouped by what they affect, not by priority.
+
+(The earlier count of "twelve items, seven done, five below" never added up: it
+listed seven.)
 
 ### Quality
 
-**No dither, and truncation, on integer output.** `dasp` does
-`(s * 32768.0) as i16`, which rounds toward zero — half an LSB of bias on top
-of undithered quantization. Only reached when the device negotiates I16/U16;
-on PipeWire here it negotiated F32, so this may never fire in practice.
+**No dither on integer output.** Half of this item is built: the conversion now
+rounds to nearest (`audio/src/output.rs`, `OutSample`) instead of `dasp`'s
+`(s * 32768.0) as i16`, which rounded toward zero and biased every integer
+sample half an LSB towards silence. What is left is the quantization noise
+itself, and it is still only reached when the device negotiates I16/U16 — on
+PipeWire here it negotiates F32, so this may never fire in practice.
 
 To work out:
 - Is it reachable at all on the platforms that matter? Check what
@@ -147,8 +153,6 @@ To work out:
 - TPDF dither is the standard answer, but it adds a noise floor that is worse
   than the truncation error on material that never goes near the LSBs.
   Conditional on bit depth?
-- Round-to-nearest instead of truncation is nearly free and independent of the
-  dither question — worth separating.
 
 **The device rate is inherited, never chosen.** `audio/src/output.rs:118` takes
 `default_output_config()`, so every 44.1 kHz file is resampled to whatever the
@@ -165,17 +169,6 @@ To work out:
 - Shared devices: taking the device at 44.1 kHz makes PipeWire resample it back
   anyway unless the graph follows. Measure before assuming a gain exists.
 - Does this belong behind a preference ("bit-perfect / exclusive output")?
-
-**Mono fans out to every channel.** `resample.rs` `Mix::MonoFanOut` copies the
-one source channel to all output channels, so a mono file on a 5.1 device plays
-from the surrounds and the LFE too. Left alone deliberately when the downmix
-was rebuilt — it is the mirror of that question and was not part of the ask.
-
-To work out:
-- Front L/R only, centre only, or all channels? Each is defensible and they
-  sound different.
-- Should it reuse the role machinery in `audio/src/channels.rs`? That would
-  need the *output* layout, which cpal reports only as a count.
 
 ### Stability and cost
 
@@ -207,18 +200,16 @@ To work out:
 
 ### Formats
 
-**No Opus, and several others.** `symphonia = { features = ["all"] }` reads as
-complete but ships no Opus decoder — the lockfile has mp3, flac, vorbis, aac,
-alac, adpcm and pcm, with isomp4/mkv/ogg/riff/caf containers. `.opus` files do
-not open at all. Also absent: WavPack, Musepack, APE, WMA, TTA, DSD.
+**Codecs beyond Opus.** Opus is in (`audio/src/opus.rs`, libopus registered as
+a symphonia codec). Still absent: WavPack, Musepack, APE, WMA, TTA, DSD.
 
 To work out:
-- Which of these actually matter for this collection? Opus is the obvious one;
-  the rest may be dead weight.
-- An external decoder behind a trait, or wait for symphonia? There is a
-  long-standing Opus issue upstream.
-- `audio/src/decode.rs` assumes one symphonia `FormatReader`; a second decoder
-  backend means an abstraction that does not exist yet.
+- Which of these actually matter for this collection? Count the extensions in
+  the music directories before deciding — the answer may well be none of them,
+  and each one is a second decoder to keep working.
+- Opus needed no new abstraction because symphonia's OGG demuxer already read
+  the stream. A codec symphonia cannot demux either (WavPack, APE, DSD) is a
+  different job: `audio/src/decode.rs` assumes one symphonia `FormatReader`.
 
 **Local files only.** `decode::open_format` is `File::open`, so there is no
 http/https and therefore no internet radio — arguably Winamp's second feature

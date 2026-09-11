@@ -14,6 +14,7 @@ mod channels;
 mod decode;
 mod engine;
 mod eq;
+mod opus;
 mod output;
 mod resample;
 mod shared;

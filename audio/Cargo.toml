@@ -11,6 +11,10 @@ workspace = true
 [dependencies]
 cpal = "0.17.3"
 dsp.workspace = true
+# libopus, the reference Opus decoder — symphonia ships none (see audio/src/opus.rs).
+# `opusic-sys` builds the C library from vendored source, so a C compiler and cmake
+# are build requirements; nothing extra is needed at runtime.
+opus = "0.4.0"
 rubato = "0.16"
 rustfft = "6.4.1"
 # `all` = every royalty-free + patented codec and container symphonia ships
