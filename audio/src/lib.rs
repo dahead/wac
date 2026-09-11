@@ -18,6 +18,9 @@ mod opus;
 mod output;
 mod resample;
 mod shared;
+/// The sound server's sink list (Linux only; see the module docs).
+#[cfg(target_os = "linux")]
+mod sinks;
 mod thread;
 mod viz;
 

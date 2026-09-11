@@ -103,40 +103,126 @@ const PREFERRED: [cpal::SampleFormat; 5] = [
 
 /// One output the picker can offer.
 ///
-/// The `id` is the host's own identity for the device — on ALSA the PCM name
-/// (`hw:CARD=2,DEV=0`, `sysdefault:CARD=UAC3556B`), which is what
-/// [`resolve_device`] matches and what the config stores. The `description` is
-/// the human string for the hardware behind it, and is **not** unique: one USB
-/// DAC here answers to nine PCMs under a single description.
+/// The `id` selects it and is what the config stores. Two spellings, told apart
+/// by [`SINK_PREFIX`]: a sound server's sink (`sink:alsa_output.usb-…`), or the
+/// cpal host's own device identity — on ALSA a PCM name (`alsa:hw:CARD=2,DEV=0`),
+/// on WASAPI the endpoint id, on CoreAudio the device uid. The `description` is
+/// the human name, and is the only thing the picker shows.
 #[derive(Debug, Clone)]
 pub struct OutputDevice {
     pub id: String,
     pub description: String,
 }
 
-/// The available output devices (for the device-selection UI).
+/// The prefix marking an id as a sound-server sink rather than an ALSA PCM.
+/// The rest of the id is the server's own sink name, which is stable across
+/// reboots and replugs — safe to keep in the config.
+pub(crate) const SINK_PREFIX: &str = "sink:";
+
+/// How long one enumeration is reused. On Linux it costs a round trip to the
+/// sound server, and cycling the OUTPUT row asks for the list on every click.
+/// Short enough that a DAC plugged in mid-session turns up on the next pass.
+const DEVICE_LIST_TTL: Duration = Duration::from_secs(5);
+
+/// `(taken at, the `exclusive` it was taken for, the list)`.
+static DEVICE_LIST: std::sync::Mutex<Option<(Instant, bool, Vec<OutputDevice>)>> =
+    std::sync::Mutex::new(None);
+
+/// The available output devices, for the picker.
 ///
-/// Every PCM the host reports, listed separately, because they are not
-/// interchangeable: `hw:CARD=2,DEV=0` is the USB DAC itself, and
-/// `sysdefault:CARD=UAC3556B` is ALSA's conversion layer in front of the same
-/// hardware. Selecting by description could only ever reach whichever came
-/// first — which for that DAC and for the analog output is the conversion
-/// layer, so the hardware was unreachable.
+/// `exclusive` adds the raw ALSA card PCMs on Linux — direct, bit-perfect
+/// access to the hardware, bypassing the sound server. They are off by default
+/// because they are not what a player normally wants: taking the card exclusively
+/// stops every other application's audio, and while the server holds it they
+/// cannot be opened at all. On Windows and macOS it does nothing; those hosts
+/// already enumerate the real devices.
+pub(crate) fn output_devices(exclusive: bool) -> Vec<OutputDevice> {
+    let mut cache = DEVICE_LIST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, was, list)) = cache.as_ref()
+        && *was == exclusive
+        && at.elapsed() < DEVICE_LIST_TTL
+    {
+        return list.clone();
+    }
+    let list = enumerate_output_devices(exclusive);
+    *cache = Some((Instant::now(), exclusive, list.clone()));
+    list
+}
+
+/// Drop the cached enumeration, so the next call asks the system again.
+/// Called when the picker is about to be walked after something changed.
+pub(crate) fn forget_output_devices() {
+    *DEVICE_LIST.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// The enumeration itself, behind the cache above.
 ///
-/// Nothing is filtered, and that is a decision with a reason. Offering only
-/// what opens sounds better and is worse: ALSA returns the same error for a
-/// device that cannot exist and one that is simply busy, and cpal folds both
-/// into `DeviceNotAvailable`. Measured here 2026-09-11 — with PipeWire playing
-/// through the USB DAC, all eleven of its PCMs reported unopenable, so a filter
-/// would have removed a working device from the picker mid-song. A stub that
-/// fails on selection costs a click; hardware that vanishes costs the device.
+/// On Linux the list is the sound server's sinks — the outputs pavucontrol
+/// shows — because cpal has no PipeWire or PulseAudio host and its ALSA one
+/// reports alsa-lib's PCM configuration instead. See [`crate::sinks`] for what
+/// that difference costs: 52 entries against the one device that exists.
 ///
-/// It also means this opens nothing, so it is cheap and quiet — probing every
-/// PCM cost ~33 ms and made ALSA write its own complaints to stderr.
+/// Windows and macOS need none of this. cpal's WASAPI host enumerates
+/// `EnumAudioEndpoints(eAll, DEVICE_STATE_ACTIVE)` — the active endpoints, the
+/// same list as the system sound panel — and its CoreAudio host enumerates
+/// `kAudioHardwarePropertyDevices`. Both are already the machine's real
+/// outputs, so both are passed through untouched.
+fn enumerate_output_devices(exclusive: bool) -> Vec<OutputDevice> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(sinks) = crate::sinks::sinks() {
+            let mut out: Vec<OutputDevice> = sinks
+                .into_iter()
+                .map(|s| OutputDevice {
+                    id: format!("{SINK_PREFIX}{}", s.name),
+                    description: s.description,
+                })
+                .collect();
+            if exclusive {
+                out.extend(cpal_devices().into_iter().filter(|d| is_raw_card(&d.id)));
+            }
+            return out;
+        }
+        // No server. Every ALSA PCM now *is* direct hardware access, so the
+        // question `exclusive` asks does not arise — but the plugin stubs
+        // still have to go, or the list is unusable for the same reason.
+        tracing::info!("no sound server; offering ALSA cards directly");
+        cpal_devices()
+            .into_iter()
+            .filter(|d| is_card_pcm(&d.id))
+            .collect()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = exclusive;
+        cpal_devices()
+    }
+}
+
+/// Whether an ALSA PCM id addresses a real card, rather than one of alsa-lib's
+/// conversion or routing plugins (`null`, `lavrate`, `speex`, `upmix`, `oss`, …).
+/// Used only for the no-sound-server fallback.
+#[cfg(target_os = "linux")]
+fn is_card_pcm(id: &str) -> bool {
+    let pcm = id.split_once(':').map_or(id, |(_, rest)| rest);
+    pcm.contains("CARD=") || pcm.starts_with("hw:") || pcm.starts_with("plughw:")
+}
+
+/// Whether an ALSA PCM id is *direct* hardware access — what exclusive mode
+/// offers. Narrower than [`is_card_pcm`]: `sysdefault:`/`front:`/`surround*:`
+/// all reach a card, but through alsa-lib's conversion layer, which is exactly
+/// what someone asking for bit-perfect output is trying to avoid.
+#[cfg(target_os = "linux")]
+fn is_raw_card(id: &str) -> bool {
+    let pcm = id.split_once(':').map_or(id, |(_, rest)| rest);
+    pcm.starts_with("hw:") || pcm.starts_with("plughw:")
+}
+
+/// Every device cpal's host reports, as `(id, description)`.
 ///
-/// The `output_devices` report in this module's tests shows what each one would
-/// open as.
-pub(crate) fn output_devices() -> Vec<OutputDevice> {
+/// Nothing is opened here, so it is cheap and quiet — probing every PCM cost
+/// ~33 ms and made ALSA write its own complaints to stderr.
+fn cpal_devices() -> Vec<OutputDevice> {
     let host = cpal::default_host();
     let devs = match host.output_devices() {
         Ok(devs) => devs,
@@ -235,10 +321,80 @@ fn device_id(device: &cpal::Device) -> Option<String> {
     device.id().ok().map(|id| id.to_string())
 }
 
-/// Resolve the output device to open: `want` by name, else the system default.
-/// Returns the device and the name actually opened (`None` = system default).
-fn resolve_device(want: Option<&str>) -> Result<(cpal::Device, Option<String>), AudioError> {
+/// A resolved output: the cpal device to open, plus how to name it afterwards.
+struct Resolved {
+    device: cpal::Device,
+    /// The id actually resolved (`None` = system default). Answered back so a
+    /// config holding an older spelling is migrated the first time it opens.
+    id: Option<String>,
+    /// The human name for the UI. Carried rather than read off the device,
+    /// because for a sink the cpal device is the sound server's own PCM and
+    /// would describe itself as "PulseAudio Sound Server" — true, and useless
+    /// next to a picker that just offered "Composite USB-Device Analog Stereo".
+    description: Option<String>,
+}
+
+/// Point the sound-server PCM at one specific sink.
+///
+/// `PULSE_SINK` is read by alsa-lib's pulse plugin when the PCM is opened, and
+/// is the only way through: cpal resolves devices out of its own enumeration,
+/// so a PCM name carrying the sink inline (`pulse:DEVICE=…`) cannot be handed
+/// to it. Verified here 2026-09-11 by aiming a tone at a temporary null sink
+/// and reading the routing back out of the server — the stream landed on the
+/// sink asked for, not on the default.
+///
+/// # Safety
+/// `set_var` is unsound only against a concurrent `getenv` in another thread.
+/// This runs on the UI thread inside engine construction, before that engine's
+/// decoder and device threads exist, and nothing else in the player touches the
+/// environment.
+#[cfg(target_os = "linux")]
+fn aim_at_sink(sink: Option<&str>) {
+    // SAFETY: as above — the UI thread, inside engine construction, before this
+    // engine's decoder and device threads exist; nothing else reads the
+    // environment.
+    unsafe {
+        match sink {
+            Some(name) => std::env::set_var("PULSE_SINK", name),
+            // Cleared, not left behind: switching from a sink back to the
+            // system default has to actually follow the default again.
+            None => std::env::remove_var("PULSE_SINK"),
+        }
+    }
+}
+
+/// Resolve the output device to open: `want` by id, else the system default.
+fn resolve_device(want: Option<&str>) -> Result<Resolved, AudioError> {
     let host = cpal::default_host();
+
+    // A sound-server sink: open the server's own PCM, aimed at that sink.
+    #[cfg(target_os = "linux")]
+    if let Some(sink) = want.and_then(|w| w.strip_prefix(SINK_PREFIX)) {
+        aim_at_sink(Some(sink));
+        // `pulse` is alsa-lib's plugin for the server; `default` is whatever
+        // the machine points at, which on a PipeWire or PulseAudio box is the
+        // same server. Either honours PULSE_SINK.
+        let server = ["alsa:pulse", "alsa:default"]
+            .iter()
+            .find_map(|id| id.parse::<cpal::DeviceId>().ok())
+            .and_then(|id| host.device_by_id(&id));
+        if let Some(device) = server {
+            let description = crate::sinks::sinks()
+                .into_iter()
+                .flatten()
+                .find(|s| s.name == sink)
+                .map(|s| s.description);
+            return Ok(Resolved {
+                device,
+                id: Some(want.unwrap_or_default().to_string()),
+                description,
+            });
+        }
+        tracing::warn!(sink, "no sound-server PCM to reach this sink through");
+    }
+    #[cfg(target_os = "linux")]
+    aim_at_sink(None);
+
     if let Some(want) = want {
         // cpal's own stable identity, `host:device` — on ALSA the PCM name,
         // e.g. `alsa:hw:CARD=2,DEV=0`. This is what the config stores.
@@ -264,7 +420,12 @@ fn resolve_device(want: Option<&str>) -> Result<(cpal::Device, Option<String>), 
             // Answer with the id however it was found, so a description in the
             // config is migrated the first time the device is opened.
             let id = device_id(&d).unwrap_or_else(|| want.to_string());
-            return Ok((d, Some(id)));
+            let description = describe(&d);
+            return Ok(Resolved {
+                device: d,
+                id: Some(id),
+                description,
+            });
         }
         tracing::warn!(
             device = want,
@@ -274,7 +435,12 @@ fn resolve_device(want: Option<&str>) -> Result<(cpal::Device, Option<String>), 
     let device = host
         .default_output_device()
         .ok_or(AudioError::NoOutputDevice)?;
-    Ok((device, None))
+    let description = describe(&device);
+    Ok(Resolved {
+        device,
+        id: None,
+        description,
+    })
 }
 
 impl Output {
@@ -286,8 +452,11 @@ impl Output {
         want: Option<&str>,
         want_rate: Option<u32>,
     ) -> Result<(Self, Arc<Shared>, Option<String>), AudioError> {
-        let (device, active) = resolve_device(want)?;
-        let hardware = describe(&device);
+        let Resolved {
+            device,
+            id: active,
+            description: hardware,
+        } = resolve_device(want)?;
         let (supported, rejected) = choose_config(&device, want_rate)?;
         if let Some(f) = rejected {
             tracing::info!(
@@ -425,7 +594,11 @@ impl Output {
     /// One reopen attempt. Refuses a device whose format no longer matches the
     /// one the pipeline was built for.
     fn reopen(&mut self) -> Result<(), AudioError> {
-        let (device, active) = resolve_device(self.want.as_deref())?;
+        let Resolved {
+            device,
+            id: active,
+            description,
+        } = resolve_device(self.want.as_deref())?;
         // Same choice as the first open, so a device that needed a format other
         // than its default comes back on that same format rather than failing.
         // At the rate this engine was built around: `Shared` is sized for it
@@ -453,7 +626,7 @@ impl Output {
             self.failed.clone(),
         )?;
         self.stream = Some(stream);
-        self.active_hardware = describe(&device);
+        self.active_hardware = description;
         self.active = active;
         Ok(())
     }
@@ -1216,17 +1389,132 @@ mod tests {
                 &name[..name.len().min(32)]
             );
         }
+        super::forget_output_devices();
         let t = Instant::now();
-        let offered = super::output_devices();
+        let offered = super::output_devices(false);
         let listed = t.elapsed();
+        super::forget_output_devices();
+        let with_raw = super::output_devices(true);
+
         println!(
-            "\n{} PCMs listed of {enumerated} the host reports, in {:.2} ms. \
-             Anything above that says \"not offered\" is either a stub that \
-             never opens or a device something else is holding — ALSA returns \
-             the same error for both, which is why none of them is hidden.",
-            offered.len(),
+            "\n{enumerated} PCMs reported by the cpal host, in {:.2} ms — and \
+             the picker offers {} of them.",
             listed.as_secs_f64() * 1000.0,
+            offered.len(),
         );
+        println!("\n=== what the picker actually lists ===");
+        for d in &offered {
+            println!("  {:<58}{}", d.id, d.description);
+        }
+        println!("\n=== and with EXCLUSIVE on ===");
+        for d in &with_raw {
+            println!("  {:<58}{}", d.id, d.description);
+        }
+        println!(
+            "\nOn Linux those are the sound server's sinks, which is what \
+             pavucontrol shows; the host's own list is alsa-lib's PCM \
+             configuration, most of which is plugins and cards with no active \
+             profile. On Windows and macOS the two are the same list."
+        );
+    }
+
+    /// Every sink the picker offers really opens, and its callbacks really run:
+    ///
+    /// ```text
+    /// cargo test --release -p audio -- --ignored --nocapture every_offered_sink_opens
+    /// ```
+    ///
+    /// Asserted, not printed: a picker that lists a device it cannot open is
+    /// the failure this whole list exists to end. It plays silence — the shared
+    /// state is idle, so `fill` writes zeros.
+    ///
+    /// What this does *not* prove is that the audio lands on the sink asked for
+    /// rather than on the default; both look identical from inside the process.
+    /// That was established separately, by aiming a 440 Hz tone at a temporary
+    /// null sink through this same `PULSE_SINK` path and reading the routing
+    /// back out of the server (`target.object` on the resulting node, 2026-09-11
+    /// — it was the sink asked for). Re-verify that way, not from in here.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "opens the real output devices"]
+    fn every_offered_sink_opens() {
+        super::forget_output_devices();
+        let offered = super::output_devices(false);
+        let sinks: Vec<_> = offered
+            .iter()
+            .filter(|d| d.id.starts_with(super::SINK_PREFIX))
+            .collect();
+        if sinks.is_empty() {
+            println!("no sound server on this machine; nothing to check");
+            return;
+        }
+        for d in sinks {
+            let (_out, shared, active) =
+                super::Output::open(Some(&d.id), None).unwrap_or_else(|e| {
+                    panic!("the picker offers {:?} but it will not open: {e}", d.id)
+                });
+            std::thread::sleep(Duration::from_millis(200));
+            let callbacks = shared.callbacks.load(RELAXED);
+            println!(
+                "  {:<58}{} Hz {}ch, {callbacks} callbacks in 200 ms",
+                d.description, shared.out_rate, shared.out_channels
+            );
+            assert_eq!(
+                active.as_deref(),
+                Some(d.id.as_str()),
+                "opened something other than the sink asked for"
+            );
+            assert!(
+                callbacks > 0,
+                "{:?} opened but its callbacks never ran",
+                d.id
+            );
+        }
+    }
+
+    /// A track really plays on a sink the picker offers — the end of the path
+    /// the settings panel drives, not just the device open:
+    ///
+    /// ```text
+    /// cargo test --release -p audio -- --ignored --nocapture plays_on_a_selected_sink
+    /// ```
+    ///
+    /// Audible on purpose, at low volume: a silent pass would also be what a
+    /// stream routed to the wrong place looks like from in here. The assertion
+    /// is the play clock — it has to move, which is the thing that stopped
+    /// moving when picking a device could kill the engine.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "opens the real output device and makes a sound"]
+    fn plays_on_a_selected_sink() {
+        use crate::engine::AudioEngine;
+
+        super::forget_output_devices();
+        let Some(sink) = super::output_devices(false)
+            .into_iter()
+            .find(|d| d.id.starts_with(super::SINK_PREFIX))
+        else {
+            println!("no sound server on this machine; nothing to play through");
+            return;
+        };
+        let track = concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/demo.mp3");
+        let engine =
+            AudioEngine::new(Vec::new(), Some(&sink.id), None).expect("the picker offered it");
+        assert_eq!(engine.active_output_device(), Some(sink.id.as_str()));
+        assert_eq!(
+            engine.active_output_hardware(),
+            Some(sink.description.as_str())
+        );
+        engine.set_volume(0.2);
+        engine.load(track);
+        engine.play();
+        std::thread::sleep(Duration::from_millis(1_500));
+        let played = engine.position_secs();
+        println!(
+            "played {played:.2}s of demo.mp3 through {:?}",
+            sink.description
+        );
+        assert!(played > 0.5, "the play clock barely moved: {played:.3}s");
     }
 
     /// What each device would actually open at, per source rate — the other

@@ -190,6 +190,8 @@ struct Startup {
     engine: Option<AudioEngine>,
     /// The output device the config selected, kept whether or not it opened.
     output_device: Option<String>,
+    /// Raw-card (bit-perfect) entries in the picker, from the config.
+    exclusive_output: bool,
     /// The settings that were pushed into `engine`, so a later rebuild after a
     /// failed open restores them rather than reverting to defaults.
     audio: AudioSettings,
@@ -356,6 +358,15 @@ struct App {
     /// Earliest next attempt at a selected device that would not open, and the
     /// current backoff. `None` while the engine is healthy.
     output_retry: Option<(Instant, Duration)>,
+    /// The selected device's human name, resolved once when it is chosen.
+    /// Redrawing the panel must not ask the sound server — that is a round
+    /// trip, on the UI thread, for a string that only changes when the user
+    /// changes it.
+    output_label: String,
+    /// Offer the raw sound cards for bit-perfect output, alongside the sinks.
+    /// Off by default: taking a card exclusively stops everything else's audio,
+    /// and while the sound server holds it the entries cannot be opened at all.
+    exclusive_output: bool,
     /// The playback queue.
     playlist: Playlist,
     main: Option<View>,
@@ -553,7 +564,12 @@ impl App {
             skin_path: s.skin_path,
             skin_paths,
             engine: s.engine,
+            output_label: crate::app_settings::device_label(
+                s.output_device.as_deref(),
+                s.exclusive_output,
+            ),
             output_device: s.output_device,
+            exclusive_output: s.exclusive_output,
             audio: s.audio,
             output_retry: None,
             playlist,
@@ -986,6 +1002,7 @@ impl App {
                 .as_ref()
                 .map_or(500, AudioEngine::output_buffer_ms),
             output_device: self.output_device.clone(),
+            exclusive_output: self.exclusive_output,
             title_format: tracks::title_format(),
             fade_in_secs: self.engine.as_ref().map_or(0.5, AudioEngine::fade_in_secs),
             fade_out_stop_secs: self
@@ -1103,6 +1120,8 @@ impl App {
         // Record the choice before trying to honour it. The panel's selection
         // stands whether or not the device opens, so the next −/+ steps from
         // where the user actually is rather than from whatever last worked.
+        self.output_label =
+            crate::app_settings::device_label(device.as_deref(), self.exclusive_output);
         self.output_device = device.clone();
         self.output_retry = None;
         self.rebuild_engine(device, None);
@@ -1947,6 +1966,7 @@ fn main() {
         skin_path,
         engine,
         output_device: config.output_device.clone(),
+        exclusive_output: config.exclusive_output,
         audio,
         tracks,
         current,

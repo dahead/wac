@@ -47,8 +47,14 @@ pub struct Config {
     pub crossfade_manual_secs: f64,
     /// Output buffer depth in milliseconds (lower = less latency, more underruns).
     pub output_buffer_ms: u32,
-    /// Output device name (`None` = system default; unknown name falls back).
+    /// Selected output device (`None` = system default; an id that is no longer
+    /// there falls back). On Linux a sound-server sink is stored as
+    /// `sink:<name>`, elsewhere it is the host's own device id.
     pub output_device: Option<String>,
+    /// Also offer the raw sound cards, for bit-perfect output that bypasses the
+    /// sound server (Linux; ignored elsewhere, where the host already lists the
+    /// real devices).
+    pub exclusive_output: bool,
     /// Display-title format preset index (see `tracks::format_title`).
     pub title_format: u8,
     /// Default EQ preset applied on launch and as the AUTO per-track fallback:
@@ -133,6 +139,7 @@ impl Default for Config {
             crossfade_manual_secs: 0.0,
             output_buffer_ms: 500,
             output_device: None,
+            exclusive_output: false,
             title_format: 0,
             eq_default_preset: None,
             fade_in_secs: 0.5,
@@ -245,7 +252,8 @@ mod tests {
             crossfade_secs: 3.5,
             crossfade_manual_secs: 1.5,
             output_buffer_ms: 750,
-            output_device: Some("Speakers".into()),
+            output_device: Some("sink:alsa_output.usb-Micronas_UAC3556B-00.analog-stereo".into()),
+            exclusive_output: true,
             title_format: 2,
             eq_default_preset: Some(vec![1.0; 11]),
             fade_in_secs: 0.25,
@@ -299,7 +307,11 @@ mod tests {
         assert_eq!(back.crossfade_secs, 3.5);
         assert_eq!(back.crossfade_manual_secs, 1.5);
         assert_eq!(back.output_buffer_ms, 750);
-        assert_eq!(back.output_device.as_deref(), Some("Speakers"));
+        assert_eq!(
+            back.output_device.as_deref(),
+            Some("sink:alsa_output.usb-Micronas_UAC3556B-00.analog-stereo")
+        );
+        assert!(back.exclusive_output);
         assert_eq!(back.title_format, 2);
         assert_eq!(back.eq_default_preset, Some(vec![1.0; 11]));
         assert_eq!(back.fade_in_secs, 0.25);

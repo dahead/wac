@@ -24,3 +24,12 @@ symphonia = { version = "0.6.0", default-features = false, features = ["all", "o
 thiserror = "2.0.18"
 tracing.workspace = true
 vis-api.workspace = true
+
+# Linux only: the device picker lists the sound server's *sinks* — the outputs
+# pavucontrol shows — because cpal has no PipeWire or PulseAudio host and its
+# ALSA one reports alsa-lib's whole PCM config instead (52 entries here for a
+# single connected DAC, most of them plugin stubs). PipeWire answers the
+# PulseAudio protocol through pipewire-pulse, so this one binding covers both
+# servers; when neither answers, `output.rs` falls back to the ALSA card list.
+[target.'cfg(target_os = "linux")'.dependencies]
+libpulse-binding = "2.30"

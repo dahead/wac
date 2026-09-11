@@ -24,8 +24,8 @@ impl App {
             2 => "ALBUM",
             _ => "OFF",
         };
-        // The picker lists PCM ids; the row under it names the hardware that id
-        // reaches, straight from the open device.
+        // The OUTPUT row shows the selection by the name the picker offered it
+        // under, marked when the engine is not actually on it.
         let ui = settings_window::Ui {
             volume: self.engine.as_ref().map_or(1.0, AudioEngine::volume),
             eq_on: self.engine.as_ref().is_some_and(AudioEngine::eq_enabled),
@@ -66,16 +66,15 @@ impl App {
                 .engine
                 .as_ref()
                 .map_or(500, AudioEngine::output_buffer_ms),
-            output_device: self
+            output_device: &self.output_label,
+            // "Open" means the engine is on the device that was selected. An
+            // engine playing something else — the default, after the chosen
+            // device was refused — is exactly the case the marker is for.
+            output_open: self
                 .engine
                 .as_ref()
-                .and_then(AudioEngine::active_output_device)
-                .unwrap_or("DEFAULT"),
-            output_hardware: self
-                .engine
-                .as_ref()
-                .and_then(AudioEngine::active_output_hardware)
-                .unwrap_or("SYSTEM DEFAULT"),
+                .is_some_and(|e| e.active_output_device() == self.output_device.as_deref()),
+            exclusive: self.exclusive_output,
             title_format: crate::tracks::title_format_name(crate::tracks::title_format()),
             window_snap: self.window_snap,
             enqueue_by_default: self.enqueue_by_default,
@@ -211,7 +210,7 @@ impl App {
                 self.redraw_settings();
             }
             A::OutputPrev | A::OutputNext => {
-                let ids = AudioEngine::output_devices();
+                let ids = AudioEngine::output_devices(self.exclusive_output);
                 let opts = device_options(&ids);
                 // The panel's own selection, not whatever the engine managed to
                 // open: a device that refused to open must still be the place
@@ -223,6 +222,12 @@ impl App {
                     matches!(action, A::OutputNext),
                 );
                 self.set_output_device(next);
+                self.redraw_settings();
+            }
+            A::ToggleExclusive => {
+                self.exclusive_output = !self.exclusive_output;
+                // The picker's contents change, so the cached list is stale.
+                AudioEngine::forget_output_devices();
                 self.redraw_settings();
             }
             A::CycleTitleFmt => {
@@ -323,6 +328,26 @@ impl App {
             _ => {}
         }
     }
+}
+
+/// The name to show for a selected device.
+///
+/// Resolved once, when the selection changes, rather than on every redraw: on
+/// Linux the list comes from the sound server, and a round trip per frame to
+/// re-derive a string the user just chose would be paid on the UI thread.
+///
+/// A device that is no longer in the list keeps its id as its name. That is
+/// deliberate — "sink:alsa_output.usb-…" is ugly, but it says which device the
+/// config is still pointing at, which is what someone looking at a row marked
+/// (BUSY) needs to know.
+pub(crate) fn device_label(id: Option<&str>, exclusive: bool) -> String {
+    let Some(id) = id else {
+        return "SYSTEM DEFAULT".to_string();
+    };
+    AudioEngine::output_devices(exclusive)
+        .into_iter()
+        .find(|d| d.id == id)
+        .map_or_else(|| id.to_string(), |d| d.description)
 }
 
 /// The picker's options, in order: the system default first, then every device

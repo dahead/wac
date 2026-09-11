@@ -118,10 +118,17 @@ impl AudioEngine {
         })
     }
 
-    /// The available output devices (for the selection UI): each openable PCM
-    /// the host offers, with the id that selects it and the hardware behind it.
-    pub fn output_devices() -> Vec<crate::output::OutputDevice> {
-        crate::output::output_devices()
+    /// The available output devices, for the selection UI. On Linux these are
+    /// the sound server's sinks — what pavucontrol shows; `exclusive` adds the
+    /// raw ALSA cards for bit-perfect output. On Windows and macOS the host's
+    /// own device list, which is already the right one.
+    pub fn output_devices(exclusive: bool) -> Vec<crate::output::OutputDevice> {
+        crate::output::output_devices(exclusive)
+    }
+
+    /// Drop the cached device list, so the next call asks the system again.
+    pub fn forget_output_devices() {
+        crate::output::forget_output_devices();
     }
     /// The output device currently in use, as its id (`None` = system default).
     pub fn active_output_device(&self) -> Option<&str> {

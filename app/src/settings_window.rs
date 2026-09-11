@@ -37,7 +37,7 @@ pub enum Setting {
     FadeOutPause,
     Buffer,
     Output,
-    OutputHardware,
+    Exclusive,
     SourceRate,
     TitleFmt,
     WindowSnap,
@@ -67,7 +67,7 @@ const ROWS: [Setting; 27] = [
     Setting::FadeOutPause,
     Setting::Buffer,
     Setting::Output,
-    Setting::OutputHardware,
+    Setting::Exclusive,
     Setting::SourceRate,
     Setting::TitleFmt,
     Setting::WindowSnap,
@@ -111,6 +111,7 @@ pub enum Action {
     BufferUp,
     OutputPrev,
     OutputNext,
+    ToggleExclusive,
     ToggleSourceRate,
     CycleTitleFmt,
     ToggleWindowSnap,
@@ -136,8 +137,6 @@ pub struct Ui<'a> {
     pub replaygain: &'a str,
     /// ReplayGain preamp in dB.
     pub replaygain_preamp: f32,
-    /// The hardware behind `output_device`, for the read-only row under it.
-    pub output_hardware: &'a str,
     /// Output clip guard (clamp to full scale before the device).
     pub clip_guard: bool,
     /// TPDF dither on the integer output path.
@@ -162,8 +161,16 @@ pub struct Ui<'a> {
     pub fade_out_pause_secs: f64,
     /// Output buffer depth in milliseconds.
     pub output_buffer_ms: u32,
-    /// Active output device name to display ("DEFAULT" for the system default).
+    /// The selected output, as the picker offers it: the sound server's name
+    /// for the sink ("Composite USB-Device Analog Stereo"), or "SYSTEM DEFAULT".
+    /// This is the *selection*, not whatever the engine managed to open — the
+    /// two differ exactly when `output_open` is false.
     pub output_device: &'a str,
+    /// Whether that selection is actually playing. False marks the row, so a
+    /// device that is busy or gone says so instead of silently reading as fine.
+    pub output_open: bool,
+    /// Offer the raw sound cards for bit-perfect output, alongside the sinks.
+    pub exclusive: bool,
     /// Active title-format preset name to display.
     pub title_format: &'a str,
     /// Window snap/dock enabled.
@@ -225,14 +232,24 @@ fn fit(s: &str) -> String {
     s.chars().take(VALUE_CHARS).collect()
 }
 
-/// An output device id shortened for the value column: cpal's `host:device`
-/// with the host prefix dropped and ALSA's `CARD=`/`DEV=` noise removed, so
-/// `alsa:hw:CARD=2,DEV=0` shows as `hw:2,0` — a spelling ALSA itself accepts.
-/// Display only; selection and the config always use the full id, so two ids
-/// that shorten alike stay distinct where it matters.
-fn short_device_id(id: &str) -> String {
-    let rest = id.split_once(':').map_or(id, |(_, rest)| rest);
-    rest.replace("CARD=", "").replace("DEV=", "")
+/// The OUTPUT row's value: the selected device, marked when it is not playing.
+///
+/// The marker is the row's whole job when something is wrong. The picker's
+/// selection stands even if the device refuses to open — that is deliberate,
+/// so the choice can be stepped away from again — which means the row would
+/// otherwise name a device that is silent and look no different from one that
+/// is working.
+///
+/// The name is cut to fit, but never so far that the marker is lost: a busy
+/// device with an unreadably long name is still better than a readable name
+/// with no hint that nothing is coming out of it.
+fn output_value(device: &str, open: bool) -> String {
+    if open {
+        return fit(device);
+    }
+    const MARK: &str = " (BUSY)";
+    let room = VALUE_CHARS.saturating_sub(MARK.chars().count());
+    format!("{}{MARK}", device.chars().take(room).collect::<String>())
 }
 
 /// Format a fade length as a stepper value ("OFF" at 0).
@@ -259,8 +276,6 @@ pub fn hit_test(x: f32, y: f32) -> Option<Action> {
     let i = row as usize;
     let setting = *ROWS.get(i)?;
     Some(match setting {
-        // Read-only: it names the hardware the row above selects.
-        Setting::OutputHardware => return None,
         // These split the value column into a − (left) and + (right) half.
         Setting::Volume => split_value(x, Action::VolumeDown, Action::VolumeUp),
         Setting::Eq => Action::ToggleEq,
@@ -279,6 +294,7 @@ pub fn hit_test(x: f32, y: f32) -> Option<Action> {
         Setting::FadeOutPause => split_value(x, Action::FadeOutPauseDown, Action::FadeOutPauseUp),
         Setting::Buffer => split_value(x, Action::BufferDown, Action::BufferUp),
         Setting::Output => split_value(x, Action::OutputPrev, Action::OutputNext),
+        Setting::Exclusive => Action::ToggleExclusive,
         Setting::SourceRate => Action::ToggleSourceRate,
         Setting::TitleFmt => Action::CycleTitleFmt,
         Setting::WindowSnap => Action::ToggleWindowSnap,
@@ -320,8 +336,8 @@ fn row_text(s: Setting, ui: &Ui) -> (&'static str, String) {
         Setting::FadeOutStop => ("FADE OUT (STOP)", secs_value(ui.fade_out_stop_secs)),
         Setting::FadeOutPause => ("FADE OUT (PAUSE)", secs_value(ui.fade_out_pause_secs)),
         Setting::Buffer => ("BUFFER", format!("{}ms", ui.output_buffer_ms)),
-        Setting::Output => ("OUTPUT", fit(&short_device_id(ui.output_device))),
-        Setting::OutputHardware => ("  HARDWARE", fit(ui.output_hardware)),
+        Setting::Output => ("OUTPUT", output_value(ui.output_device, ui.output_open)),
+        Setting::Exclusive => ("EXCLUSIVE", on(ui.exclusive)),
         Setting::TitleFmt => ("TITLE FMT", ui.title_format.to_string()),
         Setting::WindowSnap => ("WINDOW SNAP", on(ui.window_snap)),
         Setting::EnqueueFiles => ("ENQUEUE FILES", on(ui.enqueue_by_default)),
@@ -393,60 +409,46 @@ fn push_text(out: &mut Vec<Sprite<'static>>, text: &str, x: f32, y: f32, tint: [
 
 #[cfg(test)]
 mod tests {
-    use super::{ROWS, Setting, VALUE_CHARS, fit, short_device_id};
+    use super::{ROWS, Setting, VALUE_CHARS, output_value};
 
     #[test]
-    fn a_pcm_id_shortens_to_something_the_column_can_hold() {
-        // The ids this machine reports, longest first — every one has to fit.
-        for id in [
-            "alsa:surround51:CARD=Generic,DEV=0",
-            "alsa:sysdefault:CARD=UAC3556B",
-            "alsa:iec958:CARD=Generic,DEV=0",
-            "alsa:plughw:CARD=1,DEV=0",
-            "alsa:hw:CARD=2,DEV=0",
-        ] {
-            let short = short_device_id(id);
-            assert!(
-                short.chars().count() <= VALUE_CHARS,
-                "{id} shortens to {short:?}, {} chars",
-                short.chars().count()
-            );
-            assert_eq!(fit(&short), short, "a fitting value must not be cut");
-        }
-        assert_eq!(short_device_id("alsa:hw:CARD=2,DEV=0"), "hw:2,0");
-        assert_eq!(
-            short_device_id("alsa:sysdefault:CARD=UAC3556B"),
-            "sysdefault:UAC3556B"
+    fn a_busy_device_keeps_its_marker_however_long_the_name() {
+        // The value column is narrow and sink descriptions are not. Cutting the
+        // name is fine; cutting the marker would turn "silent" into "fine".
+        let long = "Composite USB-Device Analog Stereo (Nubert nuPro X-3000)";
+        let v = output_value(long, false);
+        assert!(v.ends_with("(BUSY)"), "{v:?}");
+        assert!(
+            v.chars().count() <= VALUE_CHARS,
+            "{v:?} is {} chars",
+            v.chars().count()
         );
     }
 
     #[test]
-    fn shortening_keeps_distinct_ids_distinct() {
-        // Display only — but two devices reading the same on screen would make
-        // the picker unusable even though selection still worked.
-        let ids = [
-            "alsa:hw:CARD=0,DEV=7",
-            "alsa:hw:CARD=1,DEV=0",
-            "alsa:plughw:CARD=1,DEV=0",
-            "alsa:front:CARD=Generic,DEV=0",
-            "alsa:iec958:CARD=Generic,DEV=0",
-        ];
-        let mut short: Vec<String> = ids.iter().map(|i| short_device_id(i)).collect();
-        short.sort();
-        let before = short.len();
-        short.dedup();
-        assert_eq!(short.len(), before, "two ids shortened to the same string");
+    fn a_working_device_is_not_marked() {
+        let v = output_value("Composite USB-Device Analog Stereo", true);
+        assert!(!v.contains("BUSY"), "{v:?}");
+        assert!(v.chars().count() <= VALUE_CHARS);
     }
 
     #[test]
-    fn the_hardware_row_is_not_clickable() {
-        // It describes the device the row above selects; clicking it must do
-        // nothing rather than cycle something.
+    fn the_output_row_steps_both_ways() {
+        // Left half of the value column steps back, right half forward. The
+        // picker is unusable one-way once the list runs past a handful.
         let row = ROWS
             .iter()
-            .position(|s| *s == Setting::OutputHardware)
-            .expect("the hardware row is in the list");
+            .position(|s| *s == Setting::Output)
+            .expect("the output row is in the list");
         let y = super::row_y(row) + 2.0;
-        assert!(super::hit_test(super::VALUE_X + 4.0, y).is_none());
+        let mid = (super::VALUE_X + super::VALUE_R) / 2.0;
+        assert_eq!(
+            super::hit_test(mid - 4.0, y),
+            Some(super::Action::OutputPrev)
+        );
+        assert_eq!(
+            super::hit_test(mid + 4.0, y),
+            Some(super::Action::OutputNext)
+        );
     }
 }
