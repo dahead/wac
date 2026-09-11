@@ -159,6 +159,33 @@ pub(crate) struct Shared {
     pub(crate) underruns: AtomicU64,
     /// Frames of silence emitted because the ring was starved.
     pub(crate) underrun_frames: AtomicU64,
+    /// Late-callback instrument. The underrun counters cannot see a callback
+    /// that runs late — a callback that is not running reports nothing at all —
+    /// so the output stage times itself: every callback records how long it had
+    /// been since the previous one, against the audio that one delivered. All
+    /// bumped by the realtime callback with atomics only; the controller thread
+    /// polls them and does the logging.
+    ///
+    /// Output callbacks since launch, the denominator for `late_callbacks`.
+    pub(crate) callbacks: AtomicU64,
+    /// Callbacks that arrived a whole period or more after their predecessor
+    /// (see `LATE_FACTOR`) — a wakeup missed outright, not jitter.
+    pub(crate) late_callbacks: AtomicU64,
+    /// Worst gap between two consecutive callbacks, in microseconds.
+    pub(crate) callback_gap_peak_us: AtomicU64,
+    /// Worst time spent *inside* one callback, in microseconds. Separates the
+    /// two ways a gap grows: our own fill being slow, or the thread not being
+    /// scheduled. Only the second is what thread priority would fix.
+    pub(crate) callback_work_peak_us: AtomicU64,
+    /// The last callback's period (its frame count at the output rate), in
+    /// microseconds — the scale the two peaks above are read against.
+    pub(crate) callback_period_us: AtomicU64,
+    /// Smallest lead seen, in microseconds: how much audio the device still had
+    /// queued when the callback was entered — the time left before it would
+    /// have run dry. This is the deadline itself rather than a proxy for it, so
+    /// it is the number that says whether a late callback ever cost anything.
+    /// `u64::MAX` = never measured (the device reports no delay).
+    pub(crate) callback_lead_min_us: AtomicU64,
     /// Whether the output stage clamps to [-1, 1] before handing samples to the
     /// device. On by default: EQ preamp, per-band gain, ReplayGain preamp and
     /// the DSP chain can all push the signal past full scale, and everything
@@ -228,6 +255,12 @@ impl Shared {
             played_frames: AtomicU64::new(0),
             underruns: AtomicU64::new(0),
             underrun_frames: AtomicU64::new(0),
+            callbacks: AtomicU64::new(0),
+            late_callbacks: AtomicU64::new(0),
+            callback_gap_peak_us: AtomicU64::new(0),
+            callback_work_peak_us: AtomicU64::new(0),
+            callback_period_us: AtomicU64::new(0),
+            callback_lead_min_us: AtomicU64::new(u64::MAX),
             clip_guard: AtomicBool::new(true),
             clipped_frames: AtomicU64::new(0),
             clip_peak_bits: AtomicU32::new(0.0f32.to_bits()),

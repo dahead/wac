@@ -374,6 +374,11 @@ pub(crate) fn decoder_thread(rx: Receiver<Command>, shared: Arc<Shared>, dsp_ini
     // must not become a run of log writes).
     let mut last_underruns = 0u64;
     let mut next_underrun_log_at = Instant::now();
+    // The other half of the dropout picture, which the underrun counters are
+    // blind to: a callback that ran late. A callback that is not running cannot
+    // report a short drain, so the output stage times itself instead.
+    let mut last_late = 0u64;
+    let mut next_late_log_at = Instant::now();
     // Same shape for the clip guard: it clamps silently in the callback, so the
     // only way anyone learns the signal is too hot is this log line.
     let mut last_clipped = 0u64;
@@ -546,6 +551,31 @@ pub(crate) fn decoder_thread(rx: Receiver<Command>, shared: Arc<Shared>, dsp_ini
             );
             last_underruns = underruns;
             next_underrun_log_at = now + Duration::from_secs(1);
+        }
+
+        // Surface callbacks that missed their deadline, on the same rate limit
+        // and for the same reason. `work_peak` is here to separate the two ways
+        // a gap grows: our own fill being slow (work close to the period) from
+        // the thread not being scheduled (work small, gap large) — only the
+        // second is what realtime thread priority would fix.
+        let late = shared.late_callbacks.load(RELAXED);
+        if late != last_late && now >= next_late_log_at {
+            let ms = |us: u64| format!("{:.2}ms", us as f64 / 1000.0);
+            tracing::warn!(
+                total = late,
+                since_last = late - last_late,
+                of_callbacks = shared.callbacks.load(RELAXED),
+                period = ms(shared.callback_period_us.load(RELAXED)),
+                gap_peak = ms(shared.callback_gap_peak_us.load(RELAXED)),
+                work_peak = ms(shared.callback_work_peak_us.load(RELAXED)),
+                lead_min = match shared.callback_lead_min_us.load(RELAXED) {
+                    u64::MAX => "unreported".to_string(),
+                    us => ms(us),
+                },
+                "output callback ran late: a whole period passed with the device unfed"
+            );
+            last_late = late;
+            next_late_log_at = now + Duration::from_secs(1);
         }
 
         // Surface clipping the output stage had to clamp. No "quiet again"

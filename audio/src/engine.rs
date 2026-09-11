@@ -35,6 +35,34 @@ pub struct DspInit {
     pub params: Vec<f32>,
 }
 
+/// What the output callback's own clock has recorded since launch — the
+/// late-callback instrument (see [`AudioEngine::callback_timing`]).
+///
+/// `late` is the count that matters: callbacks that arrived a whole period or
+/// more after their predecessor, meaning the device drained audio nobody
+/// replaced. The two peaks say which thread is to blame — a `work_peak` near
+/// the period is our own fill being slow, a small one under a large `gap_peak`
+/// is the callback thread not being scheduled.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CallbackTiming {
+    /// Output callbacks since launch — the denominator for `late`.
+    pub callbacks: u64,
+    /// Of those, how many ran late.
+    pub late: u64,
+    /// Worst gap between two consecutive callbacks, in microseconds.
+    pub gap_peak_us: u64,
+    /// Worst time spent inside one callback, in microseconds.
+    pub work_peak_us: u64,
+    /// The device period the two peaks are read against, in microseconds.
+    pub period_us: u64,
+    /// Smallest lead seen, in microseconds: how much audio the device still had
+    /// queued when a callback was entered, so how close it came to running dry.
+    /// This is the deadline itself — a `late` count with a lead that never
+    /// approached zero means the slips cost nothing. `None` if the device
+    /// reports no delay, in which case only the gaps above are available.
+    pub lead_min_us: Option<u64>,
+}
+
 pub struct AudioEngine {
     tx: Sender<Command>,
     shared: Arc<Shared>,
@@ -266,6 +294,26 @@ impl AudioEngine {
             self.shared.underruns.load(RELAXED),
             self.shared.underrun_frames.load(RELAXED),
         )
+    }
+
+    /// Output-callback timing since launch — the late-callback instrument.
+    ///
+    /// The underrun counters above cannot see this fault: they report a ring
+    /// that came up short, and a callback that is not running reports nothing
+    /// at all. So the callback times itself against the audio it last delivered.
+    pub fn callback_timing(&self) -> CallbackTiming {
+        let s = &self.shared;
+        CallbackTiming {
+            callbacks: s.callbacks.load(RELAXED),
+            late: s.late_callbacks.load(RELAXED),
+            gap_peak_us: s.callback_gap_peak_us.load(RELAXED),
+            work_peak_us: s.callback_work_peak_us.load(RELAXED),
+            period_us: s.callback_period_us.load(RELAXED),
+            lead_min_us: match s.callback_lead_min_us.load(RELAXED) {
+                u64::MAX => None,
+                us => Some(us),
+            },
+        }
     }
 
     /// Enable or bypass the clip guard — the clamp to [-1, 1] the output stage

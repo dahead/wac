@@ -25,6 +25,21 @@ const RETRY_MAX: Duration = Duration::from_secs(5);
 /// short enough that a recovery costs well under a second of audio.
 const STALL_TIMEOUT: Duration = Duration::from_millis(500);
 
+/// How far past its period the gap between two callbacks must run before the
+/// later one counts as late.
+///
+/// Not a guess: it is the device's buffer depth. cpal's ALSA backend starts
+/// playback once two periods are filled and keeps it there, and the lead this
+/// stage measures alongside (see [`note_callback`]) reads 23.7 ms against an
+/// 11.6 ms period on PipeWire here — two periods of audio queued ahead of the
+/// write point. So two periods of wall clock with no callback is exactly the
+/// point at which the device has nothing left to play.
+///
+/// A tighter test would report nothing useful anyway: gaps jitter either side
+/// of the period on a perfectly healthy stream — they average to it, and this
+/// machine's idle worst case is 1.86 periods with no underrun behind it.
+const LATE_FACTOR: u32 = 2;
+
 /// Handle to the running output device. Dropping it stops playback.
 ///
 /// The stream can die under the player — a PipeWire or PulseAudio restart, a
@@ -326,10 +341,27 @@ fn build_stream<T: OutSample>(
     // Reused per-callback f32 staging buffer the ring is drained into. Grows to
     // the device's period size on the first callback, then never reallocates.
     let mut staging: Vec<f32> = Vec::new();
+    // Late-callback instrument state: when the previous callback started and
+    // how many frames it delivered. Per stream, so a recovery starts a fresh
+    // measurement instead of counting the reopen gap as a missed deadline.
+    let mut prev: Option<(Instant, usize)> = None;
     device.build_output_stream(
         config,
-        move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
-            fill(data, &shared, channels, &mut staging)
+        move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
+            let entry = Instant::now();
+            let frames = data.len() / channels;
+            let ts = info.timestamp();
+            note_callback(
+                &shared,
+                prev,
+                entry,
+                ts.playback.duration_since(&ts.callback),
+            );
+            fill(data, &shared, channels, &mut staging);
+            shared
+                .callback_work_peak_us
+                .fetch_max(entry.elapsed().as_micros() as u64, RELAXED);
+            prev = Some((entry, frames));
         },
         // Realtime context: raise the flag and nothing else. `Output::recover`
         // does the reopening from the UI thread.
@@ -339,6 +371,59 @@ fn build_stream<T: OutSample>(
         },
         None,
     )
+}
+
+/// The late-callback instrument, run at the top of every output callback.
+///
+/// The underrun counters cannot see this fault: they report a ring that came up
+/// short, and a callback that is not running reports nothing at all. So the
+/// callback times itself. `prev` is the previous callback's entry time and the
+/// frames it handed the device — that is exactly how long the wall clock had to
+/// elapse before the device ran dry — and `entry` is now.
+///
+/// `lead` is what the device says it still has queued: `playback - callback`
+/// from the stream timestamps, which cpal's ALSA backend derives from
+/// `snd_pcm_status_get_delay()`. It sets the scale the gap is judged against —
+/// the audio that has to run out before a late callback costs anything.
+///
+/// It does *not* see a late callback, which is worth knowing before reading it
+/// as if it did: measured against a deliberate 1.2-second stop of the process,
+/// the minimum lead stayed at a healthy 23.7 ms, because ALSA takes the xrun
+/// and re-prepares the stream before the next callback is entered. By the time
+/// we are asked for audio again the damage is done and the delay has reset. The
+/// gap is the instrument that registers the fault; the lead calibrates it.
+///
+/// Atomics only, like the rest of this thread: the controller turns these into
+/// log lines.
+fn note_callback(
+    shared: &Shared,
+    prev: Option<(Instant, usize)>,
+    entry: Instant,
+    lead: Option<Duration>,
+) {
+    shared.callbacks.fetch_add(1, RELAXED);
+    if let Some(lead) = lead {
+        shared
+            .callback_lead_min_us
+            .fetch_min(lead.as_micros() as u64, RELAXED);
+    }
+    let Some((prev_entry, prev_frames)) = prev else {
+        return; // first callback of this stream: nothing to measure against
+    };
+    if prev_frames == 0 {
+        return;
+    }
+    let period = Duration::from_micros(prev_frames as u64 * 1_000_000 / shared.out_rate as u64);
+    let gap = entry.duration_since(prev_entry);
+    shared
+        .callback_period_us
+        .store(period.as_micros() as u64, RELAXED);
+    shared
+        .callback_gap_peak_us
+        .fetch_max(gap.as_micros() as u64, RELAXED);
+    if gap > period * LATE_FACTOR {
+        shared.late_callbacks.fetch_add(1, RELAXED);
+    }
 }
 
 /// Output callback: emit gain-scaled samples while playing, else silence.
@@ -448,8 +533,9 @@ fn fill<T: OutSample>(data: &mut [T], shared: &Shared, channels: usize, staging:
 
 #[cfg(test)]
 mod tests {
-    use super::{OutSample, fill};
+    use super::{LATE_FACTOR, OutSample, fill, note_callback};
     use crate::shared::{RELAXED, Shared};
+    use std::time::{Duration, Instant};
 
     /// A `Shared` primed as "playing, mid-track, past the first block" — the
     /// only state in which a short drain is a genuine dropout.
@@ -603,6 +689,207 @@ mod tests {
         assert_eq!(u16::from_f32(0.0), 32_768);
         assert_eq!(u16::from_f32(1.0), u16::MAX);
         assert_eq!(u16::from_f32(-1.0), u16::MIN);
+    }
+
+    // --- The late-callback instrument ---
+    //
+    // Same discipline as the underrun tests above, and the reason this
+    // instrument exists at all: `pw-top`'s ERR column was checked against a
+    // deliberate 1.2-second `SIGSTOP` of the player and did not move, so its
+    // zero reading said nothing. These feed a stall that is definitely present
+    // and check that it registers — synthetically here, and against the real
+    // device in the ignored test at the end.
+
+    /// A 50 ms period at 48 kHz — the smallest output buffer the player offers.
+    const RATE: u32 = 48_000;
+    const PERIOD_FRAMES: usize = 2_400;
+    const PERIOD: Duration = Duration::from_millis(50);
+
+    #[test]
+    fn a_deliberate_stall_registers_as_a_late_callback() {
+        let s = Shared::new(RATE, 2);
+        let t0 = Instant::now();
+        note_callback(&s, None, t0, None);
+        // The stall the pw-top reading missed: 1.2 s, 24 periods' worth.
+        note_callback(
+            &s,
+            Some((t0, PERIOD_FRAMES)),
+            t0 + Duration::from_millis(1_200),
+            None,
+        );
+        assert_eq!(s.callbacks.load(RELAXED), 2);
+        assert_eq!(s.late_callbacks.load(RELAXED), 1);
+        assert_eq!(s.callback_gap_peak_us.load(RELAXED), 1_200_000);
+        assert_eq!(s.callback_period_us.load(RELAXED), 50_000);
+    }
+
+    #[test]
+    fn ordinary_jitter_is_not_late() {
+        let s = Shared::new(RATE, 2);
+        let t0 = Instant::now();
+        // Gaps either side of the period, and one right on the threshold: a
+        // healthy stream must leave the counter at zero or it reports nothing.
+        for gap in [PERIOD / 2, PERIOD, PERIOD * 3 / 2, PERIOD * LATE_FACTOR] {
+            note_callback(&s, Some((t0, PERIOD_FRAMES)), t0 + gap, None);
+        }
+        assert_eq!(s.late_callbacks.load(RELAXED), 0);
+        assert_eq!(s.callbacks.load(RELAXED), 4);
+        assert_eq!(
+            s.callback_gap_peak_us.load(RELAXED),
+            100_000,
+            "the peak gap is recorded whether or not it counts as late"
+        );
+    }
+
+    #[test]
+    fn the_first_callback_of_a_stream_has_nothing_to_measure_against() {
+        let s = Shared::new(RATE, 2);
+        note_callback(&s, None, Instant::now(), None);
+        assert_eq!(s.callbacks.load(RELAXED), 1);
+        assert_eq!(s.late_callbacks.load(RELAXED), 0);
+        assert_eq!(s.callback_gap_peak_us.load(RELAXED), 0);
+    }
+
+    /// The same validation against the live instrument rather than a synthetic
+    /// gap: open the real device and stop the whole process for 1.2 s, the
+    /// exact fault `pw-top` failed to see. Ignored by default — it needs an
+    /// output device and takes ~3 s.
+    ///
+    /// ```text
+    /// cargo test --release -p audio -- --ignored --nocapture stall
+    /// ```
+    #[test]
+    #[ignore]
+    fn a_deliberate_stall_of_the_process_is_seen_by_the_live_instrument() {
+        use super::Output;
+        let (_output, shared, _device) = Output::open(None).expect("no output device");
+        // From outside: once this process is stopped, nothing inside it runs.
+        let pid = std::process::id();
+        let mut helper = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!(
+                "sleep 1; kill -STOP {pid}; sleep 1.2; kill -CONT {pid}"
+            ))
+            .spawn()
+            .expect("could not spawn the stall helper");
+        // Wall clock, so it spans the stop and leaves ~0.8 s of callbacks after.
+        std::thread::sleep(Duration::from_secs(3));
+        let _ = helper.wait();
+
+        let callbacks = shared.callbacks.load(RELAXED);
+        let late = shared.late_callbacks.load(RELAXED);
+        let gap_peak_us = shared.callback_gap_peak_us.load(RELAXED);
+        let work_peak_us = shared.callback_work_peak_us.load(RELAXED);
+        let period_us = shared.callback_period_us.load(RELAXED);
+        let lead_min_us = shared.callback_lead_min_us.load(RELAXED);
+        println!(
+            "callbacks={callbacks} late={late} \
+             gap_peak={:.1}ms work_peak={:.3}ms period={:.1}ms lead_min={:.1}ms",
+            gap_peak_us as f64 / 1000.0,
+            work_peak_us as f64 / 1000.0,
+            period_us as f64 / 1000.0,
+            lead_min_us as f64 / 1000.0,
+        );
+        assert!(callbacks > 0, "the stream produced no callbacks at all");
+        assert!(late >= 1, "a 1.2 s stop of the process went unnoticed");
+        assert!(
+            gap_peak_us >= 1_000_000,
+            "the worst gap was {gap_peak_us} us, not the ~1.2 s stall"
+        );
+        // The other half of the instrument: the device's own delay must be
+        // readable at all, or `lead_min` is a field that never says anything.
+        assert_ne!(
+            lead_min_us,
+            u64::MAX,
+            "the device reported no delay, so the lead is unmeasurable here"
+        );
+    }
+
+    /// The measurement the instrument was built for, now that it is known to
+    /// register a fault: does the callback run late in the condition this was
+    /// suspected in — a busy machine? Plays the demo track through the real
+    /// device at zero volume with every core saturated, then reports both
+    /// counters. Ignored — it needs an output device and takes ~30 s.
+    ///
+    /// `LOAD_SPINNERS` sets the number of load threads (default: two per core);
+    /// `0` gives the unloaded baseline the loaded runs are read against.
+    /// `LOAD_WARMUP_MS` sets how long playback runs before the load starts and
+    /// the measurement begins (default 2000); `0` puts stream open, ring prefill
+    /// and decoder spin-up under the load too, which is the harder regime.
+    ///
+    /// ```text
+    /// cargo test --release -p audio -- --ignored --nocapture under_load
+    /// ```
+    #[test]
+    #[ignore]
+    fn output_callback_timing_under_load() {
+        use crate::engine::AudioEngine;
+        use std::sync::atomic::AtomicBool;
+
+        let track = concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/demo.mp3");
+        let engine = AudioEngine::new(Vec::new(), None).expect("no output device");
+        engine.set_volume(0.0); // measured, not listened to
+        engine.load(track);
+        engine.play();
+        // Warm up before measuring: opening the stream and prefilling the
+        // device buffer produces one long gap that is not a scheduling fault,
+        // and it would otherwise sit in every peak for the rest of the run.
+        // The snapshot is reported too, so that claim stays checkable.
+        let warmup = std::env::var("LOAD_WARMUP_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(2_000);
+        std::thread::sleep(Duration::from_millis(warmup));
+        let warm = engine.callback_timing();
+
+        // The compositor repaint this was suspected of, scaled up until it
+        // cannot be missed: two spinning threads per core, for the whole run.
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let cores = std::thread::available_parallelism().map_or(8, |n| n.get());
+        let threads = std::env::var("LOAD_SPINNERS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(2 * cores);
+        let spinners: Vec<_> = (0..threads)
+            .map(|_| {
+                let stop = stop.clone();
+                std::thread::spawn(move || {
+                    let mut x = 0u64;
+                    while !stop.load(RELAXED) {
+                        x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                    }
+                    x
+                })
+            })
+            .collect();
+        std::thread::sleep(Duration::from_secs(25));
+        stop.store(true, RELAXED);
+        for s in spinners {
+            let _ = s.join();
+        }
+
+        let t = engine.callback_timing();
+        let (underruns, silent_frames) = engine.underruns();
+        let ms = |us: u64| us as f64 / 1000.0;
+        println!(
+            "load {threads} spinners on {cores} cores, {warmup}ms warm-up, \
+             {:.0}s played, period={:.2}ms\n  \
+             warm-up:  callbacks={} late={} gap_peak={:.2}ms work_peak={:.2}ms\n  \
+             measured: callbacks={} late={} gap_peak={:.2}ms work_peak={:.2}ms\n  \
+             lead_min={:?}ms underruns={underruns} silent_frames={silent_frames}",
+            engine.position_secs(),
+            ms(t.period_us),
+            warm.callbacks,
+            warm.late,
+            ms(warm.gap_peak_us),
+            ms(warm.work_peak_us),
+            t.callbacks - warm.callbacks,
+            t.late - warm.late,
+            ms(t.gap_peak_us),
+            ms(t.work_peak_us),
+            t.lead_min_us.map(ms),
+        );
+        assert!(t.callbacks > 0, "the stream produced no callbacks at all");
     }
 
     #[test]

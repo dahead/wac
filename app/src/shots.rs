@@ -93,6 +93,8 @@ pub(crate) fn do_selftest(path: &Path) {
         plugins = ?plugins,
         peak_dsp_off,
         peak_dsp_on,
+        underruns = ?engine.underruns(),
+        callbacks = ?engine.callback_timing(),
         "selftest"
     );
 }

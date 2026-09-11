@@ -26,7 +26,7 @@ pub use viz::{Analyzer, VisAnalyzer};
 
 pub use decode::{DecodeError, DecodeStats, TrackMeta, duration_secs, probe, read_meta};
 pub use dsp::Param;
-pub use engine::{AudioEngine, AudioError, DspInit};
+pub use engine::{AudioEngine, AudioError, CallbackTiming, DspInit};
 
 #[cfg(test)]
 mod tests {

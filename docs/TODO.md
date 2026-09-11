@@ -176,27 +176,54 @@ To work out:
 thread is an ordinary thread, so a compositor repaint can preempt either. The
 `audio_thread_priority` crate handles both platforms.
 
-Measured before deciding, and the measurement came up empty — which is why this
-is still here rather than done:
+The measurement is no longer missing. The output callback now times itself —
+`note_callback` in `audio/src/output.rs`, counters next to the underrun ones in
+`Shared` — and the decision below is a judgement call, not a blocked one.
 
-- Under a load average of 20 on 16 cores, at the smallest configurable output
-  buffer (50 ms), the ring-underrun counters stayed at zero for a 25-second
-  run. So the *decoder* thread has no demonstrated problem to fix here.
-- The other half — the cpal callback missing its deadline — could not be
-  measured. The counters cannot see it (a callback that never runs cannot
-  report a short drain), and `pw-top`'s ERR column was checked against a known
-  failure, a 1.2-second `SIGSTOP` of the player, and did not move. An
-  instrument that misses a fault that large says nothing when it reads zero, so
-  no conclusion was drawn from it.
+*The instrument.* Every callback records the wall-clock gap since the previous
+one against the audio that one delivered. Over the period, jitter; over twice
+the period, the device has nothing left to play. Twice is not a guess: cpal's
+ALSA backend starts playback at two periods filled, and the lead the same
+callback reads from the stream timestamps (`playback - callback`, which cpal
+derives from `snd_pcm_status_get_delay()`) confirms it at 23.7 ms against an
+11.61 ms period.
 
-To work out:
-- Which threads — the cpal callback thread, the decoder thread, or both? On the
-  evidence so far only the callback thread is even a candidate.
-- An instrument that actually sees a late callback. `PIPEWIRE_DEBUG` xrun
-  logging, or a timestamp check inside the callback against the period length,
-  would both be verifiable against a deliberate stall.
+*Validated, because a zero reading is otherwise worth nothing.* The same
+1.2-second `SIGSTOP` that `pw-top`'s ERR column slept through registers here as
+one late callback with a 1202 ms gap —
+`cargo test --release -p audio -- --ignored --nocapture stall`. The lead half
+does **not** see that stall: it stayed at a healthy 23.7 ms right through it,
+because ALSA takes the xrun and re-prepares the stream before the next callback
+is entered. The lead calibrates the threshold; only the gap detects the fault.
+
+*What it measures* (16 cores, PipeWire via cpal's ALSA backend, 48 kHz, 11.61 ms
+period; `cargo test --release -p audio -- --ignored --nocapture under_load`,
+25 s ≈ 2150 callbacks per run):
+
+- Idle, 4 runs: **zero** late callbacks. Worst gap 21.4 ms — 1.84 periods, so
+  the normal jitter on this stack comes within 6% of the threshold without ever
+  crossing it.
+- 32 spinning threads on 16 cores, 15 runs: 0 late in 8 of them, 1–5 in 6, and
+  14 in one outlier. Worst gap seen 38.8 ms (3.3 periods). Ring underruns: 0 in
+  every run, loaded or not.
+- The callback's own work is 0.01–0.10 ms typical, 2.4 ms at worst, against the
+  11.61 ms period. So `fill` is never what makes the gap — the thread simply is
+  not scheduled. If priority goes anywhere it is the cpal callback thread; the
+  decoder thread still shows nothing.
+
+*The limit of this reading.* Neither counter can say whether a late callback was
+audible. The ring-underrun counter measures the decoder keeping up, not the
+device, and the lead resets across ALSA's own recovery. What is established is
+frequency and magnitude, not cost.
+
+To decide:
+- Is a handful of misses per 25 seconds, only under 2x core oversubscription and
+  never at idle, worth the RTKit plumbing? On these numbers the honest answer
+  looks like no — but that is a call to make, not one to assume.
 - Linux needs RTKit or `CAP_SYS_NICE`; what is the behaviour when the request
   is refused, and should that be visible or silent?
+- Windows/WASAPI and macOS are unmeasured; the instrument is portable, the
+  numbers above are not.
 
 ### Formats
 
