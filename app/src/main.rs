@@ -1367,6 +1367,14 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // Rebuild the output stream if the device dropped it (a PipeWire restart,
+        // a DAC unplugged). One atomic load while the stream is healthy. This
+        // runs every TICK during playback, and on the next event when idle —
+        // which includes the click or key that starts playback again.
+        if let Some(e) = self.engine.as_mut() {
+            e.poll_output();
+        }
+
         // Global media keys: drain any presses and run them on the transport.
         let hk_actions = self.hotkeys.as_ref().map(hotkeys::Hotkeys::poll);
         for action in hk_actions.into_iter().flatten() {

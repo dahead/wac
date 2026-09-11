@@ -16,6 +16,8 @@ pub enum AudioError {
     DefaultConfig(#[from] cpal::DefaultStreamConfigError),
     #[error("unsupported sample format: {0:?}")]
     UnsupportedFormat(cpal::SampleFormat),
+    #[error("output device returned in a different sample rate or channel count")]
+    DeviceFormatChanged,
     #[error("build stream: {0}")]
     BuildStream(#[from] cpal::BuildStreamError),
     #[error("play stream: {0}")]
@@ -36,10 +38,8 @@ pub struct DspInit {
 pub struct AudioEngine {
     tx: Sender<Command>,
     shared: Arc<Shared>,
-    /// The output device actually opened (`None` = system default).
-    active_device: Option<String>,
     // Kept alive for the engine's lifetime; dropping stops playback.
-    _output: Output,
+    output: Output,
     _decoder: JoinHandle<()>,
 }
 
@@ -60,7 +60,7 @@ impl AudioEngine {
     /// also used when the named device is gone).
     pub fn new(dsp_init: Vec<DspInit>, device: Option<&str>) -> Result<Self, AudioError> {
         // The Output stage opens the device and sizes the shared state to it.
-        let (output, shared, active_device) = Output::open(device)?;
+        let (output, shared, _active_device) = Output::open(device)?;
 
         let (tx, rx) = mpsc::channel();
         let decoder = {
@@ -75,8 +75,7 @@ impl AudioEngine {
         Ok(Self {
             tx,
             shared,
-            active_device,
-            _output: output,
+            output,
             _decoder: decoder,
         })
     }
@@ -87,7 +86,24 @@ impl AudioEngine {
     }
     /// The output device currently in use (`None` = system default).
     pub fn active_output_device(&self) -> Option<&str> {
-        self.active_device.as_deref()
+        self.output.active_device()
+    }
+
+    /// Rebuild the output stream if the device dropped it — a PipeWire or
+    /// PulseAudio restart, a DAC unplugged, a card suspended. Without this the
+    /// stream stays dead for the rest of the session and playback is silent.
+    ///
+    /// Call it from the UI tick: it costs one relaxed atomic load when the
+    /// stream is healthy, and retries with a backoff when it isn't.
+    pub fn poll_output(&mut self) {
+        self.output.recover();
+    }
+
+    /// Whether the output is unrecoverable — the device came back in a
+    /// different sample rate or channel count, which the running pipeline is
+    /// not built for. Recreating the engine is the only fix.
+    pub fn output_lost(&self) -> bool {
+        self.output.is_lost()
     }
 
     /// Load a track (prepared but paused).
@@ -238,6 +254,18 @@ impl AudioEngine {
     /// Current track duration in seconds (0.0 if unknown / no track).
     pub fn duration_secs(&self) -> f64 {
         self.shared.total_secs()
+    }
+
+    /// Output dropouts since launch: `(callbacks, silent frames)`. A callback
+    /// counts when the device asked for audio, playback was running, and the
+    /// ring could not supply a full period — so the device got silence instead.
+    /// Both stay at 0 on a healthy stream; a rising count means the decoder
+    /// isn't keeping up and `output_buffer_ms` is the first knob to try.
+    pub fn underruns(&self) -> (u64, u64) {
+        (
+            self.shared.underruns.load(RELAXED),
+            self.shared.underrun_frames.load(RELAXED),
+        )
     }
 
     /// Enable or bypass the equalizer.

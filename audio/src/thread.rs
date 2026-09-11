@@ -85,10 +85,10 @@ impl InputFeed {
                 return None;
             }
         };
-        let res = resample::Resampler::new(dec.sample_rate, out_rate, out_ch);
+        let res = resample::Resampler::new(dec.sample_rate, out_rate, out_ch, &dec.channel_roles);
         let (rg_track_db, rg_album_db) = (dec.rg_track_db, dec.rg_album_db);
         tracing::info!(path = %path.display(), rate = dec.sample_rate,
-            channels = dec.channels, secs = dec.total_secs,
+            channels = dec.channels, layout = ?dec.channel_roles, secs = dec.total_secs,
             rg_track_db = ?rg_track_db, rg_album_db = ?rg_album_db, "loaded track");
         Some(Self {
             dec,
@@ -135,7 +135,12 @@ impl InputFeed {
     /// Reset to play from `secs` (re-seek + fresh resampler + clear pending).
     fn restart_at(&mut self, secs: f64, out_rate: u32, out_ch: usize) {
         self.dec.seek(secs);
-        self.res = resample::Resampler::new(self.dec.sample_rate, out_rate, out_ch);
+        self.res = resample::Resampler::new(
+            self.dec.sample_rate,
+            out_rate,
+            out_ch,
+            &self.dec.channel_roles,
+        );
         self.pending.clear();
         self.eof = false;
     }
@@ -342,6 +347,11 @@ pub(crate) fn decoder_thread(rx: Receiver<Command>, shared: Arc<Shared>, dsp_ini
 
     // Throttle the bitrate readout (otherwise it updates every decoded packet).
     let mut next_kbps_at = Instant::now();
+    // Dropout reporting: the realtime callback only bumps atomics, so this
+    // thread turns them into log lines (rate-limited — a run of bad callbacks
+    // must not become a run of log writes).
+    let mut last_underruns = 0u64;
+    let mut next_underrun_log_at = Instant::now();
     // A command received by the blocking wait at the bottom of the loop, fed
     // back into the drain below so all commands run through one handler.
     let mut queued: Option<Command> = None;
@@ -493,6 +503,28 @@ pub(crate) fn decoder_thread(rx: Receiver<Command>, shared: Arc<Shared>, dsp_ini
             eq.set_gains(&gains);
         }
 
+        let now = Instant::now();
+
+        // Surface dropouts counted by the output callback.
+        let underruns = shared.underruns.load(RELAXED);
+        if underruns != last_underruns {
+            if now >= next_underrun_log_at {
+                tracing::warn!(
+                    total = underruns,
+                    since_last = underruns - last_underruns,
+                    silent_frames = shared.underrun_frames.load(RELAXED),
+                    buffer_ms = shared.buffer_frames.load(RELAXED) * 1000 / out_rate.max(1),
+                    "output underrun: the ring starved and the device got silence"
+                );
+                last_underruns = underruns;
+                next_underrun_log_at = now + Duration::from_secs(1);
+            }
+        } else {
+            // Quiet again: report the next burst immediately rather than
+            // swallowing it inside a stale rate-limit window.
+            next_underrun_log_at = now;
+        }
+
         // Finalize a pending fade-out once the master gain has rung down (or the
         // buffer underran, so it can't ring down any further).
         if pending != Pending::None
@@ -570,7 +602,6 @@ pub(crate) fn decoder_thread(rx: Receiver<Command>, shared: Arc<Shared>, dsp_ini
         // Throttled live-bitrate readout. During a crossfade the *incoming*
         // feed owns the timeline (publish_track flipped to it at fade start),
         // so read from it — the readout used to freeze for the fade's duration.
-        let now = Instant::now();
         if now >= next_kbps_at {
             let feed = if xfade.is_some() {
                 incoming.as_ref()

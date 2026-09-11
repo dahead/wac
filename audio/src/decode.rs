@@ -13,6 +13,8 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::{MetadataOptions, StandardTag};
 use symphonia::core::units::Time;
 
+use crate::channels::{ChannelRole, canonical_roles, roles_from};
+
 /// Errors from opening/decoding a file.
 #[derive(Debug, thiserror::Error)]
 pub enum DecodeError {
@@ -33,6 +35,10 @@ pub struct Decoder {
     pub sample_rate: u32,
     /// Source channel count.
     pub channels: usize,
+    /// What each source channel is, in decoded buffer order — taken from the
+    /// file's own channel mask where it has one. Drives the downmix, so that
+    /// folding 5.1 to stereo keeps the centre instead of dropping it.
+    pub channel_roles: Vec<ChannelRole>,
     /// Total duration in seconds (0.0 if unknown).
     pub total_secs: f64,
     /// Average bitrate in kbps (from file size / duration; 0 if unknown).
@@ -75,6 +81,13 @@ impl Decoder {
             .map(|c| c.count())
             .unwrap_or(2)
             .max(1);
+        // Prefer the file's own layout; a track with no channel set at all
+        // only tells us a count, so assume the canonical order for it.
+        let channel_roles = params
+            .channels
+            .as_ref()
+            .map(roles_from)
+            .unwrap_or_else(|| canonical_roles(channels));
         let total_secs = track
             .num_frames
             .map(|n| n as f64 / sample_rate as f64)
@@ -95,6 +108,7 @@ impl Decoder {
             track_id,
             sample_rate,
             channels,
+            channel_roles,
             total_secs,
             bitrate_kbps,
             live_kbps: bitrate_kbps as f32,

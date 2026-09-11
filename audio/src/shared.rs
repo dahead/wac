@@ -153,6 +153,12 @@ pub(crate) struct Shared {
     pub(crate) fade_out_pause_frames: AtomicU32,
     /// Frames emitted by the output callback (for the play position).
     pub(crate) played_frames: AtomicU64,
+    /// Output callbacks the ring could not fill while audio was flowing — real
+    /// dropouts. Bumped by the realtime callback, which does atomics only; the
+    /// controller thread polls these and does the (rate-limited) logging.
+    pub(crate) underruns: AtomicU64,
+    /// Frames of silence emitted because the ring was starved.
+    pub(crate) underrun_frames: AtomicU64,
     /// Incremented each time the decoder flows gaplessly into the queued track,
     /// so the UI can sync the playlist's current index.
     pub(crate) advance_count: AtomicU64,
@@ -207,6 +213,8 @@ impl Shared {
             fade_out_stop_frames: AtomicU32::new(0),
             fade_out_pause_frames: AtomicU32::new(0),
             played_frames: AtomicU64::new(0),
+            underruns: AtomicU64::new(0),
+            underrun_frames: AtomicU64::new(0),
             advance_count: AtomicU64::new(0),
             total_bits: AtomicU64::new(0),
             // Sized for ~4 s at the output format: comfortably above the largest

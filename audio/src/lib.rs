@@ -8,6 +8,7 @@
 //! [`AudioEngine`] lives on the UI thread and sends [`Command`]s to the decoder
 //! thread; volume is a lock-free atomic read directly by the output callback.
 
+mod channels;
 mod decode;
 mod engine;
 mod eq;
