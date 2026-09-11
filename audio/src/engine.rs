@@ -327,6 +327,17 @@ impl AudioEngine {
     pub fn clip_guard(&self) -> bool {
         self.shared.clip_guard.load(RELAXED)
     }
+    /// Enable or bypass TPDF dither on the integer output path. On by default.
+    /// It does nothing at all unless the device negotiated an integer sample
+    /// format — the `sample_format` field of the "output stage opened" log line
+    /// says which one it got.
+    pub fn set_dither(&self, on: bool) {
+        self.shared.dither.store(on, RELAXED);
+    }
+    /// Whether dither is enabled.
+    pub fn dither(&self) -> bool {
+        self.shared.dither.load(RELAXED)
+    }
     /// Clipping since launch: `(frames clamped, peak as a multiple of full
     /// scale)`. A peak of 1.4 means the loudest sample was 40% past full scale —
     /// take that much back out of the EQ preamp or ReplayGain preamp.

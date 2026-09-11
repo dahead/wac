@@ -192,6 +192,12 @@ pub(crate) struct Shared {
     /// downstream clips it anyway — worse, and out of our hands. Off = the
     /// samples reach the device exactly as produced.
     pub(crate) clip_guard: AtomicBool,
+    /// Whether the output stage adds TPDF dither before quantizing to an
+    /// integer sample format. On by default, and inert on a float device (the
+    /// usual case here: PipeWire negotiates F32, an ALSA hardware device opened
+    /// by name does not). Off = plain rounding, which is quieter by 4.77 dB and
+    /// distorts instead of hissing on anything near the LSB.
+    pub(crate) dither: AtomicBool,
     /// Frames in which the guard clamped at least one sample. Bumped by the
     /// realtime callback (atomics only); the controller does the logging.
     pub(crate) clipped_frames: AtomicU64,
@@ -262,6 +268,7 @@ impl Shared {
             callback_period_us: AtomicU64::new(0),
             callback_lead_min_us: AtomicU64::new(u64::MAX),
             clip_guard: AtomicBool::new(true),
+            dither: AtomicBool::new(true),
             clipped_frames: AtomicU64::new(0),
             clip_peak_bits: AtomicU32::new(0.0f32.to_bits()),
             advance_count: AtomicU64::new(0),

@@ -33,6 +33,7 @@ impl App {
                 .as_ref()
                 .map_or(0.0, AudioEngine::replaygain_preamp),
             clip_guard: self.engine.as_ref().is_some_and(AudioEngine::clip_guard),
+            dither: self.engine.as_ref().is_some_and(AudioEngine::dither),
             shuffle: self.shuffle,
             repeat: self.repeat,
             viz,
@@ -125,6 +126,12 @@ impl App {
             A::ToggleClipGuard => {
                 if let Some(e) = &self.engine {
                     e.set_clip_guard(!e.clip_guard());
+                }
+                self.redraw_settings();
+            }
+            A::ToggleDither => {
+                if let Some(e) = &self.engine {
+                    e.set_dither(!e.dither());
                 }
                 self.redraw_settings();
             }

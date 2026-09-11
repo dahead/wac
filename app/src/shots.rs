@@ -358,6 +358,7 @@ pub(crate) fn save_settings_screenshot(skin: &Skin, path: &std::path::Path) {
         replaygain: "TRACK",
         replaygain_preamp: 0.0,
         clip_guard: true,
+        dither: true,
         shuffle: true,
         repeat: false,
         viz: "SPECTRUM",

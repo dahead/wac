@@ -37,6 +37,9 @@ pub struct Config {
     /// Clamp the output to [-1, 1] before it reaches the device. On by default;
     /// off passes the samples through exactly as produced.
     pub clip_guard: bool,
+    /// Add TPDF dither before quantizing to an integer sample format. On by
+    /// default, and silent on a device that takes floats (most of them).
+    pub dither: bool,
     /// Crossfade length between tracks in seconds (0 = disabled ⇒ gapless).
     pub crossfade_secs: f64,
     /// Manual-skip crossfade length in seconds (0 = hard-cut + fade-in),
@@ -119,6 +122,7 @@ impl Default for Config {
             replaygain_mode: 0,
             replaygain_preamp: 0.0,
             clip_guard: true,
+            dither: true,
             crossfade_secs: 2.0,
             crossfade_manual_secs: 0.0,
             output_buffer_ms: 500,
@@ -230,6 +234,7 @@ mod tests {
             replaygain_mode: 2,
             replaygain_preamp: -3.0,
             clip_guard: false,
+            dither: false,
             crossfade_secs: 3.5,
             crossfade_manual_secs: 1.5,
             output_buffer_ms: 750,
@@ -282,6 +287,7 @@ mod tests {
             !back.clip_guard,
             "an off clip guard must survive the round trip"
         );
+        assert!(!back.dither, "an off dither must survive the round trip");
         assert_eq!(back.crossfade_secs, 3.5);
         assert_eq!(back.crossfade_manual_secs, 1.5);
         assert_eq!(back.output_buffer_ms, 750);

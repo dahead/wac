@@ -42,6 +42,10 @@ More screenshots (all windows, both bundled skins, MilkDrop): [`SCREENSHOTS.md`]
   ReplayGain setting cannot hand the audio server an out-of-range signal. On by default
   (**CLIP GUARD** in the settings panel); when it engages it logs how far past full scale the
   signal went.
+- **Dither.** TPDF dither before the conversion to an integer sample format, so quiet passages
+  come out as a faint hiss instead of quantization distortion and detail below the last bit
+  survives at all. On by default (**DITHER** in the settings panel); it does nothing on a device
+  that takes floats, which most do.
 - **Visualizer.** A spectrum analyzer (with peak-hold) and an oscilloscope, colored from the
   skin's palette. Click the display to cycle Spectrum → Scope → Off.
 - **AVS visualizer.** A pure-Rust reimplementation of Nullsoft AVS 2.81d in a separate window:

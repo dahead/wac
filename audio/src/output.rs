@@ -308,25 +308,82 @@ fn start_stream(
 /// cast saturates either way, so full scale lands on the end stop rather than
 /// wrapping — with the clip guard off, that is the only thing bounding it.
 trait OutSample: cpal::SizedSample + Send + 'static {
+    /// One quantization step in the mixer's `f32` units — the amplitude the
+    /// dither spans. `0.0` means nothing is quantized on the way out, which is
+    /// what switches dithering off for a float device.
+    const LSB: f32;
     fn from_f32(v: f32) -> Self;
 }
 
 impl OutSample for f32 {
+    const LSB: f32 = 0.0;
     fn from_f32(v: f32) -> Self {
         v
     }
 }
 
 impl OutSample for i16 {
+    const LSB: f32 = 1.0 / 32_768.0;
     fn from_f32(v: f32) -> Self {
         (v * 32_768.0).round().clamp(-32_768.0, 32_767.0) as i16
     }
 }
 
 impl OutSample for u16 {
+    const LSB: f32 = <i16 as OutSample>::LSB;
     fn from_f32(v: f32) -> Self {
         // Same value, shifted to unsigned mid-scale.
         (i32::from(i16::from_f32(v)) + 32_768) as u16
+    }
+}
+
+/// TPDF dither for the integer output path: one triangular value per sample,
+/// spanning ±1 LSB, added immediately before the rounding in [`OutSample`].
+///
+/// Rounding alone leaves an error that is a *function of* the signal, not noise:
+/// on a quiet passage it becomes harmonic distortion, and below half an LSB the
+/// signal quantizes to a flat zero and simply disappears. A triangular random
+/// value makes that error independent of the signal — distortion becomes a
+/// steady, tuneless hiss, and detail below the LSB survives as a modulation of
+/// it. The cost is real and is the reason this is a preference: total noise
+/// rises 4.77 dB (error power q²/12 → q²/4), from -95.3 dBFS to -90.5 dBFS at
+/// 16 bits.
+///
+/// Triangular rather than one uniform value (RPDF): RPDF already decorrelates
+/// the error, but leaves its *power* varying with the signal, so the noise floor
+/// audibly breathes under a fade. TPDF is the cheapest distribution that fixes
+/// both, and it is what every mastering chain uses.
+///
+/// Two xorshift32 streams, differenced: each is uniform over [0, 1), so the
+/// difference is triangular over (-1, 1) with zero mean and no extra constant.
+/// Seeds are fixed, not clock-derived — the noise is inaudible either way and a
+/// reproducible sequence is what lets [`crate::dither_response`] measure it.
+struct Tpdf {
+    a: u32,
+    b: u32,
+}
+
+impl Tpdf {
+    const fn new() -> Self {
+        // Any non-zero pair; xorshift32 is dead at zero.
+        Self {
+            a: 0x2545_f491,
+            b: 0x9e37_79b9,
+        }
+    }
+
+    /// One triangular sample over (-1, 1).
+    fn next(&mut self) -> f32 {
+        Self::uniform(&mut self.a) - Self::uniform(&mut self.b)
+    }
+
+    /// xorshift32, mapped to [0, 1) from the top 24 bits — the ones an `f32`
+    /// can hold exactly, and the ones this generator has the best of.
+    fn uniform(s: &mut u32) -> f32 {
+        *s ^= *s << 13;
+        *s ^= *s >> 17;
+        *s ^= *s << 5;
+        (*s >> 8) as f32 * (1.0 / 16_777_216.0)
     }
 }
 
@@ -341,6 +398,10 @@ fn build_stream<T: OutSample>(
     // Reused per-callback f32 staging buffer the ring is drained into. Grows to
     // the device's period size on the first callback, then never reallocates.
     let mut staging: Vec<f32> = Vec::new();
+    // Dither state, per stream: a fresh sequence after a device recovery is as
+    // good as a continued one, and keeping it out of `Shared` keeps it off the
+    // atomics the realtime thread already touches.
+    let mut dither = Tpdf::new();
     // Late-callback instrument state: when the previous callback started and
     // how many frames it delivered. Per stream, so a recovery starts a fresh
     // measurement instead of counting the reopen gap as a missed deadline.
@@ -357,7 +418,7 @@ fn build_stream<T: OutSample>(
                 entry,
                 ts.playback.duration_since(&ts.callback),
             );
-            fill(data, &shared, channels, &mut staging);
+            fill(data, &shared, channels, &mut staging, &mut dither);
             shared
                 .callback_work_peak_us
                 .fetch_max(entry.elapsed().as_micros() as u64, RELAXED);
@@ -427,7 +488,13 @@ fn note_callback(
 }
 
 /// Output callback: emit gain-scaled samples while playing, else silence.
-fn fill<T: OutSample>(data: &mut [T], shared: &Shared, channels: usize, staging: &mut Vec<f32>) {
+fn fill<T: OutSample>(
+    data: &mut [T],
+    shared: &Shared,
+    channels: usize,
+    staging: &mut Vec<f32>,
+    dither: &mut Tpdf,
+) {
     let silence = T::from_f32(0.0);
     let mut written = 0;
 
@@ -444,6 +511,11 @@ fn fill<T: OutSample>(data: &mut [T], shared: &Shared, channels: usize, staging:
         // and its counters accumulated locally — the realtime thread touches the
         // atomics once at the end, not once per clamped sample.
         let guard = shared.clip_guard.load(RELAXED);
+        // Dither: read once per callback like the guard, and only where there
+        // is a quantizer to dither — `LSB` is zero on a float device, so this
+        // is a compile-time false on the f32 stream and the branch below folds
+        // away with it.
+        let dithering = T::LSB > 0.0 && shared.dither.load(RELAXED);
         let mut clipped_frames = 0u64;
         let mut clip_peak = 0.0f32;
         staging.resize(data.len(), 0.0);
@@ -474,10 +546,18 @@ fn fill<T: OutSample>(data: &mut [T], shared: &Shared, channels: usize, staging:
                     frame_clipped = true;
                     v = v.clamp(-1.0, 1.0);
                 }
-                data[base + c] = T::from_f32(v);
+                // Dither last, after the guard: it is the quantizer's input
+                // that has to be randomized, and ±1 LSB past full scale is
+                // what `from_f32` saturates for.
+                data[base + c] = T::from_f32(if dithering {
+                    v + dither.next() * T::LSB
+                } else {
+                    v
+                });
                 // Tap left/right for the stereo visualizer; mono output (1ch)
-                // feeds both channels the same value. Post-clamp, so the
-                // visualizer shows what the device actually got.
+                // feeds both channels the same value. Post-clamp and
+                // pre-dither — the tap shows the signal, not the LSB of hiss
+                // sitting under it.
                 match c {
                     0 => {
                         frame_l = v;
@@ -533,7 +613,7 @@ fn fill<T: OutSample>(data: &mut [T], shared: &Shared, channels: usize, staging:
 
 #[cfg(test)]
 mod tests {
-    use super::{LATE_FACTOR, OutSample, fill, note_callback};
+    use super::{LATE_FACTOR, OutSample, Tpdf, fill, note_callback};
     use crate::shared::{RELAXED, Shared};
     use std::time::{Duration, Instant};
 
@@ -556,7 +636,7 @@ mod tests {
         let s = playing();
         let mut data = [1.0f32; 8]; // 4 stereo frames the ring cannot supply
         let mut staging = Vec::new();
-        fill(&mut data, &s, 2, &mut staging);
+        fill(&mut data, &s, 2, &mut staging, &mut Tpdf::new());
         assert_eq!(s.underruns.load(RELAXED), 1);
         assert_eq!(s.underrun_frames.load(RELAXED), 4);
         assert_eq!(data, [0.0; 8], "a starved callback must emit silence");
@@ -568,7 +648,7 @@ mod tests {
         s.buffer.push(&[0.5; 4]); // 2 of the 4 requested frames
         let mut data = [0.0f32; 8];
         let mut staging = Vec::new();
-        fill(&mut data, &s, 2, &mut staging);
+        fill(&mut data, &s, 2, &mut staging, &mut Tpdf::new());
         assert_eq!(s.underruns.load(RELAXED), 1);
         assert_eq!(s.underrun_frames.load(RELAXED), 2);
         assert_eq!(&data[..4], &[0.5; 4], "the frames that arrived still play");
@@ -581,7 +661,7 @@ mod tests {
         s.buffer.push(&[0.25; 8]);
         let mut data = [0.0f32; 8];
         let mut staging = Vec::new();
-        fill(&mut data, &s, 2, &mut staging);
+        fill(&mut data, &s, 2, &mut staging, &mut Tpdf::new());
         assert_eq!(s.underruns.load(RELAXED), 0);
         assert_eq!(s.underrun_frames.load(RELAXED), 0);
     }
@@ -592,7 +672,7 @@ mod tests {
         s.decode_done.store(true, RELAXED); // decoded to EOF, nothing queued
         let mut data = [0.0f32; 8];
         let mut staging = Vec::new();
-        fill(&mut data, &s, 2, &mut staging);
+        fill(&mut data, &s, 2, &mut staging, &mut Tpdf::new());
         assert_eq!(s.underruns.load(RELAXED), 0);
     }
 
@@ -602,7 +682,7 @@ mod tests {
         s.played_frames.store(0, RELAXED); // Play sent, controller not there yet
         let mut data = [0.0f32; 8];
         let mut staging = Vec::new();
-        fill(&mut data, &s, 2, &mut staging);
+        fill(&mut data, &s, 2, &mut staging, &mut Tpdf::new());
         assert_eq!(s.underruns.load(RELAXED), 0);
     }
 
@@ -615,7 +695,7 @@ mod tests {
         s.buffer.push(&[2.0, -3.0, 0.5, -0.5]); // 2 stereo frames, first too hot
         let mut data = [0.0f32; 4];
         let mut staging = Vec::new();
-        fill(&mut data, &s, 2, &mut staging);
+        fill(&mut data, &s, 2, &mut staging, &mut Tpdf::new());
         assert_eq!(data, [1.0, -1.0, 0.5, -0.5]);
         assert_eq!(
             s.clipped_frames.load(RELAXED),
@@ -631,7 +711,7 @@ mod tests {
         s.buffer.push(&[1.0, -1.0, 0.25, -0.25]);
         let mut data = [0.0f32; 4];
         let mut staging = Vec::new();
-        fill(&mut data, &s, 2, &mut staging);
+        fill(&mut data, &s, 2, &mut staging, &mut Tpdf::new());
         assert_eq!(data, [1.0, -1.0, 0.25, -0.25]);
         assert_eq!(s.clipped_frames.load(RELAXED), 0);
     }
@@ -643,7 +723,7 @@ mod tests {
         s.buffer.push(&[2.0, -3.0]);
         let mut data = [0.0f32; 2];
         let mut staging = Vec::new();
-        fill(&mut data, &s, 2, &mut staging);
+        fill(&mut data, &s, 2, &mut staging, &mut Tpdf::new());
         assert_eq!(data, [2.0, -3.0], "off means the samples pass through");
         assert_eq!(s.clipped_frames.load(RELAXED), 0);
     }
@@ -654,7 +734,7 @@ mod tests {
         s.buffer.push(&[4.0, -4.0]);
         let mut data = [0.0f32; 2];
         let mut staging = Vec::new();
-        fill(&mut data, &s, 2, &mut staging);
+        fill(&mut data, &s, 2, &mut staging, &mut Tpdf::new());
         let (mut l, mut r) = (Vec::new(), Vec::new());
         s.viz.latest_stereo(1, &mut l, &mut r);
         assert_eq!(
@@ -898,8 +978,12 @@ mod tests {
         s.active.store(false, RELAXED);
         let mut data = [1.0f32; 8];
         let mut staging = Vec::new();
-        fill(&mut data, &s, 2, &mut staging);
+        fill(&mut data, &s, 2, &mut staging, &mut Tpdf::new());
         assert_eq!(s.underruns.load(RELAXED), 0);
         assert_eq!(data, [0.0; 8], "a paused stream still emits silence");
     }
 }
+
+#[cfg(test)]
+#[path = "dither_response.rs"]
+mod dither_response;

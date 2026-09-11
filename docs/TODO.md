@@ -124,35 +124,38 @@ To work out:
 ## Audio output: the rest of the review
 
 A read-through of the output path (`audio/src/{output,resample,decode,thread,
-eq,shared}.rs`). Ten pieces of it are built: dropout counting, the 5.1 downmix
-and reopening a stream the device dropped in `860dc0f`; the clip guard; the
-three cost items — the resampler kernel, the buffer plumbing and the
-controller's poll interval; and integer rounding, the mono mapping and the Opus
-decoder. What the measurements said is recorded in `bench_*`
-(`cargo test --release -p audio -- --ignored --nocapture bench`).
+eq,shared}.rs`). Eleven pieces of it are built: dropout counting, the 5.1
+downmix and reopening a stream the device dropped in `860dc0f`; the clip guard;
+the three cost items — the resampler kernel, the buffer plumbing and the
+controller's poll interval; and integer rounding with TPDF dither, the mono
+mapping and the Opus decoder. What the measurements said is recorded in `bench_*`
+(`cargo test --release -p audio -- --ignored --nocapture bench`) and, for the
+quantizer, in `dither_response`.
 
-The six below are what is left — two of them the unbuilt half of an item that is
-otherwise done. Grouped by what they affect, not by priority.
+The five below are what is left — one of them the unbuilt half of an item that
+is otherwise done. Grouped by what they affect, not by priority.
 
 (The earlier count of "twelve items, seven done, five below" never added up: it
 listed seven.)
 
 ### Quality
 
-**No dither on integer output.** Half of this item is built: the conversion now
-rounds to nearest (`audio/src/output.rs`, `OutSample`) instead of `dasp`'s
-`(s * 32768.0) as i16`, which rounded toward zero and biased every integer
-sample half an LSB towards silence. What is left is the quantization noise
-itself, and it is still only reached when the device negotiates I16/U16 — on
-PipeWire here it negotiates F32, so this may never fire in practice.
+**Integer formats past 16 bits never open.** `start_stream` handles F32, I16 and
+U16 and returns `AudioError::UnsupportedFormat` for anything else — so choosing
+an ALSA hardware device by name fails outright on this machine, where every HDA
+output (the analog jack, all three HDMIs) negotiates I32 and only the USB DAC
+comes up I16. Found while checking whether the integer path was reachable at
+all, by enumerating `default_output_config()` across `cpal::default_host()`.
 
 To work out:
-- Is it reachable at all on the platforms that matter? Check what
-  `"output stage opened"` logs on Windows/WASAPI and on macOS before building
-  anything.
-- TPDF dither is the standard answer, but it adds a noise floor that is worse
-  than the truncation error on material that never goes near the LSBs.
-  Conditional on bit depth?
+- I32 and I24 are one `OutSample` impl each, and `LSB` already tells the dither
+  what one step is worth — at 24 bits that is -139 dBFS, so the honest answer
+  is probably to open the format and leave dither to the 16-bit path alone.
+- cpal's I24 is a packed three-byte type; check what the ALSA backend hands the
+  callback before assuming the `SizedSample` impl lines up with it.
+- Is the whole thing moot? Opening a hardware device directly takes the card
+  away from PipeWire — the same "bit-perfect output" question the device-rate
+  item below turns on. Both want one answer.
 
 **The device rate is inherited, never chosen.** `audio/src/output.rs:118` takes
 `default_output_config()`, so every 44.1 kHz file is resampled to whatever the
