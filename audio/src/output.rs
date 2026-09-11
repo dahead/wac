@@ -64,8 +64,12 @@ pub(crate) struct Output {
     /// Reopening resolves it again the same way the first open did, so a device
     /// that comes back is picked up again.
     want: Option<String>,
-    /// The device actually open (`None` = system default).
+    /// The device actually open, as its id (`None` = system default).
     active: Option<String>,
+    /// The hardware description of that device, for the UI. Read off the open
+    /// device rather than looked up, so it costs nothing and is right even for
+    /// a device the picker is not currently listing.
+    active_hardware: Option<String>,
     /// Earliest next reopen attempt, and the current backoff.
     retry_at: Instant,
     backoff: Duration,
@@ -88,46 +92,42 @@ const PREFERRED: [cpal::SampleFormat; 3] = [
     cpal::SampleFormat::U16,
 ];
 
-/// Names of the available output devices (for the device-selection UI).
+/// One output the picker can offer.
 ///
-/// Two filters, both of which remove entries that could never have worked:
-///
-/// * A device whose format cannot be opened is not offered. ALSA enumerates its
-///   plugin stubs — the rate converters, the up/downmixers, OSS, the card-level
-///   entries with no subdevice — and none of them can be opened at all.
-/// * A name is offered once. [`resolve_device`] resolves a name to the *first*
-///   device that carries it, so the ninth "UAC3556B, USB Audio" in the list was
-///   never reachable; showing it eleven times only made the list unusable.
-///
-/// Measured here 2026-09-11 (the `output_devices` report in this module's
-/// tests): the host enumerates 22 distinct names, of which 15 could not be
-/// opened — 10 stubs, and 5 devices whose default format [`choose_config`] now
-/// works around. 12 are offered now against 7 that worked before.
-pub(crate) fn output_device_names() -> Vec<String> {
-    let mut cache = DEVICE_LIST.lock().unwrap();
-    if let Some((at, names)) = cache.as_ref()
-        && at.elapsed() < DEVICE_LIST_TTL
-    {
-        return names.clone();
-    }
-    let names = enumerate_output_devices();
-    *cache = Some((Instant::now(), names.clone()));
-    names
+/// The `id` is the host's own identity for the device — on ALSA the PCM name
+/// (`hw:CARD=2,DEV=0`, `sysdefault:CARD=UAC3556B`), which is what
+/// [`resolve_device`] matches and what the config stores. The `description` is
+/// the human string for the hardware behind it, and is **not** unique: one USB
+/// DAC here answers to nine PCMs under a single description.
+#[derive(Debug, Clone)]
+pub struct OutputDevice {
+    pub id: String,
+    pub description: String,
 }
 
-/// How long one enumeration is reused.
+/// The available output devices (for the device-selection UI).
 ///
-/// Deciding what to offer means opening every device, which costs ~33 ms here
-/// and makes ALSA write its own complaints about the plugin devices it cannot
-/// open straight to stderr — and cycling the OUTPUT row asks for the list on
-/// every single click. Short enough that a device plugged in mid-session turns
-/// up on the next pass through the list.
-const DEVICE_LIST_TTL: Duration = Duration::from_secs(5);
-
-static DEVICE_LIST: std::sync::Mutex<Option<(Instant, Vec<String>)>> = std::sync::Mutex::new(None);
-
-/// The enumeration itself, behind the cache above.
-fn enumerate_output_devices() -> Vec<String> {
+/// Every PCM the host reports, listed separately, because they are not
+/// interchangeable: `hw:CARD=2,DEV=0` is the USB DAC itself, and
+/// `sysdefault:CARD=UAC3556B` is ALSA's conversion layer in front of the same
+/// hardware. Selecting by description could only ever reach whichever came
+/// first — which for that DAC and for the analog output is the conversion
+/// layer, so the hardware was unreachable.
+///
+/// Nothing is filtered, and that is a decision with a reason. Offering only
+/// what opens sounds better and is worse: ALSA returns the same error for a
+/// device that cannot exist and one that is simply busy, and cpal folds both
+/// into `DeviceNotAvailable`. Measured here 2026-09-11 — with PipeWire playing
+/// through the USB DAC, all eleven of its PCMs reported unopenable, so a filter
+/// would have removed a working device from the picker mid-song. A stub that
+/// fails on selection costs a click; hardware that vanishes costs the device.
+///
+/// It also means this opens nothing, so it is cheap and quiet — probing every
+/// PCM cost ~33 ms and made ALSA write its own complaints to stderr.
+///
+/// The `output_devices` report in this module's tests shows what each one would
+/// open as.
+pub(crate) fn output_devices() -> Vec<OutputDevice> {
     let host = cpal::default_host();
     let devs = match host.output_devices() {
         Ok(devs) => devs,
@@ -136,29 +136,16 @@ fn enumerate_output_devices() -> Vec<String> {
             return Vec::new();
         }
     };
-    let mut seen: Vec<String> = Vec::new();
-    let mut usable: Vec<String> = Vec::new();
-    for d in devs {
-        let Ok(desc) = d.description() else { continue };
-        let name = desc.name().to_string();
-        // Every name is judged on its first device and no other, because that
-        // is the only one selecting the name can ever open.
-        if seen.contains(&name) {
-            continue;
-        }
-        seen.push(name.clone());
-        if choose_config(&d).is_ok() {
-            usable.push(name);
-        }
-    }
-    if usable.len() < seen.len() {
-        tracing::debug!(
-            offered = usable.len(),
-            enumerated = seen.len(),
-            "output devices that cannot be opened are not offered"
-        );
-    }
-    usable
+    devs.filter_map(|d| {
+        let (Some(id), Ok(desc)) = (device_id(&d), d.description()) else {
+            return None;
+        };
+        Some(OutputDevice {
+            id,
+            description: desc.name().to_string(),
+        })
+    })
+    .collect()
 }
 
 /// Pick a stream config this stage can actually build.
@@ -189,7 +176,6 @@ fn choose_config(
     .ok_or(AudioError::UnsupportedFormat(default.sample_format()))?;
     Ok((picked, Some(default.sample_format())))
 }
-
 /// The choice itself, over what the device reported. Separate from
 /// [`choose_config`] because a `cpal::Device` cannot be conjured in a test and
 /// a list of ranges can.
@@ -213,25 +199,50 @@ fn pick_supported(
         .map(|(_, cfg)| cfg)
 }
 
+/// The human description of a device's hardware. Free: cpal reads it from the
+/// enumeration, without opening anything.
+fn describe(device: &cpal::Device) -> Option<String> {
+    device.description().ok().map(|d| d.name().to_string())
+}
+
+/// cpal's stable identity for a device, as the string the config stores.
+fn device_id(device: &cpal::Device) -> Option<String> {
+    device.id().ok().map(|id| id.to_string())
+}
+
 /// Resolve the output device to open: `want` by name, else the system default.
 /// Returns the device and the name actually opened (`None` = system default).
 fn resolve_device(want: Option<&str>) -> Result<(cpal::Device, Option<String>), AudioError> {
     let host = cpal::default_host();
-    if let Some(name) = want {
-        let found = host.output_devices().ok().and_then(|mut ds| {
-            ds.find(|d| {
-                d.description()
-                    .ok()
-                    .map(|desc| desc.name().to_string())
-                    .as_deref()
-                    == Some(name)
-            })
-        });
+    if let Some(want) = want {
+        // cpal's own stable identity, `host:device` — on ALSA the PCM name,
+        // e.g. `alsa:hw:CARD=2,DEV=0`. This is what the config stores.
+        let found = want
+            .parse::<cpal::DeviceId>()
+            .ok()
+            .and_then(|id| host.device_by_id(&id))
+            // A config written before devices were keyed on the id holds a
+            // description instead. Resolve that the old way — first match, as
+            // it always was — so the setting survives the change.
+            .or_else(|| {
+                host.output_devices().ok().and_then(|mut ds| {
+                    ds.find(|d| {
+                        d.description()
+                            .ok()
+                            .map(|desc| desc.name().to_string())
+                            .as_deref()
+                            == Some(want)
+                    })
+                })
+            });
         if let Some(d) = found {
-            return Ok((d, Some(name.to_string())));
+            // Answer with the id however it was found, so a description in the
+            // config is migrated the first time the device is opened.
+            let id = device_id(&d).unwrap_or_else(|| want.to_string());
+            return Ok((d, Some(id)));
         }
         tracing::warn!(
-            device = name,
+            device = want,
             "requested output device not found; using default"
         );
     }
@@ -250,6 +261,7 @@ impl Output {
         want: Option<&str>,
     ) -> Result<(Self, Arc<Shared>, Option<String>), AudioError> {
         let (device, active) = resolve_device(want)?;
+        let hardware = describe(&device);
         let (supported, rejected) = choose_config(&device)?;
         if let Some(f) = rejected {
             tracing::info!(
@@ -279,6 +291,7 @@ impl Output {
                 shared: shared.clone(),
                 want: want.map(str::to_string),
                 active: active.clone(),
+                active_hardware: hardware,
                 retry_at: Instant::now(),
                 backoff: RETRY_MIN,
                 last_played: 0,
@@ -294,6 +307,11 @@ impl Output {
     /// recovery, if the configured device was gone and the default stood in.
     pub(crate) fn active_device(&self) -> Option<&str> {
         self.active.as_deref()
+    }
+
+    /// The hardware behind the open device, for the UI.
+    pub(crate) fn active_hardware(&self) -> Option<&str> {
+        self.active_hardware.as_deref()
     }
 
     /// Whether the output is gone for good — the device returned in a format
@@ -406,6 +424,7 @@ impl Output {
             self.failed.clone(),
         )?;
         self.stream = Some(stream);
+        self.active_hardware = describe(&device);
         self.active = active;
         Ok(())
     }
@@ -1009,7 +1028,7 @@ mod tests {
     }
 
     /// What this host offers and what the output stage makes of it — the report
-    /// the numbers on [`output_device_names`] and [`choose_config`] came from,
+    /// the numbers on [`output_devices`] and [`choose_config`] came from,
     /// and the way to re-read them on another machine:
     ///
     /// ```text
@@ -1026,19 +1045,18 @@ mod tests {
         use cpal::traits::{DeviceTrait, HostTrait};
 
         let host = cpal::default_host();
-        let mut seen: Vec<String> = Vec::new();
+        let mut enumerated = 0usize;
         println!("\n=== output devices, as this stage resolves them ===");
         println!(
-            "{:<46}{:>6}{:>9}{:>9}",
-            "name", "dupes", "default", "opened"
+            "{:<32}{:<32}{:>9}{:>13}",
+            "id", "hardware", "default", "opened"
         );
         for d in host.output_devices().unwrap() {
-            let Ok(desc) = d.description() else { continue };
-            let name = desc.name().to_string();
-            if seen.contains(&name) {
+            let (Some(id), Ok(desc)) = (super::device_id(&d), d.description()) else {
                 continue;
-            }
-            seen.push(name.clone());
+            };
+            enumerated += 1;
+            let name = desc.name().to_string();
             let (default, opened) = match super::choose_config(&d) {
                 Ok((cfg, Some(was))) => (format!("{was:?}"), format!("{:?}", cfg.sample_format())),
                 Ok((cfg, None)) => {
@@ -1048,29 +1066,21 @@ mod tests {
                 Err(_) => ("-".to_string(), "not offered".to_string()),
             };
             println!(
-                "{:<46}{:>6}{default:>9}{opened:>9}",
-                &name[..name.len().min(46)],
-                ""
+                "{:<32}{:<32}{default:>9}{opened:>13}",
+                &id[..id.len().min(32)],
+                &name[..name.len().min(32)]
             );
         }
         let t = Instant::now();
-        let offered = super::enumerate_output_devices();
-        let cold = t.elapsed();
-        let t = Instant::now();
-        super::output_device_names();
-        let first = t.elapsed();
-        let t = Instant::now();
-        super::output_device_names();
-        let cached = t.elapsed();
-        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+        let offered = super::output_devices();
+        let listed = t.elapsed();
         println!(
-            "\n{} of {} names offered; enumerating them takes {:.1} ms \
-             ({:.1} ms uncached, {:.3} ms from the cache)",
+            "\n{} PCMs listed of {enumerated} the host reports, in {:.2} ms. \
+             Anything above that says \"not offered\" is either a stub that \
+             never opens or a device something else is holding — ALSA returns \
+             the same error for both, which is why none of them is hidden.",
             offered.len(),
-            seen.len(),
-            ms(cold),
-            ms(first),
-            ms(cached),
+            listed.as_secs_f64() * 1000.0,
         );
     }
 

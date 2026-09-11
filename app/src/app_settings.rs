@@ -24,6 +24,8 @@ impl App {
             2 => "ALBUM",
             _ => "OFF",
         };
+        // The picker lists PCM ids; the row under it names the hardware that id
+        // reaches, straight from the open device.
         let ui = settings_window::Ui {
             volume: self.engine.as_ref().map_or(1.0, AudioEngine::volume),
             eq_on: self.engine.as_ref().is_some_and(AudioEngine::eq_enabled),
@@ -69,6 +71,11 @@ impl App {
                 .as_ref()
                 .and_then(AudioEngine::active_output_device)
                 .unwrap_or("DEFAULT"),
+            output_hardware: self
+                .engine
+                .as_ref()
+                .and_then(AudioEngine::active_output_hardware)
+                .unwrap_or("SYSTEM DEFAULT"),
             title_format: crate::tracks::title_format_name(crate::tracks::title_format()),
             window_snap: self.window_snap,
             enqueue_by_default: self.enqueue_by_default,
@@ -202,19 +209,26 @@ impl App {
                 }
                 self.redraw_settings();
             }
-            A::CycleOutput => {
-                // Cycle through [system default] + available devices, wrapping.
-                let names = AudioEngine::output_device_names();
+            A::OutputPrev | A::OutputNext => {
+                // Step through [system default] + every openable PCM, wrapping.
+                // Both directions, because the list runs to a few dozen entries
+                // on a machine with several cards and one-way cycling through
+                // that to reach the entry above is unusable.
+                let ids = AudioEngine::output_devices();
                 let cur = self
                     .engine
                     .as_ref()
                     .and_then(AudioEngine::active_output_device)
                     .map(str::to_string);
-                // Build the option list: None (default) then each device name.
                 let mut opts: Vec<Option<String>> = vec![None];
-                opts.extend(names.into_iter().map(Some));
+                opts.extend(ids.into_iter().map(|d| Some(d.id)));
                 let idx = opts.iter().position(|o| *o == cur).unwrap_or(0);
-                let next = opts[(idx + 1) % opts.len()].clone();
+                let step = if matches!(action, A::OutputNext) {
+                    1
+                } else {
+                    opts.len() - 1
+                };
+                let next = opts[(idx + step) % opts.len()].clone();
                 self.set_output_device(next);
                 self.redraw_settings();
             }

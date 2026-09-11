@@ -372,6 +372,7 @@ pub(crate) fn save_settings_screenshot(skin: &Skin, path: &std::path::Path) {
         fade_out_pause_secs: 0.2,
         output_buffer_ms: 500,
         output_device: "DEFAULT",
+        output_hardware: "SYSTEM DEFAULT",
         title_format: "ARTIST-TITLE",
         window_snap: true,
         enqueue_by_default: false,

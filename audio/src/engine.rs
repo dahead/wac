@@ -110,13 +110,18 @@ impl AudioEngine {
         })
     }
 
-    /// Names of the available output devices (for the selection UI).
-    pub fn output_device_names() -> Vec<String> {
-        crate::output::output_device_names()
+    /// The available output devices (for the selection UI): each openable PCM
+    /// the host offers, with the id that selects it and the hardware behind it.
+    pub fn output_devices() -> Vec<crate::output::OutputDevice> {
+        crate::output::output_devices()
     }
-    /// The output device currently in use (`None` = system default).
+    /// The output device currently in use, as its id (`None` = system default).
     pub fn active_output_device(&self) -> Option<&str> {
         self.output.active_device()
+    }
+    /// The hardware behind that device, for display beside the id.
+    pub fn active_output_hardware(&self) -> Option<&str> {
+        self.output.active_hardware()
     }
 
     /// Rebuild the output stream if the device dropped it — a PipeWire or

@@ -37,6 +37,7 @@ pub enum Setting {
     FadeOutPause,
     Buffer,
     Output,
+    OutputHardware,
     TitleFmt,
     WindowSnap,
     EnqueueFiles,
@@ -51,7 +52,7 @@ pub enum Setting {
     Dsp,
 }
 
-const ROWS: [Setting; 25] = [
+const ROWS: [Setting; 26] = [
     Setting::Volume,
     Setting::Eq,
     Setting::ReplayGain,
@@ -65,6 +66,7 @@ const ROWS: [Setting; 25] = [
     Setting::FadeOutPause,
     Setting::Buffer,
     Setting::Output,
+    Setting::OutputHardware,
     Setting::TitleFmt,
     Setting::WindowSnap,
     Setting::EnqueueFiles,
@@ -105,7 +107,8 @@ pub enum Action {
     FadeOutPauseUp,
     BufferDown,
     BufferUp,
-    CycleOutput,
+    OutputPrev,
+    OutputNext,
     CycleTitleFmt,
     ToggleWindowSnap,
     ToggleEnqueueFiles,
@@ -130,6 +133,8 @@ pub struct Ui<'a> {
     pub replaygain: &'a str,
     /// ReplayGain preamp in dB.
     pub replaygain_preamp: f32,
+    /// The hardware behind `output_device`, for the read-only row under it.
+    pub output_hardware: &'a str,
     /// Output clip guard (clamp to full scale before the device).
     pub clip_guard: bool,
     /// TPDF dither on the integer output path.
@@ -203,7 +208,26 @@ fn is_stepper(s: Setting) -> bool {
             | Setting::FadeOutStop
             | Setting::FadeOutPause
             | Setting::Buffer
+            | Setting::Output
     )
+}
+
+/// The value column fits about this many characters.
+const VALUE_CHARS: usize = 21;
+
+/// Cut a value string to what the column can show.
+fn fit(s: &str) -> String {
+    s.chars().take(VALUE_CHARS).collect()
+}
+
+/// An output device id shortened for the value column: cpal's `host:device`
+/// with the host prefix dropped and ALSA's `CARD=`/`DEV=` noise removed, so
+/// `alsa:hw:CARD=2,DEV=0` shows as `hw:2,0` — a spelling ALSA itself accepts.
+/// Display only; selection and the config always use the full id, so two ids
+/// that shorten alike stay distinct where it matters.
+fn short_device_id(id: &str) -> String {
+    let rest = id.split_once(':').map_or(id, |(_, rest)| rest);
+    rest.replace("CARD=", "").replace("DEV=", "")
 }
 
 /// Format a fade length as a stepper value ("OFF" at 0).
@@ -230,6 +254,8 @@ pub fn hit_test(x: f32, y: f32) -> Option<Action> {
     let i = row as usize;
     let setting = *ROWS.get(i)?;
     Some(match setting {
+        // Read-only: it names the hardware the row above selects.
+        Setting::OutputHardware => return None,
         // These split the value column into a − (left) and + (right) half.
         Setting::Volume => split_value(x, Action::VolumeDown, Action::VolumeUp),
         Setting::Eq => Action::ToggleEq,
@@ -247,7 +273,7 @@ pub fn hit_test(x: f32, y: f32) -> Option<Action> {
         Setting::FadeOutStop => split_value(x, Action::FadeOutStopDown, Action::FadeOutStopUp),
         Setting::FadeOutPause => split_value(x, Action::FadeOutPauseDown, Action::FadeOutPauseUp),
         Setting::Buffer => split_value(x, Action::BufferDown, Action::BufferUp),
-        Setting::Output => Action::CycleOutput,
+        Setting::Output => split_value(x, Action::OutputPrev, Action::OutputNext),
         Setting::TitleFmt => Action::CycleTitleFmt,
         Setting::WindowSnap => Action::ToggleWindowSnap,
         Setting::EnqueueFiles => Action::ToggleEnqueueFiles,
@@ -288,11 +314,8 @@ fn row_text(s: Setting, ui: &Ui) -> (&'static str, String) {
         Setting::FadeOutStop => ("FADE OUT (STOP)", secs_value(ui.fade_out_stop_secs)),
         Setting::FadeOutPause => ("FADE OUT (PAUSE)", secs_value(ui.fade_out_pause_secs)),
         Setting::Buffer => ("BUFFER", format!("{}ms", ui.output_buffer_ms)),
-        Setting::Output => {
-            // The value column fits ~21 chars; truncate long device names.
-            let name: String = ui.output_device.chars().take(21).collect();
-            ("OUTPUT", name)
-        }
+        Setting::Output => ("OUTPUT", fit(&short_device_id(ui.output_device))),
+        Setting::OutputHardware => ("  HARDWARE", fit(ui.output_hardware)),
         Setting::TitleFmt => ("TITLE FMT", ui.title_format.to_string()),
         Setting::WindowSnap => ("WINDOW SNAP", on(ui.window_snap)),
         Setting::EnqueueFiles => ("ENQUEUE FILES", on(ui.enqueue_by_default)),
@@ -358,5 +381,65 @@ fn push_text(out: &mut Vec<Sprite<'static>>, text: &str, x: f32, y: f32, tint: [
             dst: [x + i as f32 * adv, y, gw as f32, gh as f32],
             tint,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ROWS, Setting, VALUE_CHARS, fit, short_device_id};
+
+    #[test]
+    fn a_pcm_id_shortens_to_something_the_column_can_hold() {
+        // The ids this machine reports, longest first — every one has to fit.
+        for id in [
+            "alsa:surround51:CARD=Generic,DEV=0",
+            "alsa:sysdefault:CARD=UAC3556B",
+            "alsa:iec958:CARD=Generic,DEV=0",
+            "alsa:plughw:CARD=1,DEV=0",
+            "alsa:hw:CARD=2,DEV=0",
+        ] {
+            let short = short_device_id(id);
+            assert!(
+                short.chars().count() <= VALUE_CHARS,
+                "{id} shortens to {short:?}, {} chars",
+                short.chars().count()
+            );
+            assert_eq!(fit(&short), short, "a fitting value must not be cut");
+        }
+        assert_eq!(short_device_id("alsa:hw:CARD=2,DEV=0"), "hw:2,0");
+        assert_eq!(
+            short_device_id("alsa:sysdefault:CARD=UAC3556B"),
+            "sysdefault:UAC3556B"
+        );
+    }
+
+    #[test]
+    fn shortening_keeps_distinct_ids_distinct() {
+        // Display only — but two devices reading the same on screen would make
+        // the picker unusable even though selection still worked.
+        let ids = [
+            "alsa:hw:CARD=0,DEV=7",
+            "alsa:hw:CARD=1,DEV=0",
+            "alsa:plughw:CARD=1,DEV=0",
+            "alsa:front:CARD=Generic,DEV=0",
+            "alsa:iec958:CARD=Generic,DEV=0",
+        ];
+        let mut short: Vec<String> = ids.iter().map(|i| short_device_id(i)).collect();
+        short.sort();
+        let before = short.len();
+        short.dedup();
+        assert_eq!(short.len(), before, "two ids shortened to the same string");
+    }
+
+    #[test]
+    fn the_hardware_row_is_not_clickable() {
+        // It describes the device the row above selects; clicking it must do
+        // nothing rather than cycle something.
+        let row = ROWS
+            .iter()
+            .position(|s| *s == Setting::OutputHardware)
+            .expect("the hardware row is in the list");
+        let y = super::row_y(row) + 2.0;
+        assert!(super::hit_test(super::VALUE_X + 4.0, y).is_none());
     }
 }
