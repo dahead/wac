@@ -1701,6 +1701,15 @@ impl ApplicationHandler<UserEvent> for App {
             wake = Some(wake.map_or(due, |w| w.min(due)));
         }
 
+        // A selected device that would not open: wake for the retry. Without
+        // this the loop sleeps until the next click, and "starts playing the
+        // moment it frees up" would mean "the next time you touch something".
+        if let Some((due, _)) = self.output_retry
+            && self.engine.is_none()
+        {
+            wake = Some(wake.map_or(due, |w| w.min(due)));
+        }
+
         // winit doesn't wake for global-hotkey events, so tick to poll them.
         if self.hotkeys.is_some() {
             let due = now + HOTKEY_POLL;
