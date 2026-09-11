@@ -392,3 +392,32 @@ fn bench_pending_buffer() {
         }
     });
 }
+
+/// What moving a slider costs the decoder thread. `Eq::set_gains` no longer
+/// just rebuilds ten sets of coefficients: it solves for the band gains that
+/// deliver the wanted response, then refines against the exact response. It
+/// runs behind the `eq_dirty` flag, so at most once per controller poll —
+/// never per buffer and never per sample.
+#[test]
+#[ignore = "benchmark; run with --ignored --nocapture bench"]
+fn bench_eq_set_gains() {
+    let mut eq = eq::Eq::new(48_000, 2);
+    let mut gains = [0.0f32; eq::BANDS];
+    let mut best = Duration::MAX;
+    let (start, mut iters) = (Instant::now(), 0u32);
+    while start.elapsed() < Duration::from_millis(400) {
+        // Move a slider every pass: a repeated setting must not be measured as
+        // if the work were cached, because nothing caches it.
+        gains[iters as usize % eq::BANDS] = if iters % 2 == 0 { 12.0 } else { -12.0 };
+        let t = Instant::now();
+        eq.set_gains(&gains);
+        best = best.min(t.elapsed());
+        iters += 1;
+    }
+    let us = best.as_secs_f64() * 1e6;
+    println!(
+        "{:<38} {us:>9.1} us/solve  ({:.2}% of a core while dragging at 60 Hz)",
+        "bench_eq_set_gains",
+        us * 60.0 / 1e4
+    );
+}
