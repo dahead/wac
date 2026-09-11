@@ -11,8 +11,11 @@ pub const W: f32 = 248.0;
 const TITLE_H: f32 = 16.0;
 const ROW_H: f32 = 14.0;
 const PAD_X: f32 = 6.0;
-/// Left edge of the value column.
-const VALUE_X: f32 = 132.0;
+/// Left edge of the value column. Set from the longest label — "FADE OUT
+/// (PAUSE)", 16 characters — plus a space, rather than left at the 132.0 it sat
+/// at before: the slack is worth more to the value column, where sound-server
+/// sink descriptions run past thirty characters.
+const VALUE_X: f32 = PAD_X + 18.0 * skin::font::CHAR_W as f32;
 
 const BG: [f32; 4] = [0.08, 0.09, 0.13, 1.0];
 const TITLE_BG: [f32; 4] = [0.16, 0.17, 0.24, 1.0];
@@ -224,13 +227,14 @@ fn is_stepper(s: Setting) -> bool {
     )
 }
 
-/// The value column fits about this many characters.
-const VALUE_CHARS: usize = 21;
+/// The value column fits this many characters.
+const VALUE_CHARS: usize = ((VALUE_R - VALUE_X) / skin::font::CHAR_W as f32) as usize;
 
-/// Cut a value string to what the column can show.
-fn fit(s: &str) -> String {
-    s.chars().take(VALUE_CHARS).collect()
-}
+/// …and this many on a stepper row, where the `−` and `+` glyphs hold a
+/// character at each edge (see [`frame_sprites`]). Every other stepper value is
+/// a number and nowhere near this, but a device name will run straight through
+/// the `+` without it.
+const STEPPER_CHARS: usize = VALUE_CHARS - 2;
 
 /// The OUTPUT row's value: the selected device, marked when it is not playing.
 ///
@@ -244,12 +248,39 @@ fn fit(s: &str) -> String {
 /// device with an unreadably long name is still better than a readable name
 /// with no hint that nothing is coming out of it.
 fn output_value(device: &str, open: bool) -> String {
-    if open {
-        return fit(device);
-    }
     const MARK: &str = " (BUSY)";
-    let room = VALUE_CHARS.saturating_sub(MARK.chars().count());
-    format!("{}{MARK}", device.chars().take(room).collect::<String>())
+    let room = if open {
+        STEPPER_CHARS
+    } else {
+        STEPPER_CHARS.saturating_sub(MARK.chars().count())
+    };
+    let name = elide(device, room);
+    if open { name } else { format!("{name}{MARK}") }
+}
+
+/// Shorten `s` to `max` characters by dropping the **middle**, not the end.
+///
+/// Which end is kept matters here. Sink descriptions put the card first and the
+/// profile last — "Composite USB-Device Analog Stereo" beside "Composite
+/// USB-Device Digital Stereo" — so cutting the tail is precisely the cut that
+/// makes two different outputs read the same, in a picker whose whole job is
+/// telling them apart.
+fn elide(s: &str, max: usize) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= max {
+        return s.to_string();
+    }
+    const SEP: &str = "..";
+    let Some(room) = max.checked_sub(SEP.chars().count()) else {
+        return chars.into_iter().take(max).collect();
+    };
+    // The tail carries the distinguishing half, so it gets the odd character.
+    let head = room / 2;
+    let tail = room - head;
+    let mut out: String = chars[..head].iter().collect();
+    out.push_str(SEP);
+    out.extend(&chars[chars.len() - tail..]);
+    out
 }
 
 /// Format a fade length as a stepper value ("OFF" at 0).
@@ -409,7 +440,7 @@ fn push_text(out: &mut Vec<Sprite<'static>>, text: &str, x: f32, y: f32, tint: [
 
 #[cfg(test)]
 mod tests {
-    use super::{ROWS, Setting, VALUE_CHARS, output_value};
+    use super::{ROWS, STEPPER_CHARS, Setting, elide, output_value};
 
     #[test]
     fn a_busy_device_keeps_its_marker_however_long_the_name() {
@@ -419,17 +450,33 @@ mod tests {
         let v = output_value(long, false);
         assert!(v.ends_with("(BUSY)"), "{v:?}");
         assert!(
-            v.chars().count() <= VALUE_CHARS,
+            v.chars().count() <= STEPPER_CHARS,
             "{v:?} is {} chars",
             v.chars().count()
         );
     }
 
     #[test]
+    fn two_profiles_of_one_card_stay_distinguishable() {
+        // The picker's whole job. These differ only in their last two words,
+        // which is exactly where a plain truncation cuts.
+        let a = output_value("Composite USB-Device Analog Stereo", true);
+        let b = output_value("Composite USB-Device Digital Stereo", true);
+        assert_ne!(a, b, "two different outputs read identically: {a:?}");
+        assert!(a.chars().count() <= STEPPER_CHARS);
+        assert!(b.chars().count() <= STEPPER_CHARS);
+    }
+
+    #[test]
+    fn a_name_that_fits_is_left_alone() {
+        assert_eq!(elide("Speakers", STEPPER_CHARS), "Speakers");
+    }
+
+    #[test]
     fn a_working_device_is_not_marked() {
         let v = output_value("Composite USB-Device Analog Stereo", true);
         assert!(!v.contains("BUSY"), "{v:?}");
-        assert!(v.chars().count() <= VALUE_CHARS);
+        assert!(v.chars().count() <= STEPPER_CHARS);
     }
 
     #[test]

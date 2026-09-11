@@ -61,9 +61,10 @@ parameter steppers:
 ## Settings panel
 
 The non-skinned settings panel: volume, EQ, ReplayGain + preamp, crossfade and
-fade lengths, output buffer and device, title format, window snap, enqueue
-default, single instance, shuffle/repeat, visualizer mode and plugin, time
-display, double size, skin, and a shortcut to the DSP panel:
+fade lengths, output buffer, the output device and whether the raw sound cards
+are offered alongside it, title format, window snap, enqueue default, single
+instance, shuffle/repeat, visualizer mode and plugin, time display, double size,
+skin, and a shortcut to the DSP panel:
 
 ![Settings panel](docs/screenshots/settings.png)
 

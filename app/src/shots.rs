@@ -371,7 +371,7 @@ pub(crate) fn save_settings_screenshot(skin: &Skin, path: &std::path::Path) {
         fade_out_stop_secs: 1.0,
         fade_out_pause_secs: 0.2,
         output_buffer_ms: 500,
-        output_device: "SYSTEM DEFAULT",
+        output_device: "Composite USB-Device Analog Stereo",
         output_open: true,
         exclusive: false,
         title_format: "ARTIST-TITLE",
