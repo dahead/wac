@@ -145,6 +145,32 @@ pub(crate) fn roles_from(channels: &Channels) -> Vec<ChannelRole> {
     }
 }
 
+/// Which output channels a mono source plays from: the front pair.
+///
+/// The alternative — every channel, which is what this used to do — puts a mono
+/// recording in the surrounds and the LFE as well, so a voice arrives from
+/// behind the listener and through a subwoofer that is mastered ~10 dB hot.
+/// Centre-only is the other defensible answer, but a centre speaker is the one
+/// a desktop 5.1 set is most likely to be missing.
+///
+/// cpal reports the device as a bare channel *count*, so the layout is the
+/// canonical order [`canonical_roles`] assumes; a count with no order worth
+/// guessing at falls back to the first one or two channels, which is the front
+/// pair in every layout we know of.
+pub(crate) fn front_channels(out_channels: usize) -> Vec<usize> {
+    let fronts: Vec<usize> = canonical_roles(out_channels)
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| matches!(r, ChannelRole::FrontLeft | ChannelRole::FrontRight))
+        .map(|(i, _)| i)
+        .collect();
+    if fronts.is_empty() {
+        (0..out_channels.min(2)).collect()
+    } else {
+        fronts
+    }
+}
+
 /// A downmix matrix: `rows[out_channel][in_channel]`.
 pub(crate) type MixRows = Vec<Vec<f32>>;
 
@@ -185,7 +211,9 @@ pub(crate) fn downmix_rows(roles: &[ChannelRole], out_channels: usize) -> Option
 
 #[cfg(test)]
 mod tests {
-    use super::{ChannelRole::*, canonical_roles, downmix_rows, role_of, roles_from};
+    use super::{
+        ChannelRole::*, canonical_roles, downmix_rows, front_channels, role_of, roles_from,
+    };
     use symphonia::core::audio::{Channels, Position};
 
     #[test]
@@ -283,5 +311,21 @@ mod tests {
     fn an_unknown_layout_has_no_matrix() {
         assert!(downmix_rows(&[], 2).is_none());
         assert!(downmix_rows(&canonical_roles(2), 6).is_none());
+    }
+
+    #[test]
+    fn mono_plays_from_the_front_pair_only() {
+        assert_eq!(front_channels(2), vec![0, 1]);
+        // 5.1: channels 2 (centre), 3 (LFE) and 4/5 (surrounds) stay silent.
+        assert_eq!(front_channels(6), vec![0, 1]);
+        // 3.0 puts the centre last, so the pair is still 0/1.
+        assert_eq!(front_channels(3), vec![0, 1]);
+    }
+
+    #[test]
+    fn a_layout_with_no_known_order_falls_back_to_the_first_channels() {
+        assert_eq!(front_channels(1), vec![0]);
+        assert_eq!(front_channels(12), vec![0, 1]);
+        assert!(front_channels(0).is_empty());
     }
 }

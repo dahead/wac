@@ -31,7 +31,7 @@ use rubato::{
     WindowFunction,
 };
 
-use crate::channels::{ChannelRole, MixRows, downmix_rows};
+use crate::channels::{ChannelRole, MixRows, downmix_rows, front_channels};
 
 /// Input frames per resampler block. ~23 ms at 44.1 kHz — small enough to stay
 /// well under the engine's half-second buffer target.
@@ -114,8 +114,9 @@ impl Rate {
 enum Mix {
     /// Counts already match — copy through untouched.
     Passthrough,
-    /// A mono source, fanned out to every output channel.
-    MonoFanOut,
+    /// A mono source, played from the output's front channels (`targets`),
+    /// with every other channel silent.
+    MonoFronts { targets: Vec<usize> },
     /// Fold down to mono/stereo through `rows[out][in]`.
     Matrix { in_channels: usize, rows: MixRows },
     /// No layout worth folding by: copy channel *i* to channel *i*, silence the
@@ -413,7 +414,9 @@ fn build_mix(in_roles: &[ChannelRole], out_channels: usize) -> Mix {
         return Mix::Passthrough;
     }
     if in_channels == 1 {
-        return Mix::MonoFanOut;
+        return Mix::MonoFronts {
+            targets: front_channels(out_channels),
+        };
     }
     // Folding down to mono/stereo is the case that needs real coefficients;
     // everything else (upmix, 7.1 into a 5.1 device) stays positional.
@@ -443,10 +446,14 @@ fn map_channels(
     let frames = input.len() / in_channels;
     match mix {
         Mix::Passthrough if in_channels == out_channels => out.extend_from_slice(input),
-        Mix::MonoFanOut if in_channels == 1 => {
+        Mix::MonoFronts { targets } if in_channels == 1 => {
             out.reserve(frames * out_channels);
             for &s in input {
-                out.extend(std::iter::repeat_n(s, out_channels));
+                let base = out.len();
+                out.resize(base + out_channels, 0.0);
+                for &t in targets {
+                    out[base + t] = s;
+                }
             }
         }
         Mix::Matrix {
@@ -495,6 +502,16 @@ mod tests {
         assert_eq!(
             map(&canonical_roles(1), 2, &[0.5, -0.5]),
             vec![0.5, 0.5, -0.5, -0.5]
+        );
+    }
+
+    #[test]
+    fn mono_to_surround_plays_from_the_front_pair_only() {
+        // Front L/R carry the signal; centre, LFE and both surrounds stay at 0
+        // instead of putting a mono voice behind the listener.
+        assert_eq!(
+            map(&canonical_roles(1), 6, &[0.5, -0.5]),
+            vec![0.5, 0.5, 0.0, 0.0, 0.0, 0.0, -0.5, -0.5, 0.0, 0.0, 0.0, 0.0]
         );
     }
 
