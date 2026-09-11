@@ -84,10 +84,19 @@ pub(crate) struct Output {
 }
 
 /// Sample formats this stage can hand a device, in the order it prefers them.
+///
 /// `f32` first: it is what the mixer already produces, so nothing is quantized
-/// on the way out at all. Kept in step with the match in [`start_stream`].
-const PREFERRED: [cpal::SampleFormat; 3] = [
+/// on the way out at all. Then deepest integer first — on a device opened
+/// directly, 32 and 24 bits both carry the mixer's full precision, while 16
+/// does not and has to be dithered for it. The two 16-bit formats are the
+/// fallback, not the target.
+///
+/// Kept in step with the match in [`start_stream`]: a format listed here and
+/// not built there would be chosen and then fail to open.
+const PREFERRED: [cpal::SampleFormat; 5] = [
     cpal::SampleFormat::F32,
+    cpal::SampleFormat::I32,
+    cpal::SampleFormat::I24,
     cpal::SampleFormat::I16,
     cpal::SampleFormat::U16,
 ];
@@ -438,10 +447,12 @@ fn start_stream(
     failed: Arc<AtomicBool>,
 ) -> Result<cpal::Stream, AudioError> {
     let config: cpal::StreamConfig = supported.config();
-    // These three arms are what [`PREFERRED`] lists; adding one means adding it
-    // there too, or the format will never be chosen.
+    // These arms are what [`PREFERRED`] lists; adding one means adding it there
+    // too, or the format will never be chosen.
     let stream = match supported.sample_format() {
         cpal::SampleFormat::F32 => build_stream::<f32>(device, &config, shared, failed),
+        cpal::SampleFormat::I32 => build_stream::<i32>(device, &config, shared, failed),
+        cpal::SampleFormat::I24 => build_stream::<cpal::I24>(device, &config, shared, failed),
         cpal::SampleFormat::I16 => build_stream::<i16>(device, &config, shared, failed),
         cpal::SampleFormat::U16 => build_stream::<u16>(device, &config, shared, failed),
         other => return Err(AudioError::UnsupportedFormat(other)),
@@ -459,31 +470,59 @@ fn start_stream(
 /// wrapping — with the clip guard off, that is the only thing bounding it.
 trait OutSample: cpal::SizedSample + Send + 'static {
     /// One quantization step in the mixer's `f32` units — the amplitude the
-    /// dither spans. `0.0` means nothing is quantized on the way out, which is
-    /// what switches dithering off for a float device.
-    const LSB: f32;
+    /// dither spans — or `0.0` where dithering this format is pointless, which
+    /// is what switches it off.
+    ///
+    /// Zero for `f32` (nothing is quantized) and for the 24- and 32-bit integer
+    /// formats: their steps sit at -139 and -192 dBFS, below the mixer's own
+    /// `f32` precision and far below the noise floor of anything that reaches
+    /// it, so dither there would add hiss without removing an error worth
+    /// removing.
+    const DITHER_LSB: f32;
     fn from_f32(v: f32) -> Self;
 }
 
 impl OutSample for f32 {
-    const LSB: f32 = 0.0;
+    const DITHER_LSB: f32 = 0.0;
     fn from_f32(v: f32) -> Self {
         v
     }
 }
 
 impl OutSample for i16 {
-    const LSB: f32 = 1.0 / 32_768.0;
+    const DITHER_LSB: f32 = 1.0 / 32_768.0;
     fn from_f32(v: f32) -> Self {
         (v * 32_768.0).round().clamp(-32_768.0, 32_767.0) as i16
     }
 }
 
 impl OutSample for u16 {
-    const LSB: f32 = <i16 as OutSample>::LSB;
+    const DITHER_LSB: f32 = <i16 as OutSample>::DITHER_LSB;
     fn from_f32(v: f32) -> Self {
         // Same value, shifted to unsigned mid-scale.
         (i32::from(i16::from_f32(v)) + 32_768) as u16
+    }
+}
+
+/// The deeper integer formats, for a device opened directly.
+///
+/// Both scale and round the same way [`i16`] does, in `f64` — `f32` cannot hold
+/// 2^31 - 1, so the clamp bound alone would be wrong at full scale. The cast
+/// saturates, as everywhere else here.
+impl OutSample for i32 {
+    const DITHER_LSB: f32 = 0.0;
+    fn from_f32(v: f32) -> Self {
+        (f64::from(v) * 2_147_483_648.0).round() as i32
+    }
+}
+
+impl OutSample for cpal::I24 {
+    const DITHER_LSB: f32 = 0.0;
+    fn from_f32(v: f32) -> Self {
+        // `I24` is stored in an `i32` and must hold a 24-bit value, so this
+        // clamps rather than leaning on the saturating cast.
+        let q = (f64::from(v) * 8_388_608.0).round();
+        cpal::I24::new_unchecked(q.clamp(-8_388_608.0, 8_388_607.0) as i32)
     }
 }
 
@@ -662,10 +701,10 @@ fn fill<T: OutSample>(
         // atomics once at the end, not once per clamped sample.
         let guard = shared.clip_guard.load(RELAXED);
         // Dither: read once per callback like the guard, and only where there
-        // is a quantizer to dither — `LSB` is zero on a float device, so this
-        // is a compile-time false on the f32 stream and the branch below folds
-        // away with it.
-        let dithering = T::LSB > 0.0 && shared.dither.load(RELAXED);
+        // is a quantizer worth dithering — `DITHER_LSB` is zero on a float
+        // device and on the 24/32-bit ones, so this is a compile-time false on
+        // those streams and the branch below folds away with it.
+        let dithering = T::DITHER_LSB > 0.0 && shared.dither.load(RELAXED);
         let mut clipped_frames = 0u64;
         let mut clip_peak = 0.0f32;
         staging.resize(data.len(), 0.0);
@@ -700,7 +739,7 @@ fn fill<T: OutSample>(
                 // that has to be randomized, and ±1 LSB past full scale is
                 // what `from_f32` saturates for.
                 data[base + c] = T::from_f32(if dithering {
-                    v + dither.next() * T::LSB
+                    v + dither.next() * T::DITHER_LSB
                 } else {
                     v
                 });
@@ -917,9 +956,10 @@ mod tests {
     }
 
     #[test]
-    fn an_i32_device_that_also_offers_i16_opens_on_i16() {
+    fn a_hardware_device_opens_at_its_deepest_format() {
         use cpal::SampleFormat::{I16, I32};
-        // Exactly what "HDA NVidia, HDMI 1" reports.
+        // Exactly what `hw:CARD=0,DEV=7` ("HDA NVidia, HDMI 1") reports. Both
+        // are writable; 32 bits carries the mixer's precision and 16 does not.
         let got = pick_supported(
             [
                 range(I16, 2, 44_100..=192_000),
@@ -929,10 +969,32 @@ mod tests {
             44_100,
             2,
         )
-        .expect("a device offering I16 must not be rejected");
-        assert_eq!(got.sample_format(), I16);
+        .expect("a device offering I16 and I32 must not be rejected");
+        assert_eq!(got.sample_format(), I32);
         assert_eq!(got.sample_rate(), 44_100, "the device's own rate is held");
         assert_eq!(got.channels(), 2);
+    }
+
+    #[test]
+    fn sixteen_bits_is_the_fallback_not_the_target() {
+        use cpal::SampleFormat::{I16, I24};
+        let got = pick_supported(
+            [
+                range(I16, 2, 48_000..=48_000),
+                range(I24, 2, 48_000..=48_000),
+            ]
+            .into_iter(),
+            48_000,
+            2,
+        )
+        .unwrap();
+        assert_eq!(got.sample_format(), I24);
+        // And with nothing deeper on offer, 16 bits is taken and dithered.
+        let got = pick_supported([range(I16, 2, 48_000..=48_000)].into_iter(), 48_000, 2).unwrap();
+        assert_eq!(got.sample_format(), I16);
+        // That 16 bits is the one format dithered is asserted where it can be
+        // seen rather than asserted about a constant: `dither_response`'s
+        // `the_deep_formats_are_never_dithered`.
     }
 
     #[test]
@@ -983,13 +1045,14 @@ mod tests {
 
     #[test]
     fn a_device_offering_nothing_we_can_convert_to_is_rejected() {
-        use cpal::SampleFormat::{I8, I24, I32};
+        use cpal::SampleFormat::{DsdU8, F64, I8, U8};
         assert!(
             pick_supported(
                 [
-                    range(I32, 2, 48_000..=48_000),
-                    range(I24, 2, 48_000..=48_000),
-                    range(I8, 2, 48_000..=48_000)
+                    range(I8, 2, 48_000..=48_000),
+                    range(U8, 2, 48_000..=48_000),
+                    range(F64, 2, 48_000..=48_000),
+                    range(DsdU8, 2, 48_000..=48_000),
                 ]
                 .into_iter(),
                 48_000,

@@ -30,7 +30,7 @@ use crate::shared::{RELAXED, Shared};
 const FS: u32 = 48_000;
 
 /// One 16-bit step in the mixer's full-scale units.
-const LSB: f32 = <i16 as OutSample>::LSB;
+const LSB: f32 = <i16 as OutSample>::DITHER_LSB;
 
 /// Window length, and the tone's cycles within it. 997 is prime, so no harmonic
 /// of the tone folds back onto the fundamental's bin and inflates it.
@@ -57,6 +57,16 @@ fn tone(amp: f32) -> Vec<f32> {
 /// exactly how [`super::build_stream`] holds it, so a dither sequence that
 /// restarted per callback would show up here.
 fn through_output(signal: &[f32], dither: bool) -> Vec<f32> {
+    through_output_as::<i16, _>(signal, dither, |s| f32::from(s) * LSB)
+}
+
+/// The same, for any output format: `back` returns the device's sample to
+/// full-scale units so it can be compared against what went in.
+fn through_output_as<T: OutSample + Copy, F: Fn(T) -> f32>(
+    signal: &[f32],
+    dither: bool,
+    back: F,
+) -> Vec<f32> {
     let shared = Shared::new(FS, 1);
     shared.active.store(true, RELAXED);
     shared.played_frames.store(1, RELAXED);
@@ -66,13 +76,13 @@ fn through_output(signal: &[f32], dither: bool) -> Vec<f32> {
 
     let mut tpdf = Tpdf::new();
     let mut staging = Vec::new();
-    let mut data = [0i16; 512];
+    let mut data = [T::from_f32(0.0); 512];
     let mut out = Vec::with_capacity(signal.len());
     for chunk in signal.chunks(data.len()) {
         assert_eq!(shared.buffer.push(chunk), chunk.len(), "ring too small");
         let slot = &mut data[..chunk.len()];
         fill(slot, &shared, 1, &mut staging, &mut tpdf);
-        out.extend(slot.iter().map(|s| f32::from(*s) * LSB));
+        out.extend(slot.iter().map(|s| back(*s)));
     }
     out
 }
@@ -292,6 +302,66 @@ fn the_unsigned_path_is_dithered_the_same_way() {
         out
     };
     assert_eq!(signed, unsigned);
+}
+
+// --- The deeper formats, for a device opened directly ---
+
+#[test]
+fn a_32_bit_device_gets_the_mixer_s_full_precision() {
+    let signal = tone(0.25);
+    let out = through_output_as::<i32, _>(&signal, true, |s| (f64::from(s) / 2f64.powi(31)) as f32);
+    let err = error_rms(&out, &signal);
+    // One 32-bit step is 4.7e-10 of full scale; the error must be inside half
+    // of one, which is 1400 times smaller than a 16-bit step.
+    assert!(
+        err < 2.4e-10,
+        "32-bit output lost {:.2e} of full scale ({:.4} of a 16-bit LSB)",
+        err,
+        err / LSB
+    );
+}
+
+#[test]
+fn a_24_bit_device_lands_inside_one_of_its_own_steps() {
+    let signal = tone(0.25);
+    let out = through_output_as::<cpal::I24, _>(&signal, true, |s| {
+        (f64::from(s.inner()) / 8_388_608.0) as f32
+    });
+    let step = 1.0 / 8_388_608.0;
+    let err = error_rms(&out, &signal);
+    assert!(
+        err < step,
+        "24-bit output erred {:.2e}, more than its own step {step:.2e}",
+        err
+    );
+}
+
+#[test]
+fn the_deep_formats_are_never_dithered() {
+    // The switch cannot reach them: `DITHER_LSB` is zero for both, so the
+    // output is identical with dither asked for and refused. If it were not,
+    // these would differ in the last bit on nearly every sample.
+    let signal = tone(0.25);
+    let to_i32 = |s: i32| (f64::from(s) / 2f64.powi(31)) as f32;
+    assert_eq!(
+        through_output_as::<i32, _>(&signal, true, to_i32),
+        through_output_as::<i32, _>(&signal, false, to_i32),
+    );
+    let to_i24 = |s: cpal::I24| (f64::from(s.inner()) / 8_388_608.0) as f32;
+    assert_eq!(
+        through_output_as::<cpal::I24, _>(&signal, true, to_i24),
+        through_output_as::<cpal::I24, _>(&signal, false, to_i24),
+    );
+}
+
+#[test]
+fn the_deep_formats_saturate_at_full_scale() {
+    assert_eq!(i32::from_f32(1.0), i32::MAX);
+    assert_eq!(i32::from_f32(-1.0), i32::MIN);
+    assert_eq!(i32::from_f32(9.5), i32::MAX, "past full scale, guard off");
+    assert_eq!(cpal::I24::from_f32(1.0).inner(), 8_388_607);
+    assert_eq!(cpal::I24::from_f32(-1.0).inner(), -8_388_608);
+    assert_eq!(cpal::I24::from_f32(-9.5).inner(), -8_388_608);
 }
 
 /// What the dither costs the realtime callback, which is the only place it
