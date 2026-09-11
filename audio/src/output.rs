@@ -285,16 +285,43 @@ fn start_stream(
     Ok(stream)
 }
 
+/// Conversion from the mixer's `f32` to the device's sample type.
+///
+/// Not `dasp`'s: its `f32` → `i16` is `(s * 32_768.0) as i16`, which rounds
+/// toward zero, so every integer sample is biased by up to half an LSB towards
+/// silence. Rounding to nearest costs one instruction and removes the bias. The
+/// cast saturates either way, so full scale lands on the end stop rather than
+/// wrapping — with the clip guard off, that is the only thing bounding it.
+trait OutSample: cpal::SizedSample + Send + 'static {
+    fn from_f32(v: f32) -> Self;
+}
+
+impl OutSample for f32 {
+    fn from_f32(v: f32) -> Self {
+        v
+    }
+}
+
+impl OutSample for i16 {
+    fn from_f32(v: f32) -> Self {
+        (v * 32_768.0).round().clamp(-32_768.0, 32_767.0) as i16
+    }
+}
+
+impl OutSample for u16 {
+    fn from_f32(v: f32) -> Self {
+        // Same value, shifted to unsigned mid-scale.
+        (i32::from(i16::from_f32(v)) + 32_768) as u16
+    }
+}
+
 /// Build a typed cpal output stream whose callback drains the shared buffer.
-fn build_stream<T>(
+fn build_stream<T: OutSample>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
     shared: Arc<Shared>,
     failed: Arc<AtomicBool>,
-) -> Result<cpal::Stream, cpal::BuildStreamError>
-where
-    T: cpal::SizedSample + cpal::FromSample<f32> + Send + 'static,
-{
+) -> Result<cpal::Stream, cpal::BuildStreamError> {
     let channels = shared.out_channels;
     // Reused per-callback f32 staging buffer the ring is drained into. Grows to
     // the device's period size on the first callback, then never reallocates.
@@ -315,11 +342,8 @@ where
 }
 
 /// Output callback: emit gain-scaled samples while playing, else silence.
-fn fill<T>(data: &mut [T], shared: &Shared, channels: usize, staging: &mut Vec<f32>)
-where
-    T: cpal::SizedSample + cpal::FromSample<f32>,
-{
-    let silence = T::from_sample(0.0f32);
+fn fill<T: OutSample>(data: &mut [T], shared: &Shared, channels: usize, staging: &mut Vec<f32>) {
+    let silence = T::from_f32(0.0);
     let mut written = 0;
 
     if shared.active.load(RELAXED) {
@@ -365,7 +389,7 @@ where
                     frame_clipped = true;
                     v = v.clamp(-1.0, 1.0);
                 }
-                data[base + c] = T::from_sample(v);
+                data[base + c] = T::from_f32(v);
                 // Tap left/right for the stereo visualizer; mono output (1ch)
                 // feeds both channels the same value. Post-clamp, so the
                 // visualizer shows what the device actually got.
@@ -424,7 +448,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::fill;
+    use super::{OutSample, fill};
     use crate::shared::{RELAXED, Shared};
 
     /// A `Shared` primed as "playing, mid-track, past the first block" — the
@@ -552,6 +576,33 @@ mod tests {
             (1.0, -1.0),
             "the tap must not exceed the window"
         );
+    }
+
+    // The integer path only runs when a device negotiates I16/U16 — PipeWire
+    // here negotiates F32 — so the conversion is exercised directly rather than
+    // through a device that may never ask for it.
+    #[test]
+    fn integer_output_rounds_to_nearest_instead_of_toward_zero() {
+        let v = 100.6 / 32_768.0;
+        assert_eq!(i16::from_f32(v), 101);
+        assert_eq!(i16::from_f32(-v), -101);
+        // What the cast in `dasp` does with the same sample, both signs biased
+        // toward silence — the half-LSB this replaces.
+        assert_eq!((v * 32_768.0) as i16, 100);
+        assert_eq!((-v * 32_768.0) as i16, -100);
+    }
+
+    #[test]
+    fn integer_output_saturates_at_full_scale() {
+        assert_eq!(i16::from_f32(1.0), i16::MAX);
+        assert_eq!(i16::from_f32(-1.0), i16::MIN);
+        // Past full scale: with the clip guard off, nothing upstream bounds it.
+        assert_eq!(i16::from_f32(47.8), i16::MAX);
+        assert_eq!(i16::from_f32(-47.8), i16::MIN);
+        // u16 is the same value at unsigned mid-scale.
+        assert_eq!(u16::from_f32(0.0), 32_768);
+        assert_eq!(u16::from_f32(1.0), u16::MAX);
+        assert_eq!(u16::from_f32(-1.0), u16::MIN);
     }
 
     #[test]
