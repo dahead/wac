@@ -253,27 +253,35 @@ fn open_format(path: &Path) -> Result<(Box<dyn FormatReader>, u64), DecodeError>
 pub struct TrackMeta {
     /// Duration in seconds (from the header), if known.
     pub duration: Option<f64>,
+    /// The file's own sample rate, from the header — what the output stage has
+    /// to match to avoid resampling it.
+    pub sample_rate: Option<u32>,
     pub title: Option<String>,
     pub artist: Option<String>,
     pub album: Option<String>,
 }
 
-/// Read `path`'s duration and display tags without decoding audio. Returns
-/// defaults if the file can't be opened or probed.
+/// Read `path`'s duration, sample rate and display tags without decoding audio.
+/// Returns defaults if the file can't be opened or probed.
 pub fn read_meta(path: &Path) -> TrackMeta {
     let Ok((mut format, _)) = open_format(path) else {
         return TrackMeta::default();
     };
-    let duration = format.default_track(TrackType::Audio).and_then(|t| {
-        let Some(CodecParameters::Audio(p)) = &t.codec_params else {
-            return None;
-        };
-        let rate = p.sample_rate?;
-        t.num_frames.map(|n| n as f64 / rate as f64)
-    });
+    let (duration, sample_rate) =
+        format
+            .default_track(TrackType::Audio)
+            .map_or((None, None), |t| {
+                let Some(CodecParameters::Audio(p)) = &t.codec_params else {
+                    return (None, None);
+                };
+                let rate = p.sample_rate;
+                let duration = rate.and_then(|r| t.num_frames.map(|n| n as f64 / r as f64));
+                (duration, rate)
+            });
     let (title, artist, album) = read_display_tags(format.as_mut());
     TrackMeta {
         duration,
+        sample_rate,
         title,
         artist,
         album,

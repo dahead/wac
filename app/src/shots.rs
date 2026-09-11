@@ -39,7 +39,7 @@ pub(crate) fn do_probe(path: &Path) {
 /// `--selftest`: exercise play/pause/seek/volume on the full engine and report
 /// the play position at each step (so audio flow can be verified without ears).
 pub(crate) fn do_selftest(path: &Path) {
-    let engine = match AudioEngine::new(Vec::new(), None) {
+    let engine = match AudioEngine::new(Vec::new(), None, None) {
         Ok(e) => e,
         Err(e) => {
             tracing::error!(error = %e, "selftest: audio init failed");
@@ -376,6 +376,7 @@ pub(crate) fn save_settings_screenshot(skin: &Skin, path: &std::path::Path) {
         title_format: "ARTIST-TITLE",
         window_snap: true,
         enqueue_by_default: false,
+        follow_source_rate: false,
         single_instance: true,
         skin: "base-2.91",
     };

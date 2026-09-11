@@ -38,6 +38,13 @@ More screenshots (all windows, both bundled skins, MilkDrop): [`SCREENSHOTS.md`]
 - **Crossfade and fades.** Track-change crossfade, a separate manual-skip crossfade length,
   fade-in on play, and fade-out on stop/pause — each individually configurable.
 - **Output control.** Pick the output device and the output buffer length in the settings panel.
+  Devices are listed as the PCMs they really are, so a sound card can be addressed directly
+  (`hw:1,0`) rather than only through the system mixer — the row beneath names the hardware each
+  one reaches. A device opened directly is written at its own bit depth (24- or 32-bit where it
+  offers one), and **SOURCE RATE** reopens it at each track's own sample rate so nothing is
+  resampled on the way out. That last one is off by default: it costs a short gap whenever
+  consecutive tracks differ in rate, and buys nothing on a device shared with a sound server that
+  will resample it back anyway.
 - **Clip guard.** A clamp to full scale as the last step before the device, so a hot EQ preamp or
   ReplayGain setting cannot hand the audio server an out-of-range signal. On by default
   (**CLIP GUARD** in the settings panel); when it engages it logs how far past full scale the

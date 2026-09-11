@@ -37,6 +37,13 @@ impl App {
         self.playlist.select_only(i);
         self.playlist
             .ensure_visible(i, playlist_window::visible_rows(self.pl_size.1));
+        // Following the source rate has to happen before the load: the rate is
+        // baked into the engine, so matching it means a new engine.
+        if self.follow_source_rate
+            && let Some(rate) = source_rate(&self.playlist.tracks[i].path)
+        {
+            self.reopen_at_rate(rate);
+        }
         if let Some(e) = &self.engine {
             e.load(&self.playlist.tracks[i].path);
             e.play();
@@ -156,12 +163,40 @@ impl App {
     /// queue at the end of the playlist).
     pub(crate) fn enqueue_next(&mut self) {
         let next = self.next_index();
-        self.enqueued = next;
+        let mut path = next
+            .and_then(|i| self.playlist.tracks.get(i))
+            .map(|t| t.path.clone());
+        // Gapless means the decoder flows into the queued track on the stream
+        // that is already open. When the output follows the source rate, a
+        // track at a different rate needs a different stream, so it is not
+        // pre-queued at all: the end-of-track path reopens and starts it, with
+        // the gap that implies. That is the cost of the setting, and it is why
+        // it is off by default.
+        if self.follow_source_rate
+            && let (Some(p), Some(e)) = (path.as_deref(), self.engine.as_ref())
+            && source_rate(p).is_some_and(|r| r != e.output_sample_rate())
+        {
+            path = None;
+        }
+        self.enqueued = path.is_some().then_some(next).flatten();
         if let Some(e) = &self.engine {
-            let path = next
-                .and_then(|i| self.playlist.tracks.get(i))
-                .map(|t| t.path.clone());
             e.enqueue(path.as_deref());
+        }
+    }
+
+    /// Reopen at the playing track's own rate, now — used when the setting is
+    /// switched on mid-track, which is the moment the user asked for it.
+    pub(crate) fn follow_current_track_rate(&mut self) {
+        let Some(path) = self
+            .playlist
+            .current
+            .and_then(|i| self.playlist.tracks.get(i))
+            .map(|t| t.path.clone())
+        else {
+            return;
+        };
+        if let Some(rate) = source_rate(&path) {
+            self.reopen_at_rate(rate);
         }
     }
     pub(crate) fn redraw_pl(&mut self) {
@@ -513,4 +548,15 @@ impl App {
         }
         self.playlist.select_only(to);
     }
+}
+
+/// A file's own sample rate, from its header.
+///
+/// Read on demand rather than cached on the playlist entry: tags are filled in
+/// asynchronously by `MetaLoader`, so a freshly added track would have no rate
+/// yet at the moment it starts playing — exactly when this is needed. One
+/// header parse per track change, and only while the setting is on, against a
+/// file that is about to be opened for decoding anyway.
+fn source_rate(path: &std::path::Path) -> Option<u32> {
+    audio::read_meta(path).sample_rate.filter(|r| *r > 0)
 }

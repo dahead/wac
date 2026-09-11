@@ -80,6 +80,12 @@ pub struct Config {
     pub window_snap: bool,
     /// When adding files, append to the queue instead of replacing + playing.
     pub enqueue_by_default: bool,
+    /// Reopen the output device at each track's own sample rate, instead of
+    /// resampling to whatever the device defaults to. Off by default: it costs
+    /// a stream reopen — and a gap, with gapless and crossfade broken across it
+    /// — whenever consecutive tracks differ, and buys nothing on a device that
+    /// is shared with a sound server that will resample it back anyway.
+    pub follow_source_rate: bool,
     /// Single-instance mode: a second launch forwards its files to the running
     /// instance and exits, instead of opening a new window (Winamp's "allow only
     /// one instance"). Default on.
@@ -143,6 +149,7 @@ impl Default for Config {
             always_on_top: false,
             window_snap: true,
             enqueue_by_default: false,
+            follow_source_rate: false,
             single_instance: true,
             show_eq: true,
             show_pl: true,
@@ -255,6 +262,7 @@ mod tests {
             always_on_top: true,
             window_snap: false,
             enqueue_by_default: true,
+            follow_source_rate: true,
             single_instance: false,
             show_eq: true,
             show_pl: false,
@@ -305,6 +313,10 @@ mod tests {
         assert!(back.always_on_top);
         assert!(!back.window_snap);
         assert!(back.enqueue_by_default);
+        assert!(
+            back.follow_source_rate,
+            "source-rate following must survive the round trip"
+        );
         assert!(!back.single_instance);
         assert!(back.show_eq);
         assert!(!back.show_pl);

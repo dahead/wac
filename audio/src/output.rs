@@ -159,8 +159,9 @@ pub(crate) fn output_devices() -> Vec<OutputDevice> {
 
 /// Pick a stream config this stage can actually build.
 ///
-/// The device's own default wins whenever we can use it — it is what the sound
-/// server has already negotiated with everything else. Taking *only* that,
+/// The device's own default wins whenever we can use it and no particular rate
+/// was asked for — it is what the sound server has already negotiated with
+/// everything else. Taking *only* that,
 /// though, rejected devices that were ready to speak a format we handle: every
 /// HDA output on this machine (all three HDMIs, the S/PDIF, the second analog
 /// path) reports I32 as its default and I16 as an alternative, and giving up on
@@ -172,26 +173,37 @@ pub(crate) fn output_devices() -> Vec<OutputDevice> {
 /// the default format it had to leave behind, for the caller to log.
 fn choose_config(
     device: &cpal::Device,
+    want_rate: Option<u32>,
 ) -> Result<(cpal::SupportedStreamConfig, Option<cpal::SampleFormat>), AudioError> {
     let default = device.default_output_config()?;
-    if PREFERRED.contains(&default.sample_format()) {
+    // `want_rate` is the file's own rate, when the player is following it.
+    // Without one, the device's default rate is the target, as it always was.
+    let rate = want_rate.unwrap_or(default.sample_rate());
+    if PREFERRED.contains(&default.sample_format()) && default.sample_rate() == rate {
         return Ok((default, None));
     }
-    let picked = pick_supported(
-        device.supported_output_configs()?,
-        default.sample_rate(),
-        default.channels(),
-    )
-    .ok_or(AudioError::UnsupportedFormat(default.sample_format()))?;
-    Ok((picked, Some(default.sample_format())))
+    let picked = pick_supported(device.supported_output_configs()?, rate, default.channels())
+        .ok_or(AudioError::UnsupportedFormat(default.sample_format()))?;
+    // Only report a format substitution; a rate the caller asked for is not a
+    // surprise to it.
+    let rejected =
+        (picked.sample_format() != default.sample_format()).then_some(default.sample_format());
+    Ok((picked, rejected))
 }
 /// The choice itself, over what the device reported. Separate from
 /// [`choose_config`] because a `cpal::Device` cannot be conjured in a test and
 /// a list of ranges can.
 ///
-/// Ranked by how far each candidate moves from what the device asked for:
-/// channel count first (the one difference the rest of the engine is built
-/// around), then the format preference, then the sample rate.
+/// Ranked by how far each candidate moves from the rate and channel count
+/// asked for: channel count first (the one difference the rest of the engine is
+/// built around), then the sample rate, then the format preference.
+///
+/// Rate before format, because the rate is the more expensive thing to be wrong
+/// about: a format we did not prefer costs one conversion in the callback, a
+/// rate we could have hit costs a resample of every sample in the file — and
+/// when the caller asked for a specific rate, not resampling is the whole
+/// point of asking. Where the rate cannot be met exactly, the nearest one wins,
+/// so a miss costs as little resampling as the device allows.
 fn pick_supported(
     ranges: impl Iterator<Item = cpal::SupportedStreamConfigRange>,
     rate: cpal::SampleRate,
@@ -201,7 +213,11 @@ fn pick_supported(
         .filter_map(|range| {
             let format = PREFERRED.iter().position(|f| *f == range.sample_format())?;
             let got = rate.clamp(range.min_sample_rate(), range.max_sample_rate());
-            let rank = (range.channels() != channels, format, got != rate);
+            // Distance, not a yes/no: a device that cannot do 88.2 kHz should
+            // answer with the nearest rate it has, and measured here one HDMI
+            // output answered 32 kHz because every miss ranked alike and the
+            // first format match won.
+            let rank = (range.channels() != channels, got.abs_diff(rate), format);
             Some((rank, range.with_sample_rate(got)))
         })
         .min_by(|a, b| a.0.cmp(&b.0))
@@ -268,10 +284,11 @@ impl Output {
     /// shared state, and the name actually opened (`None` = system default).
     pub(crate) fn open(
         want: Option<&str>,
+        want_rate: Option<u32>,
     ) -> Result<(Self, Arc<Shared>, Option<String>), AudioError> {
         let (device, active) = resolve_device(want)?;
         let hardware = describe(&device);
-        let (supported, rejected) = choose_config(&device)?;
+        let (supported, rejected) = choose_config(&device, want_rate)?;
         if let Some(f) = rejected {
             tracing::info!(
                 device_default = ?f,
@@ -411,7 +428,10 @@ impl Output {
         let (device, active) = resolve_device(self.want.as_deref())?;
         // Same choice as the first open, so a device that needed a format other
         // than its default comes back on that same format rather than failing.
-        let (supported, _) = choose_config(&device)?;
+        // At the rate this engine was built around: `Shared` is sized for it
+        // and the decoder thread captured it, so a recovery has to come back on
+        // the same rate or not at all.
+        let (supported, _) = choose_config(&device, Some(self.shared.out_rate))?;
         let rate = supported.sample_rate();
         let channels = supported.channels() as usize;
         if rate != self.shared.out_rate || channels != self.shared.out_channels {
@@ -1044,6 +1064,68 @@ mod tests {
     }
 
     #[test]
+    fn a_rate_that_cannot_be_met_lands_on_the_nearest_one() {
+        use cpal::SampleFormat::I32;
+        // The shape "HDA NVidia, HDMI 1" reports: several disjoint ranges, one
+        // of them far below. Asking for 88.2 kHz must not land on 32 kHz
+        // because that range came first.
+        let ranges = || {
+            [
+                range(I32, 2, 32_000..=32_000),
+                range(I32, 2, 44_100..=48_000),
+                range(I32, 2, 96_000..=192_000),
+            ]
+            .into_iter()
+        };
+        assert_eq!(
+            pick_supported(ranges(), 88_200, 2).unwrap().sample_rate(),
+            96_000
+        );
+        assert_eq!(
+            pick_supported(ranges(), 44_100, 2).unwrap().sample_rate(),
+            44_100
+        );
+        assert_eq!(
+            pick_supported(ranges(), 8_000, 2).unwrap().sample_rate(),
+            32_000
+        );
+    }
+
+    #[test]
+    fn the_rate_outranks_the_format_preference() {
+        use cpal::SampleFormat::{F32, I32};
+        // A 44.1 kHz file against a device that can only float at 48 kHz.
+        // Taking the float would resample every sample of it — which is the
+        // one thing asking for the rate was meant to avoid.
+        let got = pick_supported(
+            [
+                range(F32, 2, 48_000..=48_000),
+                range(I32, 2, 44_100..=192_000),
+            ]
+            .into_iter(),
+            44_100,
+            2,
+        )
+        .unwrap();
+        assert_eq!(
+            (got.sample_format(), got.sample_rate()),
+            (I32, 44_100),
+            "the rate asked for must survive the format preference"
+        );
+    }
+
+    #[test]
+    fn the_source_rate_is_taken_where_the_device_reaches_it() {
+        use cpal::SampleFormat::I32;
+        // One `hw:` range, the shape a real card reports: any of these rates.
+        for want in [44_100u32, 48_000, 96_000, 192_000] {
+            let got =
+                pick_supported([range(I32, 2, 44_100..=192_000)].into_iter(), want, 2).unwrap();
+            assert_eq!(got.sample_rate(), want);
+        }
+    }
+
+    #[test]
     fn a_device_offering_nothing_we_can_convert_to_is_rejected() {
         use cpal::SampleFormat::{DsdU8, F64, I8, U8};
         assert!(
@@ -1120,7 +1202,7 @@ mod tests {
             };
             enumerated += 1;
             let name = desc.name().to_string();
-            let (default, opened) = match super::choose_config(&d) {
+            let (default, opened) = match super::choose_config(&d, None) {
                 Ok((cfg, Some(was))) => (format!("{was:?}"), format!("{:?}", cfg.sample_format())),
                 Ok((cfg, None)) => {
                     let f = format!("{:?}", cfg.sample_format());
@@ -1145,6 +1227,51 @@ mod tests {
             offered.len(),
             listed.as_secs_f64() * 1000.0,
         );
+    }
+
+    /// What each device would actually open at, per source rate — the other
+    /// half of the picture [`output_devices`] shows:
+    ///
+    /// ```text
+    /// cargo test --release -p audio -- --ignored --nocapture source_rates
+    /// ```
+    ///
+    /// Printed, not asserted. A row where every column reads back the rate it
+    /// was asked for is a device the player can follow exactly; one that pins
+    /// to a single rate resamples everything to it, as before.
+    #[test]
+    #[ignore = "measurement report, printed rather than asserted"]
+    fn source_rates() {
+        use cpal::traits::HostTrait;
+
+        const WANTED: [u32; 5] = [44_100, 48_000, 88_200, 96_000, 192_000];
+        println!("\n=== rate each device opens at, per source rate ===");
+        print!("{:<34}{:>8}", "id", "format");
+        for w in WANTED {
+            print!("{w:>9}");
+        }
+        println!();
+        for d in cpal::default_host().output_devices().unwrap() {
+            let Some(id) = super::device_id(&d) else {
+                continue;
+            };
+            // Only the ones that open; the rest are covered by the other report.
+            let Ok((cfg, _)) = super::choose_config(&d, None) else {
+                continue;
+            };
+            print!(
+                "{:<34}{:>8}",
+                &id[..id.len().min(34)],
+                format!("{:?}", cfg.sample_format())
+            );
+            for w in WANTED {
+                match super::choose_config(&d, Some(w)) {
+                    Ok((c, _)) => print!("{:>9}", c.sample_rate()),
+                    Err(_) => print!("{:>9}", "-"),
+                }
+            }
+            println!();
+        }
     }
 
     // --- The late-callback instrument ---
@@ -1218,7 +1345,7 @@ mod tests {
     #[ignore]
     fn a_deliberate_stall_of_the_process_is_seen_by_the_live_instrument() {
         use super::Output;
-        let (_output, shared, _device) = Output::open(None).expect("no output device");
+        let (_output, shared, _device) = Output::open(None, None).expect("no output device");
         // From outside: once this process is stopped, nothing inside it runs.
         let pid = std::process::id();
         let mut helper = std::process::Command::new("sh")
@@ -1283,7 +1410,7 @@ mod tests {
         use std::sync::atomic::AtomicBool;
 
         let track = concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/demo.mp3");
-        let engine = AudioEngine::new(Vec::new(), None).expect("no output device");
+        let engine = AudioEngine::new(Vec::new(), None, None).expect("no output device");
         engine.set_volume(0.0); // measured, not listened to
         engine.load(track);
         engine.play();

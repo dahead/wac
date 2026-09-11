@@ -124,60 +124,24 @@ To work out:
 ## Audio output: the rest of the review
 
 A read-through of the output path (`audio/src/{output,resample,decode,thread,
-eq,shared}.rs`). Eleven pieces of it are built: dropout counting, the 5.1
+eq,shared}.rs`). Fourteen pieces of it are built: dropout counting, the 5.1
 downmix and reopening a stream the device dropped in `860dc0f`; the clip guard;
 the three cost items — the resampler kernel, the buffer plumbing and the
-controller's poll interval; and integer rounding with TPDF dither, the mono
-mapping and the Opus decoder. What the measurements said is recorded in `bench_*`
+controller's poll interval; integer rounding with TPDF dither, the mono mapping
+and the Opus decoder; and, for a device addressed directly, selecting it by PCM
+rather than by description, writing it at its own bit depth, and opening it at
+the source rate. What the measurements said is recorded in `bench_*`
 (`cargo test --release -p audio -- --ignored --nocapture bench`) and, for the
-quantizer, in `dither_response`.
+output stage, in `dither_response`, `output_devices` and `source_rates`.
 
-Four are left below, and two more were closed without being built — those are
+Two are left below, and two more were closed without being built — those are
 under "Decided against" at the end, with the measurements behind each, so they
 are not proposed again from scratch.
 
-(Counts in this section have been wrong twice. "Twelve items, seven done, five
-below" listed seven; "five below" after the dither item was finished still
-listed six, because finishing it uncovered the I32 one and the list did not
-shrink. Four: the two Quality items, streaming, and CUE sheets.)
-
-### Quality
-
-**Nothing deeper than 16 bits is ever written.** The devices that report I32 do
-open now — `choose_config` drops to I16, which they all also accept, and the
-dither covers the quantization — but a 24- or 32-bit device is still written at
-16. `PREFERRED` lists F32, I16, U16 and nothing else.
-
-To work out:
-- I32 and I24 are one `OutSample` impl each, and `LSB` already tells the dither
-  what one step is worth — at 24 bits that is -139 dBFS, well under any
-  analogue noise floor, so the 16-bit path would keep dither to itself.
-- cpal's I24 is a packed three-byte type; check what the ALSA backend hands the
-  callback before assuming the `SizedSample` impl lines up with it.
-- Is it worth anything? A 16-bit write with TPDF dither is transparent by every
-  measure in `dither_response`, and the deeper format only helps a signal that
-  was never quantized to 16 bits upstream. Measure a case where it matters
-  before building it.
-- It is the same "bit-perfect output" question the device-rate item below turns
-  on, and both want one answer.
-
-**The device rate is inherited, never chosen.** `choose_config` in
-`audio/src/output.rs` holds whatever rate the device reports as its default, so
-every 44.1 kHz file is resampled to it. Since the I32 fix that function already
-reads `supported_output_configs()` and already ranks candidates — opening at the
-source rate would be a fourth term in that ranking rather than new machinery,
-and the resampler has an exact passthrough for the case where they match.
-
-To work out:
-- Changing rate per track means reopening the stream *and* re-sizing `Shared`,
-  which the decoder thread captured `out_rate`/`out_ch` from. That is an engine
-  rebuild, not an output-stage change. Is it worth it?
-- What happens mid-playlist when consecutive tracks differ in rate — reopen
-  between tracks (a gap, and gapless/crossfade both break), or only on an
-  explicit stop?
-- Shared devices: taking the device at 44.1 kHz makes PipeWire resample it back
-  anyway unless the graph follows. Measure before assuming a gain exists.
-- Does this belong behind a preference ("bit-perfect / exclusive output")?
+(Counts in this section have been wrong twice, both times by assuming the list
+only shrinks. "Twelve items, seven done, five below" listed seven; "five below"
+after the dither item still listed six, because finishing it uncovered the I32
+one. Two: streaming and CUE sheets.)
 
 ### Formats
 

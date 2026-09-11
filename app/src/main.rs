@@ -206,6 +206,8 @@ struct Startup {
     always_on_top: bool,
     window_snap: bool,
     enqueue_by_default: bool,
+    /// Reopen the device at each track's own rate (see `Config`).
+    follow_source_rate: bool,
     single_instance: bool,
     /// Which secondary windows to open at launch (restored from config).
     show_eq: bool,
@@ -329,6 +331,8 @@ struct App {
     window_snap: bool,
     /// When opening files, append to the queue instead of replacing + playing.
     enqueue_by_default: bool,
+    /// Reopen the device at each track's own sample rate (see `Config`).
+    follow_source_rate: bool,
     /// Single-instance mode persisted for save-out; the listen/forward decision
     /// is made once at startup, so a runtime toggle takes effect next launch.
     single_instance: bool,
@@ -487,6 +491,7 @@ impl App {
             always_on_top: s.always_on_top,
             window_snap: s.window_snap,
             enqueue_by_default: s.enqueue_by_default,
+            follow_source_rate: s.follow_source_rate,
             single_instance: s.single_instance,
             init_show_eq: s.show_eq,
             init_show_pl: s.show_pl,
@@ -891,6 +896,7 @@ impl App {
             always_on_top: self.always_on_top,
             window_snap: self.window_snap,
             enqueue_by_default: self.enqueue_by_default,
+            follow_source_rate: self.follow_source_rate,
             single_instance: self.single_instance,
             show_eq: self.eq.is_some(),
             show_pl: self.pl.is_some(),
@@ -983,6 +989,33 @@ impl App {
     /// change needs a fresh engine). All settings + the current track/position
     /// are carried across; `device = None` means the system default.
     pub(crate) fn set_output_device(&mut self, device: Option<String>) {
+        self.rebuild_engine(device, None);
+    }
+
+    /// Reopen the output at `rate` — the playing file's own — so it is not
+    /// resampled on the way out. Does nothing unless the rate actually differs
+    /// from the one the engine is built around, since the rebuild costs a gap.
+    pub(crate) fn reopen_at_rate(&mut self, rate: u32) {
+        let Some(e) = self.engine.as_ref() else {
+            return;
+        };
+        if e.output_sample_rate() == rate {
+            return;
+        }
+        let device = e.active_output_device().map(str::to_string);
+        tracing::info!(
+            from = e.output_sample_rate(),
+            to = rate,
+            "reopening the output at the source rate"
+        );
+        self.rebuild_engine(device, Some(rate));
+    }
+
+    /// Rebuild the engine on `device` (and optionally at `want_rate`), carrying
+    /// every setting and the current track/position across. The sample rate and
+    /// channel count are baked into the engine's shared state, so both a device
+    /// change and a rate change need a fresh one.
+    fn rebuild_engine(&mut self, device: Option<String>, want_rate: Option<u32>) {
         let Some(old) = self.engine.as_ref() else {
             return;
         };
@@ -1021,7 +1054,7 @@ impl App {
 
         // Drop the old engine first (releases the device), then open the new one.
         self.engine = None;
-        match AudioEngine::new(dsp_init, device.as_deref()) {
+        match AudioEngine::new(dsp_init, device.as_deref(), want_rate) {
             Ok(e) => {
                 e.set_volume(volume);
                 e.set_balance(self.balance);
@@ -1049,7 +1082,11 @@ impl App {
                         e.play();
                     }
                 }
-                tracing::info!(device = ?e.active_output_device(), "switched output device");
+                tracing::info!(
+                    device = ?e.active_output_device(),
+                    rate = e.output_sample_rate(),
+                    "output engine rebuilt"
+                );
                 self.engine = Some(e);
                 self.enqueue_next();
             }
@@ -1693,7 +1730,7 @@ fn main() {
             params: d.params.clone(),
         })
         .collect();
-    let engine = match AudioEngine::new(dsp_init, config.output_device.as_deref()) {
+    let engine = match AudioEngine::new(dsp_init, config.output_device.as_deref(), None) {
         Ok(e) => Some(e),
         Err(e) => {
             tracing::error!(error = %e, "audio init failed; continuing without sound");
@@ -1801,6 +1838,7 @@ fn main() {
         always_on_top: config.always_on_top,
         window_snap: config.window_snap,
         enqueue_by_default: config.enqueue_by_default,
+        follow_source_rate: config.follow_source_rate,
         single_instance: config.single_instance,
         show_eq: config.show_eq,
         show_pl: config.show_pl,

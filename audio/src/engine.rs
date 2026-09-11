@@ -88,9 +88,17 @@ impl AudioEngine {
     /// pass an empty vec to start with all plugins disabled at defaults.
     /// Create the engine on the given output device (`None` = system default,
     /// also used when the named device is gone).
-    pub fn new(dsp_init: Vec<DspInit>, device: Option<&str>) -> Result<Self, AudioError> {
+    /// `want_rate` opens the device at that rate where it can manage it —
+    /// the playing file's own rate, when the player is following it — instead
+    /// of inheriting whatever the device defaults to. The whole pipeline is
+    /// sized from the rate that comes back, so changing it means a new engine.
+    pub fn new(
+        dsp_init: Vec<DspInit>,
+        device: Option<&str>,
+        want_rate: Option<u32>,
+    ) -> Result<Self, AudioError> {
         // The Output stage opens the device and sizes the shared state to it.
-        let (output, shared, _active_device) = Output::open(device)?;
+        let (output, shared, _active_device) = Output::open(device, want_rate)?;
 
         let (tx, rx) = mpsc::channel();
         let decoder = {

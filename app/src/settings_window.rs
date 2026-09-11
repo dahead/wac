@@ -38,6 +38,7 @@ pub enum Setting {
     Buffer,
     Output,
     OutputHardware,
+    SourceRate,
     TitleFmt,
     WindowSnap,
     EnqueueFiles,
@@ -52,7 +53,7 @@ pub enum Setting {
     Dsp,
 }
 
-const ROWS: [Setting; 26] = [
+const ROWS: [Setting; 27] = [
     Setting::Volume,
     Setting::Eq,
     Setting::ReplayGain,
@@ -67,6 +68,7 @@ const ROWS: [Setting; 26] = [
     Setting::Buffer,
     Setting::Output,
     Setting::OutputHardware,
+    Setting::SourceRate,
     Setting::TitleFmt,
     Setting::WindowSnap,
     Setting::EnqueueFiles,
@@ -109,6 +111,7 @@ pub enum Action {
     BufferUp,
     OutputPrev,
     OutputNext,
+    ToggleSourceRate,
     CycleTitleFmt,
     ToggleWindowSnap,
     ToggleEnqueueFiles,
@@ -167,6 +170,8 @@ pub struct Ui<'a> {
     pub window_snap: bool,
     /// Enqueue (append) opened files instead of replace+play.
     pub enqueue_by_default: bool,
+    /// Reopen the device at each track's own sample rate.
+    pub follow_source_rate: bool,
     /// Single-instance mode (forward a second launch to the running instance).
     pub single_instance: bool,
     /// Current skin name.
@@ -274,6 +279,7 @@ pub fn hit_test(x: f32, y: f32) -> Option<Action> {
         Setting::FadeOutPause => split_value(x, Action::FadeOutPauseDown, Action::FadeOutPauseUp),
         Setting::Buffer => split_value(x, Action::BufferDown, Action::BufferUp),
         Setting::Output => split_value(x, Action::OutputPrev, Action::OutputNext),
+        Setting::SourceRate => Action::ToggleSourceRate,
         Setting::TitleFmt => Action::CycleTitleFmt,
         Setting::WindowSnap => Action::ToggleWindowSnap,
         Setting::EnqueueFiles => Action::ToggleEnqueueFiles,
@@ -319,6 +325,7 @@ fn row_text(s: Setting, ui: &Ui) -> (&'static str, String) {
         Setting::TitleFmt => ("TITLE FMT", ui.title_format.to_string()),
         Setting::WindowSnap => ("WINDOW SNAP", on(ui.window_snap)),
         Setting::EnqueueFiles => ("ENQUEUE FILES", on(ui.enqueue_by_default)),
+        Setting::SourceRate => ("SOURCE RATE", on(ui.follow_source_rate)),
         Setting::SingleInstance => ("SINGLE INSTANCE", on(ui.single_instance)),
         Setting::Shuffle => ("SHUFFLE", on(ui.shuffle)),
         Setting::Repeat => ("REPEAT", on(ui.repeat)),

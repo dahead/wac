@@ -79,6 +79,7 @@ impl App {
             title_format: crate::tracks::title_format_name(crate::tracks::title_format()),
             window_snap: self.window_snap,
             enqueue_by_default: self.enqueue_by_default,
+            follow_source_rate: self.follow_source_rate,
             single_instance: self.single_instance,
             skin: skin_name,
         };
@@ -243,6 +244,16 @@ impl App {
             }
             A::ToggleEnqueueFiles => {
                 self.enqueue_by_default = !self.enqueue_by_default;
+                self.redraw_settings();
+            }
+            A::ToggleSourceRate => {
+                self.follow_source_rate = !self.follow_source_rate;
+                // Taking effect now rather than at the next track: if the
+                // playing file is not at the device's rate, this is the moment
+                // the user asked for it to be.
+                if self.follow_source_rate {
+                    self.follow_current_track_rate();
+                }
                 self.redraw_settings();
             }
             A::ToggleSingleInstance => {
