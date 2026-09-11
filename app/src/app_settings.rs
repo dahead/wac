@@ -211,25 +211,17 @@ impl App {
                 self.redraw_settings();
             }
             A::OutputPrev | A::OutputNext => {
-                // Step through [system default] + every openable PCM, wrapping.
-                // Both directions, because the list runs to a few dozen entries
-                // on a machine with several cards and one-way cycling through
-                // that to reach the entry above is unusable.
                 let ids = AudioEngine::output_devices();
-                let cur = self
-                    .engine
-                    .as_ref()
-                    .and_then(AudioEngine::active_output_device)
-                    .map(str::to_string);
-                let mut opts: Vec<Option<String>> = vec![None];
-                opts.extend(ids.into_iter().map(|d| Some(d.id)));
-                let idx = opts.iter().position(|o| *o == cur).unwrap_or(0);
-                let step = if matches!(action, A::OutputNext) {
-                    1
-                } else {
-                    opts.len() - 1
-                };
-                let next = opts[(idx + step) % opts.len()].clone();
+                let opts = device_options(&ids);
+                // The panel's own selection, not whatever the engine managed to
+                // open: a device that refused to open must still be the place
+                // the next step starts from, or the picker cannot be walked
+                // back off it.
+                let next = step_device(
+                    &opts,
+                    self.output_device.as_deref(),
+                    matches!(action, A::OutputNext),
+                );
                 self.set_output_device(next);
                 self.redraw_settings();
             }
@@ -330,5 +322,81 @@ impl App {
             WindowEvent::RedrawRequested => self.redraw_settings(),
             _ => {}
         }
+    }
+}
+
+/// The picker's options, in order: the system default first, then every device
+/// the host offers. Separate from the click handler so the stepping below can
+/// be tested without a window or a sound card.
+fn device_options(devices: &[audio::OutputDevice]) -> Vec<Option<String>> {
+    let mut opts: Vec<Option<String>> = vec![None];
+    opts.extend(devices.iter().map(|d| Some(d.id.clone())));
+    opts
+}
+
+/// One step through `opts` from `cur`, wrapping. Both directions, because the
+/// list runs to a few dozen entries on a machine with several cards and one-way
+/// cycling through that to reach the entry above is unusable.
+///
+/// A `cur` that is not in `opts` — a device named in the config that is no
+/// longer there — steps to the system default rather than sticking, so the
+/// picker is never parked on something it cannot leave.
+fn step_device(opts: &[Option<String>], cur: Option<&str>, forward: bool) -> Option<String> {
+    if opts.is_empty() {
+        return None;
+    }
+    let idx = opts.iter().position(|o| o.as_deref() == cur)?;
+    let step = if forward { 1 } else { opts.len() - 1 };
+    opts[(idx + step) % opts.len()].clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{device_options, step_device};
+    use audio::OutputDevice;
+
+    fn devices(ids: &[&str]) -> Vec<OutputDevice> {
+        ids.iter()
+            .map(|id| OutputDevice {
+                id: (*id).to_string(),
+                description: (*id).to_string(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_entry_can_be_stepped_back_off_again() {
+        // The failure this guards: one press moved the picker onto a device,
+        // and no press could move it off, because the position was read from
+        // an engine that the failed device had taken down. Walking the whole
+        // list forwards and immediately back must land where it started —
+        // from every entry, including the ones that would never open.
+        let ds = devices(&["alsa:null", "alsa:lavrate", "alsa:pulse"]);
+        let opts = device_options(&ds);
+        for start in &opts {
+            let fwd = step_device(&opts, start.as_deref(), true);
+            let back = step_device(&opts, fwd.as_deref(), false);
+            assert_eq!(&back, start, "stepping forward then back from {start:?}");
+        }
+    }
+
+    #[test]
+    fn the_list_wraps_in_both_directions() {
+        let ds = devices(&["a", "b"]);
+        let opts = device_options(&ds);
+        // Backwards off the system default reaches the last device...
+        assert_eq!(step_device(&opts, None, false).as_deref(), Some("b"));
+        // ...and forwards off the last device comes back to it.
+        assert_eq!(step_device(&opts, Some("b"), true), None);
+    }
+
+    #[test]
+    fn a_device_that_is_gone_steps_to_the_system_default() {
+        // A config naming a DAC that has since been unplugged. Anything but a
+        // reachable entry here would freeze the picker again.
+        let ds = devices(&["a"]);
+        let opts = device_options(&ds);
+        assert_eq!(step_device(&opts, Some("unplugged-dac"), true), None);
+        assert_eq!(step_device(&opts, Some("unplugged-dac"), false), None);
     }
 }

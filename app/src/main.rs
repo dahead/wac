@@ -188,6 +188,11 @@ struct Startup {
     skin: Skin,
     skin_path: PathBuf,
     engine: Option<AudioEngine>,
+    /// The output device the config selected, kept whether or not it opened.
+    output_device: Option<String>,
+    /// The settings that were pushed into `engine`, so a later rebuild after a
+    /// failed open restores them rather than reverting to defaults.
+    audio: AudioSettings,
     tracks: Vec<Track>,
     current: Option<usize>,
     auto_play: bool,
@@ -237,6 +242,100 @@ struct Drag {
     group: Vec<(WindowId, [i32; 2])>,
 }
 
+/// Delay before the first retry of a selected output device that would not
+/// open, and the ceiling the backoff doubles up to. A device held by something
+/// else is usually free again within seconds; one that is gone must not be
+/// hammered.
+const OUTPUT_RETRY_MIN: Duration = Duration::from_millis(500);
+const OUTPUT_RETRY_MAX: Duration = Duration::from_secs(5);
+
+/// Everything the engine carries that is not stored anywhere else.
+///
+/// Held in [`App`] rather than read back out of the engine, because the engine
+/// is the one thing here that can fail to exist: a device that refuses to open
+/// leaves none, and without this the next rebuild would have nothing to restore
+/// from and every setting would silently reset.
+#[derive(Debug, Clone)]
+struct AudioSettings {
+    volume: f32,
+    eq_enabled: bool,
+    eq_preamp: f32,
+    eq_gains: Vec<f32>,
+    rg_mode: u8,
+    rg_preamp: f32,
+    clip_guard: bool,
+    dither: bool,
+    crossfade_secs: f64,
+    crossfade_manual_secs: f64,
+    output_buffer_ms: u32,
+    fade_in_secs: f64,
+    fade_out_stop_secs: f64,
+    fade_out_pause_secs: f64,
+}
+
+impl Default for AudioSettings {
+    fn default() -> Self {
+        Self {
+            volume: 1.0,
+            eq_enabled: false,
+            eq_preamp: 0.0,
+            eq_gains: vec![0.0; audio::EQ_BANDS],
+            rg_mode: 0,
+            rg_preamp: 0.0,
+            clip_guard: true,
+            dither: true,
+            crossfade_secs: 0.0,
+            crossfade_manual_secs: 0.0,
+            output_buffer_ms: 500,
+            fade_in_secs: 0.0,
+            fade_out_stop_secs: 0.0,
+            fade_out_pause_secs: 0.0,
+        }
+    }
+}
+
+impl AudioSettings {
+    /// Read the live values out of a running engine.
+    fn from_engine(e: &AudioEngine) -> Self {
+        Self {
+            volume: e.volume(),
+            eq_enabled: e.eq_enabled(),
+            eq_preamp: e.eq_preamp(),
+            eq_gains: (0..audio::EQ_BANDS).map(|i| e.eq_band(i)).collect(),
+            rg_mode: e.replaygain_mode(),
+            rg_preamp: e.replaygain_preamp(),
+            clip_guard: e.clip_guard(),
+            dither: e.dither(),
+            crossfade_secs: e.crossfade_secs(),
+            crossfade_manual_secs: e.crossfade_manual_secs(),
+            output_buffer_ms: e.output_buffer_ms(),
+            fade_in_secs: e.fade_in_secs(),
+            fade_out_stop_secs: e.fade_out_stop_secs(),
+            fade_out_pause_secs: e.fade_out_pause_secs(),
+        }
+    }
+
+    /// Push them all into a freshly-opened engine.
+    fn apply(&self, e: &AudioEngine) {
+        e.set_volume(self.volume);
+        e.set_replaygain_mode(self.rg_mode);
+        e.set_replaygain_preamp(self.rg_preamp);
+        e.set_clip_guard(self.clip_guard);
+        e.set_dither(self.dither);
+        e.set_crossfade_secs(self.crossfade_secs);
+        e.set_crossfade_manual_secs(self.crossfade_manual_secs);
+        e.set_output_buffer_ms(self.output_buffer_ms);
+        e.set_fade_in_secs(self.fade_in_secs);
+        e.set_fade_out_stop_secs(self.fade_out_stop_secs);
+        e.set_fade_out_pause_secs(self.fade_out_pause_secs);
+        e.set_eq_enabled(self.eq_enabled);
+        e.set_eq_preamp(self.eq_preamp);
+        for (i, &g) in self.eq_gains.iter().enumerate() {
+            e.set_eq_band(i, g);
+        }
+    }
+}
+
 struct App {
     skin: Skin,
     /// Path the current skin was loaded from (for saving + hot-swap).
@@ -245,6 +344,18 @@ struct App {
     skin_paths: Vec<PathBuf>,
     /// Audio output (None if the device couldn't be opened).
     engine: Option<AudioEngine>,
+    /// The output device the settings panel has selected (`None` = system
+    /// default). This, not the engine, is what the choice *is*: a device that
+    /// refuses to open leaves no engine behind, and reading the selection off
+    /// the engine then lost it — the picker froze on "system default" and
+    /// could not be moved back for the rest of the session.
+    output_device: Option<String>,
+    /// Engine settings kept outside the engine, so a rebuild after a failed
+    /// open restores them instead of starting from defaults.
+    audio: AudioSettings,
+    /// Earliest next attempt at a selected device that would not open, and the
+    /// current backoff. `None` while the engine is healthy.
+    output_retry: Option<(Instant, Duration)>,
     /// The playback queue.
     playlist: Playlist,
     main: Option<View>,
@@ -442,6 +553,9 @@ impl App {
             skin_path: s.skin_path,
             skin_paths,
             engine: s.engine,
+            output_device: s.output_device,
+            audio: s.audio,
+            output_retry: None,
             playlist,
             main: None,
             eq: None,
@@ -871,10 +985,7 @@ impl App {
                 .engine
                 .as_ref()
                 .map_or(500, AudioEngine::output_buffer_ms),
-            output_device: self
-                .engine
-                .as_ref()
-                .and_then(|e| e.active_output_device().map(str::to_string)),
+            output_device: self.output_device.clone(),
             title_format: tracks::title_format(),
             fade_in_secs: self.engine.as_ref().map_or(0.5, AudioEngine::fade_in_secs),
             fade_out_stop_secs: self
@@ -989,6 +1100,11 @@ impl App {
     /// change needs a fresh engine). All settings + the current track/position
     /// are carried across; `device = None` means the system default.
     pub(crate) fn set_output_device(&mut self, device: Option<String>) {
+        // Record the choice before trying to honour it. The panel's selection
+        // stands whether or not the device opens, so the next −/+ steps from
+        // where the user actually is rather than from whatever last worked.
+        self.output_device = device.clone();
+        self.output_retry = None;
         self.rebuild_engine(device, None);
     }
 
@@ -1002,7 +1118,7 @@ impl App {
         if e.output_sample_rate() == rate {
             return;
         }
-        let device = e.active_output_device().map(str::to_string);
+        let device = self.output_device.clone();
         tracing::info!(
             from = e.output_sample_rate(),
             to = rate,
@@ -1016,27 +1132,16 @@ impl App {
     /// channel count are baked into the engine's shared state, so both a device
     /// change and a rate change need a fresh one.
     fn rebuild_engine(&mut self, device: Option<String>, want_rate: Option<u32>) {
-        let Some(old) = self.engine.as_ref() else {
-            return;
-        };
-        // Snapshot live state before dropping the old engine.
-        let (volume, eq_enabled, eq_preamp) = (old.volume(), old.eq_enabled(), old.eq_preamp());
-        let eq_gains: Vec<f32> = (0..audio::EQ_BANDS).map(|i| old.eq_band(i)).collect();
-        let (rg_mode, rg_preamp, crossfade, crossfade_manual) = (
-            old.replaygain_mode(),
-            old.replaygain_preamp(),
-            old.crossfade_secs(),
-            old.crossfade_manual_secs(),
-        );
-        let (clip_guard, dither) = (old.clip_guard(), old.dither());
-        let (buf_ms, fade_in, fade_stop, fade_pause) = (
-            old.output_buffer_ms(),
-            old.fade_in_secs(),
-            old.fade_out_stop_secs(),
-            old.fade_out_pause_secs(),
-        );
-        let was_playing = old.is_playing();
-        let position = old.position_secs();
+        // Deliberately not conditional on an engine existing. It used to be,
+        // and that was the whole failure: one device that would not open left
+        // `self.engine` at `None`, and from there every later attempt returned
+        // here immediately — the picker was inert and the player silent until
+        // it was restarted.
+        if let Some(old) = self.engine.as_ref() {
+            self.audio = AudioSettings::from_engine(old);
+        }
+        let was_playing = self.engine.as_ref().is_some_and(AudioEngine::is_playing);
+        let position = self.engine.as_ref().map_or(0.0, AudioEngine::position_secs);
         let dsp_init: Vec<DspInit> = self
             .dsp_state()
             .into_iter()
@@ -1056,23 +1161,8 @@ impl App {
         self.engine = None;
         match AudioEngine::new(dsp_init, device.as_deref(), want_rate) {
             Ok(e) => {
-                e.set_volume(volume);
+                self.audio.apply(&e);
                 e.set_balance(self.balance);
-                e.set_replaygain_mode(rg_mode);
-                e.set_replaygain_preamp(rg_preamp);
-                e.set_clip_guard(clip_guard);
-                e.set_dither(dither);
-                e.set_crossfade_secs(crossfade);
-                e.set_crossfade_manual_secs(crossfade_manual);
-                e.set_output_buffer_ms(buf_ms);
-                e.set_fade_in_secs(fade_in);
-                e.set_fade_out_stop_secs(fade_stop);
-                e.set_fade_out_pause_secs(fade_pause);
-                e.set_eq_enabled(eq_enabled);
-                e.set_eq_preamp(eq_preamp);
-                for (i, &g) in eq_gains.iter().enumerate() {
-                    e.set_eq_band(i, g);
-                }
                 if let Some(path) = track {
                     e.load(&path);
                     if position > 0.0 {
@@ -1088,9 +1178,43 @@ impl App {
                     "output engine rebuilt"
                 );
                 self.engine = Some(e);
+                self.output_retry = None;
                 self.enqueue_next();
             }
-            Err(err) => tracing::error!(error = %err, "failed to open output device; no audio"),
+            Err(err) => {
+                // Not fatal, and not a reason to pick a different device: the
+                // selection is the user's. Arm a backoff instead, so a device
+                // that is merely busy starts playing the moment it frees up.
+                tracing::warn!(
+                    error = %err,
+                    device = ?device,
+                    "selected output device would not open; retrying"
+                );
+                let backoff = self
+                    .output_retry
+                    .map_or(OUTPUT_RETRY_MIN, |(_, b)| (b * 2).min(OUTPUT_RETRY_MAX));
+                self.output_retry = Some((Instant::now() + backoff, backoff));
+            }
+        }
+    }
+
+    /// Retry a selected device that would not open. Called from the UI tick;
+    /// costs one `Instant` comparison while there is an engine.
+    fn poll_output_retry(&mut self) {
+        if self.engine.is_some() {
+            return;
+        }
+        let Some((at, _)) = self.output_retry else {
+            return;
+        };
+        if Instant::now() < at {
+            return;
+        }
+        let device = self.output_device.clone();
+        self.rebuild_engine(device, None);
+        if self.engine.is_some() {
+            self.redraw_settings();
+            self.redraw_main();
         }
     }
 
@@ -1415,6 +1539,8 @@ impl ApplicationHandler<UserEvent> for App {
         // which includes the click or key that starts playback again.
         if let Some(e) = self.engine.as_mut() {
             e.poll_output();
+        } else {
+            self.poll_output_retry();
         }
 
         // Global media keys: drain any presses and run them on the transport.
@@ -1738,25 +1864,27 @@ fn main() {
         }
     };
 
-    // Apply persisted volume/EQ to the engine.
+    // The settings the engine carries, held outside it so that a device which
+    // refuses to open later does not take them down with it.
+    let audio = AudioSettings {
+        volume: config.volume,
+        eq_enabled: config.eq_enabled,
+        eq_preamp: config.eq_preamp,
+        eq_gains: config.eq_gains.to_vec(),
+        rg_mode: config.replaygain_mode,
+        rg_preamp: config.replaygain_preamp,
+        clip_guard: config.clip_guard,
+        dither: config.dither,
+        crossfade_secs: config.crossfade_secs,
+        crossfade_manual_secs: config.crossfade_manual_secs,
+        output_buffer_ms: config.output_buffer_ms,
+        fade_in_secs: config.fade_in_secs,
+        fade_out_stop_secs: config.fade_out_stop_secs,
+        fade_out_pause_secs: config.fade_out_pause_secs,
+    };
     if let Some(e) = &engine {
-        e.set_volume(config.volume);
+        audio.apply(e);
         e.set_balance(config.balance);
-        e.set_replaygain_mode(config.replaygain_mode);
-        e.set_replaygain_preamp(config.replaygain_preamp);
-        e.set_clip_guard(config.clip_guard);
-        e.set_dither(config.dither);
-        e.set_crossfade_secs(config.crossfade_secs);
-        e.set_crossfade_manual_secs(config.crossfade_manual_secs);
-        e.set_output_buffer_ms(config.output_buffer_ms);
-        e.set_fade_in_secs(config.fade_in_secs);
-        e.set_fade_out_stop_secs(config.fade_out_stop_secs);
-        e.set_fade_out_pause_secs(config.fade_out_pause_secs);
-        e.set_eq_enabled(config.eq_enabled);
-        e.set_eq_preamp(config.eq_preamp);
-        for (i, &g) in config.eq_gains.iter().enumerate() {
-            e.set_eq_band(i, g);
-        }
     }
 
     // Apply the saved title format before building any tracks, so their display
@@ -1818,6 +1946,8 @@ fn main() {
         skin,
         skin_path,
         engine,
+        output_device: config.output_device.clone(),
+        audio,
         tracks,
         current,
         auto_play,
