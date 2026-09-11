@@ -132,11 +132,14 @@ mapping and the Opus decoder. What the measurements said is recorded in `bench_*
 (`cargo test --release -p audio -- --ignored --nocapture bench`) and, for the
 quantizer, in `dither_response`.
 
-The five below are what is left — one of them the unbuilt half of an item that
-is otherwise done. Grouped by what they affect, not by priority.
+The six below are what is left — one of them the unbuilt half of an item that is
+otherwise done, and one of them found while finishing another. Grouped by what
+they affect, not by priority.
 
-(The earlier count of "twelve items, seven done, five below" never added up: it
-listed seven.)
+(Counts in this section have been wrong twice. "Twelve items, seven done, five
+below" listed seven; "five below" after the dither item was finished still
+listed six, because finishing it uncovered the I32 one and the list did not
+shrink.)
 
 ### Quality
 
