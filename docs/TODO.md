@@ -120,3 +120,157 @@ To work out:
   definition of "current position" while paused, stopped, or crossfading.
 - Write timing: persist on every set/delete, or once at exit like the rest of
   the saved state?
+
+## Audio output: the rest of the review
+
+A read-through of the output path (`audio/src/{output,resample,decode,thread,
+eq,shared}.rs`) turned up twelve items. Three were picked and are done in
+`860dc0f` — dropout counting, the 5.1 downmix, and reopening a stream the
+device dropped. The nine below are the remainder, unpicked and undecided.
+Grouped by what they affect, not by priority.
+
+### Quality
+
+**Nothing clamps before the device.** `audio/src/output.rs:352` converts
+`staging * vol * mg * bal` with no bound. Upstream gain is generous: EQ preamp
+±12 dB plus per-band ±12 dB, ReplayGain preamp up to 4.0×, plus the DSP chain.
+`dsp::Limiter` exists but is off by default. `dasp`'s f32→i16 cast saturates
+(so it clips rather than wraps), and the f32 path hands the overshoot to the
+server, which clips it. Either way it is hard clipping.
+
+To work out:
+- Soft clip, a real limiter, or a plain clamp? A clamp is honest and cheap; a
+  limiter changes the sound of loud material even when it would not have
+  clipped.
+- Always on, or a preference? Winamp had no such stage at all.
+- If a limiter: where does it sit relative to the DSP chain and the master
+  fade, and does the visualizer tap see pre- or post-limiter samples?
+- Does it need a clip indicator in the UI, or is silent protection enough?
+
+**No dither, and truncation, on integer output.** `dasp` does
+`(s * 32768.0) as i16`, which rounds toward zero — half an LSB of bias on top
+of undithered quantization. Only reached when the device negotiates I16/U16;
+on PipeWire here it negotiated F32, so this may never fire in practice.
+
+To work out:
+- Is it reachable at all on the platforms that matter? Check what
+  `"output stage opened"` logs on Windows/WASAPI and on macOS before building
+  anything.
+- TPDF dither is the standard answer, but it adds a noise floor that is worse
+  than the truncation error on material that never goes near the LSBs.
+  Conditional on bit depth?
+- Round-to-nearest instead of truncation is nearly free and independent of the
+  dither question — worth separating.
+
+**The device rate is inherited, never chosen.** `audio/src/output.rs:118` takes
+`default_output_config()`, so every 44.1 kHz file is resampled to whatever the
+device defaults to. `supported_output_configs()` would allow opening at the
+source rate, and the resampler already has an exact passthrough for that case.
+
+To work out:
+- Changing rate per track means reopening the stream *and* re-sizing `Shared`,
+  which the decoder thread captured `out_rate`/`out_ch` from. That is an engine
+  rebuild, not an output-stage change. Is it worth it?
+- What happens mid-playlist when consecutive tracks differ in rate — reopen
+  between tracks (a gap, and gapless/crossfade both break), or only on an
+  explicit stop?
+- Shared devices: taking the device at 44.1 kHz makes PipeWire resample it back
+  anyway unless the graph follows. Measure before assuming a gain exists.
+- Does this belong behind a preference ("bit-perfect / exclusive output")?
+
+**Mono fans out to every channel.** `resample.rs` `Mix::MonoFanOut` copies the
+one source channel to all output channels, so a mono file on a 5.1 device plays
+from the surrounds and the LFE too. Left alone deliberately when the downmix
+was rebuilt — it is the mirror of that question and was not part of the ask.
+
+To work out:
+- Front L/R only, centre only, or all channels? Each is defensible and they
+  sound different.
+- Should it reuse the role machinery in `audio/src/channels.rs`? That would
+  need the *output* layout, which cpal reports only as a count.
+
+### Stability and cost
+
+**No realtime thread priority.** cpal does not request it and the decoder
+thread is an ordinary thread, so a compositor repaint can preempt either. The
+`audio_thread_priority` crate handles both platforms.
+
+To work out:
+- Which threads — the cpal callback thread, the decoder thread, or both?
+- Linux needs RTKit or `CAP_SYS_NICE`; what is the behaviour when the request
+  is refused, and should that be visible or silent?
+- The dropout counters added in `860dc0f` are the way to tell whether this
+  changes anything. Measure first.
+
+**The controller polls every 3 ms while playing.** `audio/src/thread.rs:567`
+wakes ~330×/s just to re-check the buffer level. Correct, but a condvar
+signalled from the output callback would idle properly.
+
+To work out:
+- Signalling from the realtime callback needs care — a plain condvar notify can
+  take a lock. An eventfd/futex wake, or a lock-free flag plus a longer timeout,
+  may be the safer shape.
+- Is the wakeup cost actually measurable on battery? Worth checking before
+  touching a path that currently works.
+
+**Two hot spots in the buffer plumbing.** `resample.rs:177` does
+`in_buf[c].drain(..CHUNK)` per block, a memmove of the remaining tail per
+channel; `InputFeed::pending` is a `VecDeque<f32>` filled per-element via
+`extend(tmp.drain(..))`.
+
+To work out:
+- A read cursor or a ring for `in_buf` removes the memmove; is the churn worth
+  it without a profile saying it matters?
+- Profile first — this is guesswork until `perf` says otherwise.
+
+**The resampler is configured for a flexibility it never uses.**
+`resample.rs:79` sets `sinc_len: 128`, `oversampling_factor: 128`, `Cubic` —
+near the top of `SincFixedIn`'s cost curve — while the ratio is fixed for the
+whole track (`max_relative_ratio` is 1.0). rubato 0.16 ships `FftFixedIn`,
+which for a fixed rational ratio like 147:160 is much cheaper at comparable
+quality.
+
+To work out:
+- Confirm the quality claim rather than trusting it: null-test the two against
+  the same source, or compare spectra of a swept sine.
+- `FftFixedIn` has different latency and block behaviour — check it against the
+  EOF flush logic in `Resampler::flush`, which currently trims to exactly
+  `in_frames × ratio` and is what makes gapless transitions seamless.
+- Keep the sinc path as an option for people who want it, or replace outright?
+
+### Formats
+
+**No Opus, and several others.** `symphonia = { features = ["all"] }` reads as
+complete but ships no Opus decoder — the lockfile has mp3, flac, vorbis, aac,
+alac, adpcm and pcm, with isomp4/mkv/ogg/riff/caf containers. `.opus` files do
+not open at all. Also absent: WavPack, Musepack, APE, WMA, TTA, DSD.
+
+To work out:
+- Which of these actually matter for this collection? Opus is the obvious one;
+  the rest may be dead weight.
+- An external decoder behind a trait, or wait for symphonia? There is a
+  long-standing Opus issue upstream.
+- `audio/src/decode.rs` assumes one symphonia `FormatReader`; a second decoder
+  backend means an abstraction that does not exist yet.
+
+**Local files only.** `decode::open_format` is `File::open`, so there is no
+http/https and therefore no internet radio — arguably Winamp's second feature
+after skins.
+
+To work out:
+- A `MediaSource` impl over a buffered network reader is the mechanical part.
+  The harder parts: what the seek bar and duration mean for a live stream, how
+  ICY metadata reaches the title display, and what reconnect looks like.
+- Does the playlist model hold a URL at all? `tracks.rs` is path-shaped today,
+  and `m3u.rs` would need to stop resolving entries against the filesystem.
+- Buffering policy is a different problem from the local one — `buffer_frames`
+  is sized for decode latency, not network jitter.
+
+**No CUE sheets.** A single-file album rip cannot be split into tracks.
+
+To work out:
+- Parse alongside the audio file (`album.flac` + `album.cue`), or only when the
+  `.cue` is opened directly?
+- This is the same "a playlist entry is a path" assumption the streaming item
+  hits, plus an in-file offset — and the jump-to-bookmarks item above needs the
+  same thing. Worth settling the three together.
