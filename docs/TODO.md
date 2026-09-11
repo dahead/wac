@@ -124,12 +124,14 @@ To work out:
 ## Audio output: the rest of the review
 
 A read-through of the output path (`audio/src/{output,resample,decode,thread,
-eq,shared}.rs`) turned up twelve items. Four are done: dropout counting, the
-5.1 downmix and reopening a stream the device dropped in `860dc0f`, and the
-clip guard (a plain clamp to full scale, a preference defaulting to on, with
-the visualizer tapped post-clamp and a counted, rate-limited log line — no UI
-indicator). The eight below are the remainder, unpicked and undecided. Grouped
-by what they affect, not by priority.
+eq,shared}.rs`) turned up twelve items. Seven are done: dropout counting, the
+5.1 downmix and reopening a stream the device dropped in `860dc0f`; the clip
+guard; and the three cost items — the resampler kernel, the buffer plumbing and
+the controller's poll interval. What the measurements said is recorded in
+`bench_*` (`cargo test --release -p audio -- --ignored --nocapture bench`).
+
+The five below are the remainder, unpicked and undecided. Grouped by what they
+affect, not by priority.
 
 ### Quality
 
@@ -181,48 +183,27 @@ To work out:
 thread is an ordinary thread, so a compositor repaint can preempt either. The
 `audio_thread_priority` crate handles both platforms.
 
+Measured before deciding, and the measurement came up empty — which is why this
+is still here rather than done:
+
+- Under a load average of 20 on 16 cores, at the smallest configurable output
+  buffer (50 ms), the ring-underrun counters stayed at zero for a 25-second
+  run. So the *decoder* thread has no demonstrated problem to fix here.
+- The other half — the cpal callback missing its deadline — could not be
+  measured. The counters cannot see it (a callback that never runs cannot
+  report a short drain), and `pw-top`'s ERR column was checked against a known
+  failure, a 1.2-second `SIGSTOP` of the player, and did not move. An
+  instrument that misses a fault that large says nothing when it reads zero, so
+  no conclusion was drawn from it.
+
 To work out:
-- Which threads — the cpal callback thread, the decoder thread, or both?
+- Which threads — the cpal callback thread, the decoder thread, or both? On the
+  evidence so far only the callback thread is even a candidate.
+- An instrument that actually sees a late callback. `PIPEWIRE_DEBUG` xrun
+  logging, or a timestamp check inside the callback against the period length,
+  would both be verifiable against a deliberate stall.
 - Linux needs RTKit or `CAP_SYS_NICE`; what is the behaviour when the request
   is refused, and should that be visible or silent?
-- The dropout counters added in `860dc0f` are the way to tell whether this
-  changes anything. Measure first.
-
-**The controller polls every 3 ms while playing.** `audio/src/thread.rs:567`
-wakes ~330×/s just to re-check the buffer level. Correct, but a condvar
-signalled from the output callback would idle properly.
-
-To work out:
-- Signalling from the realtime callback needs care — a plain condvar notify can
-  take a lock. An eventfd/futex wake, or a lock-free flag plus a longer timeout,
-  may be the safer shape.
-- Is the wakeup cost actually measurable on battery? Worth checking before
-  touching a path that currently works.
-
-**Two hot spots in the buffer plumbing.** `resample.rs:177` does
-`in_buf[c].drain(..CHUNK)` per block, a memmove of the remaining tail per
-channel; `InputFeed::pending` is a `VecDeque<f32>` filled per-element via
-`extend(tmp.drain(..))`.
-
-To work out:
-- A read cursor or a ring for `in_buf` removes the memmove; is the churn worth
-  it without a profile saying it matters?
-- Profile first — this is guesswork until `perf` says otherwise.
-
-**The resampler is configured for a flexibility it never uses.**
-`resample.rs:79` sets `sinc_len: 128`, `oversampling_factor: 128`, `Cubic` —
-near the top of `SincFixedIn`'s cost curve — while the ratio is fixed for the
-whole track (`max_relative_ratio` is 1.0). rubato 0.16 ships `FftFixedIn`,
-which for a fixed rational ratio like 147:160 is much cheaper at comparable
-quality.
-
-To work out:
-- Confirm the quality claim rather than trusting it: null-test the two against
-  the same source, or compare spectra of a swept sine.
-- `FftFixedIn` has different latency and block behaviour — check it against the
-  EOF flush logic in `Resampler::flush`, which currently trims to exactly
-  `in_frames × ratio` and is what makes gapless transitions seamless.
-- Keep the sinc path as an option for people who want it, or replace outright?
 
 ### Formats
 

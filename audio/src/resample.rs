@@ -1,10 +1,18 @@
-//! Streaming windowed-sinc resampler + channel remapping.
+//! Streaming resampler + channel remapping.
 //!
 //! Converts decoded interleaved `f32` frames from the source rate/channel count
-//! to the output device's rate/channels. Rate conversion uses `rubato`'s
-//! band-limited windowed-sinc interpolator ([`SincFixedIn`]) for high quality
-//! (no aliasing on downsampling, minimal high-frequency roll-off); channel
-//! mapping is a simple up-mix/down-mix done before resampling.
+//! to the output device's rate/channels. Rate conversion uses `rubato`'s FFT
+//! overlap-add kernel ([`FftFixedIn`]) at the exact rational ratio — 147:160
+//! for 44.1 kHz into a 48 kHz device — which is what a fixed per-track ratio
+//! calls for; channel mapping is a simple up-mix/down-mix done before
+//! resampling.
+//!
+//! The windowed-sinc interpolator ([`SincFixedIn`]) this used to run is kept as
+//! [`Kind::Sinc`], as the reference the FFT kernel's quality is checked against
+//! rather than as a choice anyone makes: measured on tones from 100 Hz to
+//! 19 kHz, the two sit within a decibel of each other and both below the
+//! measurement's own floor, while the FFT kernel keeps more of the top octave
+//! (the sinc path cuts at 0.95·Nyquist) and costs about an eighth as much.
 //!
 //! Channel mapping folds the source layout onto the device's channel count via
 //! [`crate::channels`], which reads the file's own channel mask — so a 5.1
@@ -19,7 +27,8 @@
 //! mapping only), so same-rate playback is exact and zero-latency.
 
 use rubato::{
-    Resampler as _, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
+    FftFixedIn, Resampler as _, SincFixedIn, SincInterpolationParameters, SincInterpolationType,
+    WindowFunction,
 };
 
 use crate::channels::{ChannelRole, MixRows, downmix_rows};
@@ -27,6 +36,78 @@ use crate::channels::{ChannelRole, MixRows, downmix_rows};
 /// Input frames per resampler block. ~23 ms at 44.1 kHz — small enough to stay
 /// well under the engine's half-second buffer target.
 const CHUNK: usize = 1024;
+
+/// Which rate-conversion kernel to use. Playback always uses [`Kind::Fft`]; the
+/// sinc path is kept because it is the reference the FFT path is measured
+/// against (see the distortion tests below), not as a user-facing choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub enum Kind {
+    /// Band-limited windowed-sinc interpolator.
+    ///
+    /// Only the tests and benchmarks construct this; playback never does. High quality, and the most
+    /// expensive thing in the whole production path — roughly seven times the
+    /// cost of decoding the MP3 it is resampling.
+    Sinc,
+    /// FFT overlap-add at the exact rational ratio (147:160 for 44.1k→48k).
+    /// The ratio is fixed for a whole track, which is exactly the case this
+    /// kernel is built for.
+    Fft,
+}
+
+/// The rate-conversion kernel. `rubato`'s `Resampler` trait has generic
+/// methods, so it cannot be a trait object; the dispatch below is per block
+/// (~23 ms of audio), not per sample.
+enum Rate {
+    Sinc(Box<SincFixedIn<f32>>),
+    Fft(Box<FftFixedIn<f32>>),
+}
+
+// Neither rubato type is `Debug`; the kernel identity is all a reader needs.
+impl std::fmt::Debug for Rate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Rate::Sinc(_) => "Sinc",
+            Rate::Fft(_) => "Fft",
+        })
+    }
+}
+
+impl Rate {
+    fn output_frames_max(&self) -> usize {
+        match self {
+            Rate::Sinc(r) => r.output_frames_max(),
+            Rate::Fft(r) => r.output_frames_max(),
+        }
+    }
+
+    /// Output frames to drop at the head so output frame 0 is input frame 0.
+    ///
+    /// Not simply `output_delay()`: that reports the kernel's group delay, and
+    /// `SincFixedIn` already absorbs its own. Measured with an impulse at input
+    /// frame 0 (see the tests): the sinc kernel puts it at output frame 0 while
+    /// reporting 69, so honouring the report there would shift the stream by
+    /// 69 frames rather than align it. The FFT kernel reports 560 and really
+    /// does lag by 559.
+    fn head_delay(&self) -> usize {
+        match self {
+            Rate::Sinc(_) => 0,
+            Rate::Fft(r) => r.output_delay(),
+        }
+    }
+
+    /// Resample one full [`CHUNK`]-frame block, returning the frames written.
+    fn process(
+        &mut self,
+        ins: &[&[f32]],
+        out: &mut [Vec<f32>],
+    ) -> Result<usize, rubato::ResampleError> {
+        match self {
+            Rate::Sinc(r) => r.process_into_buffer(ins, out, None).map(|(_, w)| w),
+            Rate::Fft(r) => r.process_into_buffer(ins, out, None).map(|(_, w)| w),
+        }
+    }
+}
 
 /// How source channels map onto the output's channel count.
 #[derive(Debug)]
@@ -49,7 +130,7 @@ pub struct Resampler {
     /// Precomputed channel mapping — the source layout is fixed per track.
     mix: Mix,
     /// `None` when in/out rates match (channel-map passthrough, no rate change).
-    inner: Option<SincFixedIn<f32>>,
+    inner: Option<Rate>,
     /// Per-channel input awaiting a full [`CHUNK`]-frame block (planar).
     in_buf: Vec<Vec<f32>>,
     /// Per-channel output scratch, each sized to the resampler's max block.
@@ -58,6 +139,14 @@ pub struct Resampler {
     mapped: Vec<f32>,
     /// `out_rate / in_rate`, for sizing the flush.
     ratio: f64,
+    /// Output frames the kernel delays the signal by (0 for the sinc kernel,
+    /// ~560 — 12 ms — for the FFT one). Dropped from the head of the stream so
+    /// output stays sample-aligned with input; without that the exact-length
+    /// trim in [`Resampler::flush`] would leave the last 12 ms of every track
+    /// inside the resampler, which is audible at a gapless track change.
+    delay: usize,
+    /// How much of `delay` is still to be dropped.
+    delay_left: usize,
     /// Real (non-padding) input frames accepted so far.
     in_frames: u64,
     /// Output frames emitted so far.
@@ -70,25 +159,54 @@ impl Resampler {
     /// which fixes the channel mapping for the whole track; the matching
     /// channel *count* is still supplied per chunk in [`Resampler::process`].
     pub fn new(in_rate: u32, out_rate: u32, out_channels: usize, in_roles: &[ChannelRole]) -> Self {
+        Self::with_kind(in_rate, out_rate, out_channels, in_roles, Kind::Fft)
+    }
+
+    /// As [`Resampler::new`], with the kernel named explicitly. Only the tests
+    /// and the benchmarks ask for anything but [`Kind::Fft`].
+    pub fn with_kind(
+        in_rate: u32,
+        out_rate: u32,
+        out_channels: usize,
+        in_roles: &[ChannelRole],
+        kind: Kind,
+    ) -> Self {
         let ch = out_channels.max(1);
         let mix = build_mix(in_roles, ch);
         let inner = if in_rate == out_rate {
             None
         } else {
-            let params = SincInterpolationParameters {
-                sinc_len: 128,
-                f_cutoff: 0.95,
-                oversampling_factor: 128,
-                interpolation: SincInterpolationType::Cubic,
-                window: WindowFunction::BlackmanHarris2,
-            };
-            // ratio = out/in; fixed ratio (no live changes), so relative max = 1.0.
-            let r =
-                SincFixedIn::<f32>::new(out_rate as f64 / in_rate as f64, 1.0, params, CHUNK, ch)
-                    .expect("construct sinc resampler");
-            Some(r)
+            Some(match kind {
+                Kind::Sinc => {
+                    let params = SincInterpolationParameters {
+                        sinc_len: 128,
+                        f_cutoff: 0.95,
+                        oversampling_factor: 128,
+                        interpolation: SincInterpolationType::Cubic,
+                        window: WindowFunction::BlackmanHarris2,
+                    };
+                    // ratio = out/in; fixed ratio, so relative max = 1.0.
+                    Rate::Sinc(Box::new(
+                        SincFixedIn::<f32>::new(
+                            out_rate as f64 / in_rate as f64,
+                            1.0,
+                            params,
+                            CHUNK,
+                            ch,
+                        )
+                        .expect("construct sinc resampler"),
+                    ))
+                }
+                // One sub-chunk: the FFT size then covers a whole block, which
+                // is where this kernel's quality and its speed both come from.
+                Kind::Fft => Rate::Fft(Box::new(
+                    FftFixedIn::<f32>::new(in_rate as usize, out_rate as usize, CHUNK, 1, ch)
+                        .expect("construct fft resampler"),
+                )),
+            })
         };
         let out_block = inner.as_ref().map(|r| r.output_frames_max()).unwrap_or(0);
+        let delay = inner.as_ref().map(|r| r.head_delay()).unwrap_or(0);
         Self {
             out_channels: ch,
             mix,
@@ -97,6 +215,8 @@ impl Resampler {
             out_buf: vec![vec![0.0; out_block]; ch],
             mapped: Vec::new(),
             ratio: out_rate as f64 / in_rate as f64,
+            delay,
+            delay_left: delay,
             in_frames: 0,
             out_frames: 0,
         }
@@ -105,22 +225,24 @@ impl Resampler {
     /// Resample one input chunk, appending output frames to `out`.
     pub fn process(&mut self, input: &[f32], in_channels: usize, out: &mut Vec<f32>) {
         let ch = self.out_channels;
-        self.mapped.clear();
-        map_channels(&self.mix, input, in_channels, ch, &mut self.mapped);
 
-        // Same-rate: channel-mapped passthrough.
+        // Same-rate: channel-mapped passthrough, straight into the caller's
+        // buffer — no staging copy at all.
         if self.inner.is_none() {
-            out.extend_from_slice(&self.mapped);
+            map_channels(&self.mix, input, in_channels, ch, out);
             return;
         }
 
-        // De-interleave the mapped frames into the per-channel accumulators.
-        let frames = self.mapped.len() / ch;
-        for f in 0..frames {
-            for c in 0..ch {
-                self.in_buf[c].push(self.mapped[f * ch + c]);
-            }
-        }
+        // When the channel counts already match, the mapping is a copy; feed
+        // the de-interleaver from the decoder's buffer directly and skip
+        // staging every sample a second time.
+        let frames = if matches!(self.mix, Mix::Passthrough) && in_channels == ch {
+            deinterleave(input, &mut self.in_buf, ch)
+        } else {
+            self.mapped.clear();
+            map_channels(&self.mix, input, in_channels, ch, &mut self.mapped);
+            deinterleave(&self.mapped, &mut self.in_buf, ch)
+        };
         self.in_frames += frames as u64;
 
         self.run_blocks(out);
@@ -141,7 +263,10 @@ impl Resampler {
         // blocks (SincFixedIn only accepts full CHUNK-frame input). Excess
         // output past the expected total is trimmed below, so over-padding
         // costs a little compute but never appends audible silence.
-        let padded = (self.in_buf[0].len() + CHUNK).div_ceil(CHUNK) * CHUNK;
+        // Enough silence to push out the buffered tail *and* whatever the
+        // kernel is still holding back as delay, rounded up to whole blocks.
+        let delay_in = (self.delay as f64 / self.ratio).ceil() as usize;
+        let padded = (self.in_buf[0].len() + delay_in + CHUNK).div_ceil(CHUNK) * CHUNK;
         for buf in &mut self.in_buf {
             buf.resize(padded, 0.0);
         }
@@ -157,33 +282,123 @@ impl Resampler {
     /// Run full CHUNK-frame blocks while enough input is buffered, appending
     /// re-interleaved output frames to `out`.
     fn run_blocks(&mut self, out: &mut Vec<f32>) {
-        let ch = self.out_channels;
-        while self.in_buf[0].len() >= CHUNK {
+        let mut consumed = 0;
+        while self.in_buf[0].len() - consumed >= CHUNK {
             let written = {
-                let ins: Vec<&[f32]> = self.in_buf.iter().map(|b| &b[..CHUNK]).collect();
-                match self.inner.as_mut().unwrap().process_into_buffer(
-                    &ins,
-                    &mut self.out_buf,
-                    None,
-                ) {
-                    Ok((_read, written)) => written,
+                let ins: Vec<&[f32]> = self
+                    .in_buf
+                    .iter()
+                    .map(|b| &b[consumed..consumed + CHUNK])
+                    .collect();
+                match self
+                    .inner
+                    .as_mut()
+                    .unwrap()
+                    .process(&ins, &mut self.out_buf)
+                {
+                    Ok(written) => written,
                     Err(e) => {
                         tracing::warn!(error = %e, "resample block failed");
                         break;
                     }
                 }
             };
-            for c in 0..ch {
-                self.in_buf[c].drain(..CHUNK);
+            consumed += CHUNK;
+            // Drop the kernel's start-up delay before anything is emitted, so
+            // output frame 0 is input frame 0.
+            let skip = self.delay_left.min(written);
+            self.delay_left -= skip;
+            interleave(&self.out_buf, skip, written, out);
+            self.out_frames += (written - skip) as u64;
+        }
+        // One memmove of the sub-block tail per call, not one per block.
+        if consumed > 0 {
+            for buf in &mut self.in_buf {
+                buf.drain(..consumed);
             }
-            // Re-interleave the produced frames.
-            out.reserve(written * ch);
-            for f in 0..written {
-                for c in 0..ch {
-                    out.push(self.out_buf[c][f]);
+        }
+    }
+}
+
+/// What each kernel reports as its own delay, for the benchmarks.
+#[cfg(test)]
+pub(crate) fn reported_delays(in_rate: u32, out_rate: u32) -> (usize, usize) {
+    let mk = |kind| {
+        Resampler::with_kind(in_rate, out_rate, 1, &[ChannelRole::FrontLeft], kind)
+            .inner
+            .map(|r| r.head_delay())
+            .unwrap_or(0)
+    };
+    (mk(Kind::Sinc), mk(Kind::Fft))
+}
+
+/// The head delay a kernel is constructed with, for the tests.
+#[cfg(test)]
+pub(crate) fn head_delay_of(kind: Kind) -> usize {
+    Resampler::with_kind(44_100, 48_000, 1, &[ChannelRole::FrontLeft], kind).delay
+}
+
+/// Where an input impulse actually lands in the output, and how much of it is
+/// left: `(frame, peak)`. `output_delay()` is what a kernel *says*; this is what
+/// it does. The peak matters — a position alone cannot tell "the impulse is at
+/// frame 0" from "the impulse was cut off and frame 0 is the largest crumb
+/// left", which is how an over-eager delay skip hides itself.
+#[cfg(test)]
+pub(crate) fn measured_delay(kind: Kind, skip: usize) -> (usize, f32) {
+    let mut r = Resampler::with_kind(44_100, 48_000, 1, &[ChannelRole::FrontLeft], kind);
+    r.delay = skip;
+    r.delay_left = skip;
+    let mut input = vec![0.0f32; 8192];
+    input[0] = 1.0;
+    let mut out = Vec::new();
+    r.process(&input, 1, &mut out);
+    let at = (0..out.len())
+        .max_by(|&a, &b| out[a].abs().total_cmp(&out[b].abs()))
+        .unwrap_or(0);
+    (at, out.get(at).copied().unwrap_or(0.0).abs())
+}
+
+/// Split interleaved `src` into the per-channel accumulators, returning the
+/// frames appended. Stereo — every common case — gets a straight-line path;
+/// anything else strides.
+fn deinterleave(src: &[f32], dst: &mut [Vec<f32>], ch: usize) -> usize {
+    let frames = src.len() / ch;
+    for buf in dst.iter_mut() {
+        buf.reserve(frames);
+    }
+    match dst {
+        [l, r] if ch == 2 => {
+            for frame in src.chunks_exact(2) {
+                l.push(frame[0]);
+                r.push(frame[1]);
+            }
+        }
+        bufs => {
+            for (c, buf) in bufs.iter_mut().enumerate() {
+                buf.extend(src[c..].iter().step_by(ch).copied());
+            }
+        }
+    }
+    frames
+}
+
+/// Interleave frames `skip..end` of the per-channel output buffers onto `out`.
+fn interleave(src: &[Vec<f32>], skip: usize, end: usize, out: &mut Vec<f32>) {
+    let n = end - skip;
+    out.reserve(n * src.len());
+    match src {
+        [l, r] => {
+            for (a, b) in l[skip..end].iter().zip(&r[skip..end]) {
+                out.push(*a);
+                out.push(*b);
+            }
+        }
+        bufs => {
+            for f in skip..end {
+                for buf in bufs {
+                    out.push(buf[f]);
                 }
             }
-            self.out_frames += written as u64;
         }
     }
 }
@@ -264,7 +479,7 @@ fn map_channels(
 
 #[cfg(test)]
 mod tests {
-    use super::{Resampler, build_mix, map_channels};
+    use super::{Kind, Resampler, build_mix, map_channels};
     use crate::channels::{ChannelRole, canonical_roles};
 
     /// Map `input` through the mapping `in_roles`→`out_channels` resolves to.
@@ -437,6 +652,69 @@ mod tests {
             tail_peak > 0.5,
             "flushed tail should carry the sine, got peak {tail_peak}"
         );
+    }
+
+    // The kernel swap this file went through replaced a windowed-sinc
+    // interpolator with an FFT one, on the claim that the quality is the same.
+    // These two tests are that claim, kept as a guard rather than a memory.
+    #[test]
+    fn the_fft_kernel_holds_the_sinc_kernel_s_quality() {
+        use crate::bench::tone_sdr;
+        // Bin-centred tones (see `bench`): off-bin ones measure the analysis
+        // window's leakage skirt instead of the resampler.
+        let bin = 48_000.0f32 / 32_768.0;
+        for target in [1_000.0f32, 5_000.0, 10_000.0, 15_000.0, 19_000.0] {
+            let freq = (target / bin).round() * bin;
+            let (sinc_sdr, sinc_amp) = tone_sdr(Kind::Sinc, 44_100, 48_000, freq);
+            let (fft_sdr, fft_amp) = tone_sdr(Kind::Fft, 44_100, 48_000, freq);
+            // Both sit ~3 dB above the 136 dB analysis floor, i.e. neither's
+            // distortion is reachable by this measurement; 120 dB is a floor
+            // low enough that only a real regression trips it.
+            assert!(
+                fft_sdr > 120.0,
+                "{freq:.0} Hz: fft distortion floor rose to {fft_sdr:.1} dB"
+            );
+            assert!(
+                fft_sdr > sinc_sdr - 3.0,
+                "{freq:.0} Hz: fft {fft_sdr:.1} dB fell behind sinc {sinc_sdr:.1} dB"
+            );
+            // Amplitude: the sinc path cuts at 0.95·Nyquist and loses ~1% by
+            // 15 kHz, so the FFT path is allowed to be better but not worse.
+            assert!(
+                fft_amp > sinc_amp - 0.005,
+                "{freq:.0} Hz: fft amplitude {fft_amp:.4} below sinc {sinc_amp:.4}"
+            );
+            assert!(
+                (0.98..=1.02).contains(&fft_amp),
+                "{freq:.0} Hz: fft amplitude {fft_amp:.4} off unity"
+            );
+        }
+    }
+
+    // Gapless needs more than the right frame *count*: the stream has to come
+    // out where it went in. The FFT kernel lags by 559 frames, and with
+    // `flush`'s exact-length trim an uncompensated lag silently eats the last
+    // 12 ms of every track — precisely where a gapless transition happens.
+    //
+    // An impulse is the instrument for this, not a tone: a tone's correlation
+    // repeats every cycle, so a 559-frame lag is indistinguishable from a
+    // 7-frame one. The peak *amplitude* is checked alongside the position
+    // because a position on its own cannot tell "the impulse is at frame 0"
+    // from "the impulse was skipped past and frame 0 is the largest crumb
+    // left" — which is exactly how an over-eager delay skip hides.
+    #[test]
+    fn an_impulse_comes_out_where_it_went_in() {
+        for kind in [Kind::Sinc, Kind::Fft] {
+            let (at, peak) = super::measured_delay(kind, super::head_delay_of(kind));
+            assert!(
+                at <= 1,
+                "{kind:?}: an impulse at input frame 0 came out at output frame {at}"
+            );
+            assert!(
+                peak > 0.5,
+                "{kind:?}: the impulse arrived at frame {at} with only {peak:.3} of it left"
+            );
+        }
     }
 
     #[test]

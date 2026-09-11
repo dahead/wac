@@ -346,6 +346,17 @@ skins and streaming are out of scope for this release.
 What is still open — known issues and ideas not yet specified — is tracked in
 [`docs/TODO.md`](docs/TODO.md).
 
+The audio production path carries its own timing harness, so a change to it can be measured
+rather than argued about:
+
+```sh
+cargo test --release -p audio -- --ignored --nocapture bench
+```
+
+Each line reports a real-time factor — how many seconds of audio one second of CPU produces —
+for decoding, resampling, the EQ and the mixer's hand-off buffer, plus the resampler's
+distortion floor against the analysis floor of the measurement itself.
+
 ---
 
 ## Links

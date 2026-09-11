@@ -1,4 +1,3 @@
-use std::collections::VecDeque;
 use std::f32::consts::FRAC_PI_2;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -56,8 +55,13 @@ struct InputFeed {
     rg_album_db: Option<f32>,
     /// Decoder returned end-of-stream.
     eof: bool,
-    /// Resampled interleaved output not yet consumed by the mixer.
-    pending: VecDeque<f32>,
+    /// Resampled interleaved output not yet consumed by the mixer. A `Vec` with
+    /// a read cursor rather than a `VecDeque`: every produced sample crosses
+    /// this buffer twice, and filling and draining it by whole slices instead of
+    /// element by element measures ~10x cheaper (see `bench_pending_buffer`).
+    pending: Vec<f32>,
+    /// How much of `pending` the mixer has already taken.
+    head: usize,
 }
 
 /// Per-feed ReplayGain multiplier for `mode` (0=off,1=track,2=album) + `preamp`
@@ -96,19 +100,27 @@ impl InputFeed {
             rg_track_db,
             rg_album_db,
             eof: false,
-            pending: VecDeque::new(),
+            pending: Vec::new(),
+            head: 0,
         })
     }
 
     /// Top up `pending` to at least `want` interleaved samples (or until EOF).
     fn fill_to(&mut self, want: usize, tmp: &mut Vec<f32>) {
+        // Retire what the mixer already took, once per top-up. Wholly consumed
+        // (the single-feed case) this is a `clear`; mid-crossfade it moves the
+        // unread remainder once, not once per sample.
+        if self.head > 0 {
+            self.pending.drain(..self.head);
+            self.head = 0;
+        }
         let in_ch = self.dec.channels;
         while self.pending.len() < want && !self.eof {
             match self.dec.next_chunk() {
                 Some(chunk) => {
                     tmp.clear();
                     self.res.process(chunk, in_ch, tmp);
-                    self.pending.extend(tmp.drain(..));
+                    self.pending.extend_from_slice(tmp);
                 }
                 None => {
                     self.eof = true;
@@ -116,20 +128,25 @@ impl InputFeed {
                     // isn't dropped (matters for gapless transitions).
                     tmp.clear();
                     self.res.flush(tmp);
-                    self.pending.extend(tmp.drain(..));
+                    self.pending.extend_from_slice(tmp);
                 }
             }
         }
     }
 
+    /// Interleaved samples the mixer has not taken yet.
+    fn unread(&self) -> &[f32] {
+        &self.pending[self.head..]
+    }
+
     /// Frames currently buffered.
     fn frames(&self, out_ch: usize) -> usize {
-        self.pending.len() / out_ch
+        self.unread().len() / out_ch
     }
 
     /// EOF reached and nothing left to emit.
     fn drained(&self) -> bool {
-        self.eof && self.pending.is_empty()
+        self.eof && self.head >= self.pending.len()
     }
 
     /// Reset to play from `secs` (re-seek + fresh resampler + clear pending).
@@ -142,6 +159,7 @@ impl InputFeed {
             &self.dec.channel_roles,
         );
         self.pending.clear();
+        self.head = 0;
         self.eof = false;
     }
 }
@@ -255,24 +273,28 @@ fn produce_crossfade(
     );
     scratch.clear();
     scratch.reserve(n * out_ch);
-    // Bulk-drain both feeds (one head update each) instead of a `pop_front`
-    // per sample; a drained-out feed (EOF) is zero-padded via `unwrap_or`.
-    let take_a = (n * out_ch).min(primary.pending.len());
-    let take_b = (n * out_ch).min(incoming.pending.len());
-    let mut a_it = primary.pending.drain(..take_a);
-    let mut b_it = incoming.pending.drain(..take_b);
-    for f in 0..n {
-        let t = (xf.pos + f as u64) as f32 / xf.total as f32;
-        let (cos_t, g_in) = xfade_gains(t);
-        let g_out = xf.out_entry * cos_t;
-        for _ in 0..out_ch {
-            let a = a_it.next().unwrap_or(0.0);
-            let b = b_it.next().unwrap_or(0.0);
-            scratch.push(a * g_out * rg_a + b * g_in * rg_b);
+    // Read both feeds through their cursors; a feed that has run dry (EOF)
+    // is zero-padded via `unwrap_or`.
+    let want = n * out_ch;
+    let take_a = want.min(primary.unread().len());
+    let take_b = want.min(incoming.unread().len());
+    {
+        let a = &primary.unread()[..take_a];
+        let b = &incoming.unread()[..take_b];
+        for f in 0..n {
+            let t = (xf.pos + f as u64) as f32 / xf.total as f32;
+            let (cos_t, g_in) = xfade_gains(t);
+            let g_out = xf.out_entry * cos_t;
+            for c in 0..out_ch {
+                let i = f * out_ch + c;
+                let sa = a.get(i).copied().unwrap_or(0.0);
+                let sb = b.get(i).copied().unwrap_or(0.0);
+                scratch.push(sa * g_out * rg_a + sb * g_in * rg_b);
+            }
         }
     }
-    drop(a_it);
-    drop(b_it);
+    primary.head += take_a;
+    incoming.head += take_b;
     xf.pos += n as u64;
     eq.process(scratch);
     dsp.process(scratch, out_rate, out_ch);
@@ -509,24 +531,21 @@ pub(crate) fn decoder_thread(rx: Receiver<Command>, shared: Arc<Shared>, dsp_ini
 
         let now = Instant::now();
 
-        // Surface dropouts counted by the output callback.
+        // Surface dropouts counted by the output callback. Rate-limited the
+        // same way as the clip report below, and for the same reason: an
+        // unchanged count between two polls is the normal state between
+        // callbacks, not a quiet spell, so it must not reopen the window.
         let underruns = shared.underruns.load(RELAXED);
-        if underruns != last_underruns {
-            if now >= next_underrun_log_at {
-                tracing::warn!(
-                    total = underruns,
-                    since_last = underruns - last_underruns,
-                    silent_frames = shared.underrun_frames.load(RELAXED),
-                    buffer_ms = shared.buffer_frames.load(RELAXED) * 1000 / out_rate.max(1),
-                    "output underrun: the ring starved and the device got silence"
-                );
-                last_underruns = underruns;
-                next_underrun_log_at = now + Duration::from_secs(1);
-            }
-        } else {
-            // Quiet again: report the next burst immediately rather than
-            // swallowing it inside a stale rate-limit window.
-            next_underrun_log_at = now;
+        if underruns != last_underruns && now >= next_underrun_log_at {
+            tracing::warn!(
+                total = underruns,
+                since_last = underruns - last_underruns,
+                silent_frames = shared.underrun_frames.load(RELAXED),
+                buffer_ms = shared.buffer_frames.load(RELAXED) * 1000 / out_rate.max(1),
+                "output underrun: the ring starved and the device got silence"
+            );
+            last_underruns = underruns;
+            next_underrun_log_at = now + Duration::from_secs(1);
         }
 
         // Surface clipping the output stage had to clamp. No "quiet again"
@@ -580,12 +599,24 @@ pub(crate) fn decoder_thread(rx: Receiver<Command>, shared: Arc<Shared>, dsp_ini
 
         if !(active && primary.is_some() && buffered < target) {
             // Nothing to produce: block on the channel instead of busy-polling.
-            // While audio flows (or a fade rings down) wake every few ms to
-            // re-check the buffer level / master gain; when idle (stopped or
-            // paused, where only a command changes anything) wake rarely.
-            let timeout = if active || pending != Pending::None {
+            // A command wakes this immediately whatever the timeout, so the
+            // timeout only governs how often the buffer level is re-examined.
+            let timeout = if pending != Pending::None {
+                // A fade is ringing down; the master gain has to be watched
+                // finely or the stop/pause lands visibly late.
                 Duration::from_millis(3)
+            } else if active {
+                // Playing and topped up. The device drains the ring at a known
+                // rate, so compute when it will next want more instead of
+                // waking ~330 times a second to look at a buffer that is still
+                // full. Half the target is the low-water mark — below that the
+                // producer should be awake — and 50 ms (one production block)
+                // is the ceiling, so top-ups stay regular at any buffer depth.
+                let headroom = buffered.saturating_sub(target / 2) / out_ch;
+                let ms = headroom as u64 * 1000 / out_rate.max(1) as u64;
+                Duration::from_millis(ms.clamp(3, 50))
             } else {
+                // Stopped or paused: only a command changes anything.
                 Duration::from_millis(50)
             };
             match rx.recv_timeout(timeout) {
@@ -671,11 +702,12 @@ pub(crate) fn decoder_thread(rx: Receiver<Command>, shared: Arc<Shared>, dsp_ini
         let (produced, eof) = {
             let p = primary.as_mut().unwrap();
             p.fill_to(block, &mut tmp);
-            if p.pending.is_empty() {
+            if p.unread().is_empty() {
                 (false, p.eof)
             } else {
                 scratch.clear();
-                scratch.extend(p.pending.drain(..));
+                scratch.extend_from_slice(p.unread());
+                p.head = p.pending.len();
                 let rg = feed_rg_gain(p.rg_track_db, p.rg_album_db, rg_mode, rg_preamp);
                 if rg != 1.0 {
                     for s in scratch.iter_mut() {
@@ -707,7 +739,75 @@ pub(crate) fn decoder_thread(rx: Receiver<Command>, shared: Arc<Shared>, dsp_ini
 
 #[cfg(test)]
 mod tests {
-    use super::{feed_rg_gain, rg_linear, xfade_gains};
+    use super::{Crossfade, InputFeed, feed_rg_gain, produce_crossfade, rg_linear, xfade_gains};
+    use crate::shared::{RELAXED, Shared};
+
+    fn demo() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets/demo.mp3")
+    }
+
+    // The crossfade mixer reads both feeds through a cursor into a shared
+    // buffer rather than draining them. Cursor arithmetic is the kind of thing
+    // that silently repeats or skips a few hundred samples per block and still
+    // sounds roughly right, so this checks the bookkeeping rather than the
+    // sound: every frame the fade claims to have advanced must be a frame that
+    // was actually taken from each feed, exactly once.
+    #[test]
+    fn a_crossfade_consumes_each_feed_once_and_only_once() {
+        let (out_rate, out_ch, block) = (44_100u32, 2usize, 4096usize);
+        let shared = Shared::new(out_rate, out_ch);
+        shared.active.store(true, RELAXED);
+        let mut a = InputFeed::open(&demo(), out_rate, out_ch).expect("open demo");
+        let mut b = InputFeed::open(&demo(), out_rate, out_ch).expect("open demo");
+        let mut eq = crate::eq::Eq::new(out_rate, out_ch);
+        let mut dsp = dsp::DspHost::new();
+        let mut scratch = Vec::new();
+        let mut tmp = Vec::new();
+        let mut xf = Crossfade {
+            total: out_rate as u64, // a 1-second fade
+            pos: 0,
+            out_entry: 1.0,
+        };
+
+        let mut taken_a = 0usize;
+        let mut taken_b = 0usize;
+        for _ in 0..12 {
+            let buffered = shared.output_buffered();
+            produce_crossfade(
+                &shared,
+                &mut a,
+                &mut b,
+                &mut xf,
+                &mut eq,
+                &mut dsp,
+                &mut scratch,
+                &mut tmp,
+                out_rate,
+                out_ch,
+                block,
+                0,
+                0.0,
+            );
+            // `produce_crossfade` tops both feeds up first, and that retires
+            // the previous call's consumed head and zeroes the cursor — so
+            // after the call each cursor is exactly what this call took.
+            let pushed = shared.output_buffered() - buffered;
+            if pushed == 0 {
+                break;
+            }
+            taken_a += a.head;
+            taken_b += b.head;
+            assert_eq!(
+                pushed % out_ch,
+                0,
+                "the mixer emitted a partial frame, so the channels have slipped"
+            );
+        }
+        assert!(xf.pos > 0, "the fade never advanced");
+        let frames = xf.pos as usize * out_ch;
+        assert_eq!(taken_a, frames, "outgoing feed: consumed != faded");
+        assert_eq!(taken_b, frames, "incoming feed: consumed != faded");
+    }
 
     #[test]
     fn rg_mode_selects_and_falls_back() {
