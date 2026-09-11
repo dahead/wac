@@ -32,6 +32,7 @@ impl App {
                 .engine
                 .as_ref()
                 .map_or(0.0, AudioEngine::replaygain_preamp),
+            clip_guard: self.engine.as_ref().is_some_and(AudioEngine::clip_guard),
             shuffle: self.shuffle,
             repeat: self.repeat,
             viz,
@@ -118,6 +119,12 @@ impl App {
                         -0.5
                     };
                     e.set_replaygain_preamp((e.replaygain_preamp() + d).clamp(-12.0, 12.0));
+                }
+                self.redraw_settings();
+            }
+            A::ToggleClipGuard => {
+                if let Some(e) = &self.engine {
+                    e.set_clip_guard(!e.clip_guard());
                 }
                 self.redraw_settings();
             }

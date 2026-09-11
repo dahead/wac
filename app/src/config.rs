@@ -34,6 +34,9 @@ pub struct Config {
     pub replaygain_mode: u8,
     /// ReplayGain preamp in dB.
     pub replaygain_preamp: f32,
+    /// Clamp the output to [-1, 1] before it reaches the device. On by default;
+    /// off passes the samples through exactly as produced.
+    pub clip_guard: bool,
     /// Crossfade length between tracks in seconds (0 = disabled ⇒ gapless).
     pub crossfade_secs: f64,
     /// Manual-skip crossfade length in seconds (0 = hard-cut + fade-in),
@@ -115,6 +118,7 @@ impl Default for Config {
             eq_gains: vec![0.0; 10],
             replaygain_mode: 0,
             replaygain_preamp: 0.0,
+            clip_guard: true,
             crossfade_secs: 2.0,
             crossfade_manual_secs: 0.0,
             output_buffer_ms: 500,
@@ -225,6 +229,7 @@ mod tests {
             eq_gains: vec![1.0, -2.0, 0.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             replaygain_mode: 2,
             replaygain_preamp: -3.0,
+            clip_guard: false,
             crossfade_secs: 3.5,
             crossfade_manual_secs: 1.5,
             output_buffer_ms: 750,
@@ -273,6 +278,10 @@ mod tests {
         assert_eq!(back.eq_gains.len(), 10);
         assert_eq!(back.replaygain_mode, 2);
         assert_eq!(back.replaygain_preamp, -3.0);
+        assert!(
+            !back.clip_guard,
+            "an off clip guard must survive the round trip"
+        );
         assert_eq!(back.crossfade_secs, 3.5);
         assert_eq!(back.crossfade_manual_secs, 1.5);
         assert_eq!(back.output_buffer_ms, 750);

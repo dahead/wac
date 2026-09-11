@@ -268,6 +268,27 @@ impl AudioEngine {
         )
     }
 
+    /// Enable or bypass the clip guard — the clamp to [-1, 1] the output stage
+    /// applies just before the device. On by default; off hands the samples to
+    /// the device exactly as produced (and stops the counters below moving,
+    /// since nothing is being clamped to count).
+    pub fn set_clip_guard(&self, on: bool) {
+        self.shared.clip_guard.store(on, RELAXED);
+    }
+    /// Whether the clip guard is enabled.
+    pub fn clip_guard(&self) -> bool {
+        self.shared.clip_guard.load(RELAXED)
+    }
+    /// Clipping since launch: `(frames clamped, peak as a multiple of full
+    /// scale)`. A peak of 1.4 means the loudest sample was 40% past full scale —
+    /// take that much back out of the EQ preamp or ReplayGain preamp.
+    pub fn clipping(&self) -> (u64, f32) {
+        (
+            self.shared.clipped_frames.load(RELAXED),
+            self.shared.clip_peak(),
+        )
+    }
+
     /// Enable or bypass the equalizer.
     pub fn set_eq_enabled(&self, on: bool) {
         self.shared.eq_enabled.store(on, RELAXED);

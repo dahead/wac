@@ -352,6 +352,10 @@ pub(crate) fn decoder_thread(rx: Receiver<Command>, shared: Arc<Shared>, dsp_ini
     // must not become a run of log writes).
     let mut last_underruns = 0u64;
     let mut next_underrun_log_at = Instant::now();
+    // Same shape for the clip guard: it clamps silently in the callback, so the
+    // only way anyone learns the signal is too hot is this log line.
+    let mut last_clipped = 0u64;
+    let mut next_clip_log_at = Instant::now();
     // A command received by the blocking wait at the bottom of the loop, fed
     // back into the drain below so all commands run through one handler.
     let mut queued: Option<Command> = None;
@@ -523,6 +527,26 @@ pub(crate) fn decoder_thread(rx: Receiver<Command>, shared: Arc<Shared>, dsp_ini
             // Quiet again: report the next burst immediately rather than
             // swallowing it inside a stale rate-limit window.
             next_underrun_log_at = now;
+        }
+
+        // Surface clipping the output stage had to clamp. No "quiet again"
+        // reset of the window: this loop polls faster than the callback fires,
+        // so an unchanged count is the normal state between callbacks, not a
+        // quiet spell — resetting on it defeats the rate limit entirely. After a
+        // genuinely quiet stretch the deadline is long past, so the next burst
+        // still reports immediately.
+        let clipped = shared.clipped_frames.load(RELAXED);
+        if clipped != last_clipped && now >= next_clip_log_at {
+            let peak = shared.clip_peak();
+            tracing::warn!(
+                total_frames = clipped,
+                since_last = clipped - last_clipped,
+                peak = format!("{peak:.2}x"),
+                peak_db = format!("{:+.1}dB", 20.0 * peak.max(1e-9).log10()),
+                "output clipped: the signal exceeded full scale and was clamped"
+            );
+            last_clipped = clipped;
+            next_clip_log_at = now + Duration::from_secs(1);
         }
 
         // Finalize a pending fade-out once the master gain has rung down (or the

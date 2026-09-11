@@ -28,6 +28,7 @@ pub enum Setting {
     Eq,
     ReplayGain,
     ReplayGainPreamp,
+    ClipGuard,
     Crossfade,
     CrossfadeManual,
     FadeIn,
@@ -49,11 +50,12 @@ pub enum Setting {
     Dsp,
 }
 
-const ROWS: [Setting; 23] = [
+const ROWS: [Setting; 24] = [
     Setting::Volume,
     Setting::Eq,
     Setting::ReplayGain,
     Setting::ReplayGainPreamp,
+    Setting::ClipGuard,
     Setting::Crossfade,
     Setting::CrossfadeManual,
     Setting::FadeIn,
@@ -87,6 +89,7 @@ pub enum Action {
     CycleReplayGain,
     ReplayGainPreampDown,
     ReplayGainPreampUp,
+    ToggleClipGuard,
     CrossfadeDown,
     CrossfadeUp,
     CrossfadeManualDown,
@@ -124,6 +127,8 @@ pub struct Ui<'a> {
     pub replaygain: &'a str,
     /// ReplayGain preamp in dB.
     pub replaygain_preamp: f32,
+    /// Output clip guard (clamp to full scale before the device).
+    pub clip_guard: bool,
     pub shuffle: bool,
     pub repeat: bool,
     /// Visualizer mode label ("SPECTRUM" / "SCOPE" / "OFF").
@@ -227,6 +232,7 @@ pub fn hit_test(x: f32, y: f32) -> Option<Action> {
         Setting::ReplayGainPreamp => {
             split_value(x, Action::ReplayGainPreampDown, Action::ReplayGainPreampUp)
         }
+        Setting::ClipGuard => Action::ToggleClipGuard,
         Setting::Crossfade => split_value(x, Action::CrossfadeDown, Action::CrossfadeUp),
         Setting::CrossfadeManual => {
             split_value(x, Action::CrossfadeManualDown, Action::CrossfadeManualUp)
@@ -268,6 +274,7 @@ fn row_text(s: Setting, ui: &Ui) -> (&'static str, String) {
         Setting::Eq => ("EQUALIZER", on(ui.eq_on)),
         Setting::ReplayGain => ("REPLAY GAIN", ui.replaygain.to_string()),
         Setting::ReplayGainPreamp => ("RG PREAMP", format!("{:+.1}dB", ui.replaygain_preamp)),
+        Setting::ClipGuard => ("CLIP GUARD", on(ui.clip_guard)),
         Setting::Crossfade => ("CROSSFADE", secs_value(ui.crossfade_secs)),
         Setting::CrossfadeManual => ("XFADE ON SKIP", secs_value(ui.crossfade_manual_secs)),
         Setting::FadeIn => ("FADE IN", secs_value(ui.fade_in_secs)),

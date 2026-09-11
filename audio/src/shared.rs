@@ -159,6 +159,19 @@ pub(crate) struct Shared {
     pub(crate) underruns: AtomicU64,
     /// Frames of silence emitted because the ring was starved.
     pub(crate) underrun_frames: AtomicU64,
+    /// Whether the output stage clamps to [-1, 1] before handing samples to the
+    /// device. On by default: EQ preamp, per-band gain, ReplayGain preamp and
+    /// the DSP chain can all push the signal past full scale, and everything
+    /// downstream clips it anyway — worse, and out of our hands. Off = the
+    /// samples reach the device exactly as produced.
+    pub(crate) clip_guard: AtomicBool,
+    /// Frames in which the guard clamped at least one sample. Bumped by the
+    /// realtime callback (atomics only); the controller does the logging.
+    pub(crate) clipped_frames: AtomicU64,
+    /// Largest absolute sample value the guard has seen, as `f32` bits. Says how
+    /// far past full scale the signal went, which is what tells the user how
+    /// much gain to take back out.
+    pub(crate) clip_peak_bits: AtomicU32,
     /// Incremented each time the decoder flows gaplessly into the queued track,
     /// so the UI can sync the playlist's current index.
     pub(crate) advance_count: AtomicU64,
@@ -215,6 +228,9 @@ impl Shared {
             played_frames: AtomicU64::new(0),
             underruns: AtomicU64::new(0),
             underrun_frames: AtomicU64::new(0),
+            clip_guard: AtomicBool::new(true),
+            clipped_frames: AtomicU64::new(0),
+            clip_peak_bits: AtomicU32::new(0.0f32.to_bits()),
             advance_count: AtomicU64::new(0),
             total_bits: AtomicU64::new(0),
             // Sized for ~4 s at the output format: comfortably above the largest
@@ -270,6 +286,21 @@ impl Shared {
         self.master_target_bits
             .store(target.clamp(0.0, 1.0).to_bits(), RELAXED);
         self.master_step_bits.store(step.to_bits(), RELAXED);
+    }
+
+    /// Record a clipping burst from the output callback: `frames` frames in
+    /// which at least one sample was clamped, and the largest absolute value
+    /// seen. Comparing `f32` bit patterns is a valid ordering here because the
+    /// peak is non-negative; a non-finite one is dropped rather than stored.
+    pub(crate) fn record_clipping(&self, frames: u64, peak: f32) {
+        self.clipped_frames.fetch_add(frames, RELAXED);
+        if peak.is_finite() {
+            self.clip_peak_bits.fetch_max(peak.to_bits(), RELAXED);
+        }
+    }
+    /// Largest absolute sample value the clip guard has seen (`1.0` = full scale).
+    pub(crate) fn clip_peak(&self) -> f32 {
+        f32::from_bits(self.clip_peak_bits.load(RELAXED))
     }
 
     // --- Output stage: the PCM ring buffer lives here (the realtime callback

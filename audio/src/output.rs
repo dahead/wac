@@ -331,6 +331,12 @@ where
         let mut mg = shared.master_gain();
         let target = shared.master_target();
         let step = shared.master_step();
+        // Clip guard: the last stage before the device. Read once per callback,
+        // and its counters accumulated locally — the realtime thread touches the
+        // atomics once at the end, not once per clamped sample.
+        let guard = shared.clip_guard.load(RELAXED);
+        let mut clipped_frames = 0u64;
+        let mut clip_peak = 0.0f32;
         staging.resize(data.len(), 0.0);
         // One bulk lock-free drain. The controller pushes whole frames, so this
         // yields whole frames; anything short is an underrun (rest stays silent).
@@ -340,6 +346,7 @@ where
             let base = f * channels;
             let mut frame_l = 0.0f32;
             let mut frame_r = 0.0f32;
+            let mut frame_clipped = false;
             for c in 0..channels {
                 // Balance: attenuate the L/R channels (channels 0/1) of each
                 // frame; leave any further channels unchanged.
@@ -348,10 +355,20 @@ where
                     1 => rg,
                     _ => 1.0,
                 };
-                let v = staging[base + c] * vol * mg * bal;
+                let mut v = staging[base + c] * vol * mg * bal;
+                // Bound the accumulated gain (EQ preamp + bands, ReplayGain
+                // preamp, the DSP chain) before it leaves the process. Without
+                // this the overshoot is still clipped, just by the sample cast
+                // or by the server — hard clipping either way, and unmeasured.
+                if guard && !(-1.0..=1.0).contains(&v) {
+                    clip_peak = clip_peak.max(v.abs());
+                    frame_clipped = true;
+                    v = v.clamp(-1.0, 1.0);
+                }
                 data[base + c] = T::from_sample(v);
                 // Tap left/right for the stereo visualizer; mono output (1ch)
-                // feeds both channels the same value.
+                // feeds both channels the same value. Post-clamp, so the
+                // visualizer shows what the device actually got.
                 match c {
                     0 => {
                         frame_l = v;
@@ -365,6 +382,7 @@ where
             }
             // Lock-free tap write — never blocks the realtime thread.
             shared.viz.push(frame_l, frame_r);
+            clipped_frames += u64::from(frame_clipped);
             // Advance the master-gain ramp one frame toward target.
             if mg < target {
                 mg = (mg + step).min(target);
@@ -374,6 +392,9 @@ where
         }
         written = frames * channels;
         shared.set_master_gain(mg);
+        if clipped_frames > 0 {
+            shared.record_clipping(clipped_frames, clip_peak);
+        }
         if frames > 0 {
             shared.played_frames.fetch_add(frames as u64, RELAXED);
         }
@@ -473,6 +494,64 @@ mod tests {
         let mut staging = Vec::new();
         fill(&mut data, &s, 2, &mut staging);
         assert_eq!(s.underruns.load(RELAXED), 0);
+    }
+
+    // The guard's job is invisible when it works, so the tests check the
+    // counters against material that is definitely too hot rather than trusting
+    // a quiet log.
+    #[test]
+    fn an_over_full_scale_signal_is_clamped_and_counted() {
+        let s = playing();
+        s.buffer.push(&[2.0, -3.0, 0.5, -0.5]); // 2 stereo frames, first too hot
+        let mut data = [0.0f32; 4];
+        let mut staging = Vec::new();
+        fill(&mut data, &s, 2, &mut staging);
+        assert_eq!(data, [1.0, -1.0, 0.5, -0.5]);
+        assert_eq!(
+            s.clipped_frames.load(RELAXED),
+            1,
+            "one frame, not one sample"
+        );
+        assert_eq!(s.clip_peak(), 3.0, "the peak is the worst sample seen");
+    }
+
+    #[test]
+    fn a_signal_within_full_scale_is_untouched() {
+        let s = playing();
+        s.buffer.push(&[1.0, -1.0, 0.25, -0.25]);
+        let mut data = [0.0f32; 4];
+        let mut staging = Vec::new();
+        fill(&mut data, &s, 2, &mut staging);
+        assert_eq!(data, [1.0, -1.0, 0.25, -0.25]);
+        assert_eq!(s.clipped_frames.load(RELAXED), 0);
+    }
+
+    #[test]
+    fn the_guard_can_be_switched_off() {
+        let s = playing();
+        s.clip_guard.store(false, RELAXED);
+        s.buffer.push(&[2.0, -3.0]);
+        let mut data = [0.0f32; 2];
+        let mut staging = Vec::new();
+        fill(&mut data, &s, 2, &mut staging);
+        assert_eq!(data, [2.0, -3.0], "off means the samples pass through");
+        assert_eq!(s.clipped_frames.load(RELAXED), 0);
+    }
+
+    #[test]
+    fn the_visualizer_tap_sees_the_clamped_signal() {
+        let s = playing();
+        s.buffer.push(&[4.0, -4.0]);
+        let mut data = [0.0f32; 2];
+        let mut staging = Vec::new();
+        fill(&mut data, &s, 2, &mut staging);
+        let (mut l, mut r) = (Vec::new(), Vec::new());
+        s.viz.latest_stereo(1, &mut l, &mut r);
+        assert_eq!(
+            (l[0], r[0]),
+            (1.0, -1.0),
+            "the tap must not exceed the window"
+        );
     }
 
     #[test]

@@ -37,6 +37,10 @@ More screenshots (all windows, both bundled skins, MilkDrop): [`SCREENSHOTS.md`]
 - **Crossfade and fades.** Track-change crossfade, a separate manual-skip crossfade length,
   fade-in on play, and fade-out on stop/pause — each individually configurable.
 - **Output control.** Pick the output device and the output buffer length in the settings panel.
+- **Clip guard.** A clamp to full scale as the last step before the device, so a hot EQ preamp or
+  ReplayGain setting cannot hand the audio server an out-of-range signal. On by default
+  (**CLIP GUARD** in the settings panel); when it engages it logs how far past full scale the
+  signal went.
 - **Visualizer.** A spectrum analyzer (with peak-hold) and an oscilloscope, colored from the
   skin's palette. Click the display to cycle Spectrum → Scope → Off.
 - **AVS visualizer.** A pure-Rust reimplementation of Nullsoft AVS 2.81d in a separate window:

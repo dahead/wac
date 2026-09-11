@@ -124,28 +124,14 @@ To work out:
 ## Audio output: the rest of the review
 
 A read-through of the output path (`audio/src/{output,resample,decode,thread,
-eq,shared}.rs`) turned up twelve items. Three were picked and are done in
-`860dc0f` — dropout counting, the 5.1 downmix, and reopening a stream the
-device dropped. The nine below are the remainder, unpicked and undecided.
-Grouped by what they affect, not by priority.
+eq,shared}.rs`) turned up twelve items. Four are done: dropout counting, the
+5.1 downmix and reopening a stream the device dropped in `860dc0f`, and the
+clip guard (a plain clamp to full scale, a preference defaulting to on, with
+the visualizer tapped post-clamp and a counted, rate-limited log line — no UI
+indicator). The eight below are the remainder, unpicked and undecided. Grouped
+by what they affect, not by priority.
 
 ### Quality
-
-**Nothing clamps before the device.** `audio/src/output.rs:352` converts
-`staging * vol * mg * bal` with no bound. Upstream gain is generous: EQ preamp
-±12 dB plus per-band ±12 dB, ReplayGain preamp up to 4.0×, plus the DSP chain.
-`dsp::Limiter` exists but is off by default. `dasp`'s f32→i16 cast saturates
-(so it clips rather than wraps), and the f32 path hands the overshoot to the
-server, which clips it. Either way it is hard clipping.
-
-To work out:
-- Soft clip, a real limiter, or a plain clamp? A clamp is honest and cheap; a
-  limiter changes the sound of loud material even when it would not have
-  clipped.
-- Always on, or a preference? Winamp had no such stage at all.
-- If a limiter: where does it sit relative to the DSP chain and the master
-  fade, and does the visualizer tap see pre- or post-limiter samples?
-- Does it need a clip indicator in the UI, or is silent protection enough?
 
 **No dither, and truncation, on integer output.** `dasp` does
 `(s * 32768.0) as i16`, which rounds toward zero — half an LSB of bias on top

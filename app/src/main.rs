@@ -852,6 +852,7 @@ impl App {
                 .engine
                 .as_ref()
                 .map_or(0.0, AudioEngine::replaygain_preamp),
+            clip_guard: self.engine.as_ref().is_none_or(AudioEngine::clip_guard),
             crossfade_secs: self
                 .engine
                 .as_ref()
@@ -993,6 +994,7 @@ impl App {
             old.crossfade_secs(),
             old.crossfade_manual_secs(),
         );
+        let clip_guard = old.clip_guard();
         let (buf_ms, fade_in, fade_stop, fade_pause) = (
             old.output_buffer_ms(),
             old.fade_in_secs(),
@@ -1024,6 +1026,7 @@ impl App {
                 e.set_balance(self.balance);
                 e.set_replaygain_mode(rg_mode);
                 e.set_replaygain_preamp(rg_preamp);
+                e.set_clip_guard(clip_guard);
                 e.set_crossfade_secs(crossfade);
                 e.set_crossfade_manual_secs(crossfade_manual);
                 e.set_output_buffer_ms(buf_ms);
@@ -1702,6 +1705,7 @@ fn main() {
         e.set_balance(config.balance);
         e.set_replaygain_mode(config.replaygain_mode);
         e.set_replaygain_preamp(config.replaygain_preamp);
+        e.set_clip_guard(config.clip_guard);
         e.set_crossfade_secs(config.crossfade_secs);
         e.set_crossfade_manual_secs(config.crossfade_manual_secs);
         e.set_output_buffer_ms(config.output_buffer_ms);
