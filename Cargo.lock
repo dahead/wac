@@ -110,7 +110,7 @@ dependencies = [
 
 [[package]]
 name = "app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "audio",
  "dsp",
@@ -341,7 +341,7 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "audio"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cpal",
  "dsp",
@@ -363,7 +363,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "avs"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "byteorder",
  "eel",
@@ -816,7 +816,7 @@ dependencies = [
 
 [[package]]
 name = "dsp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libloading 0.9.0",
  "tracing",
@@ -830,7 +830,7 @@ checksum = "edf234dd1594d6dd434a8fb8cada51ddbbc593e40e4a01556a0b31c62da2775b"
 
 [[package]]
 name = "eel"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "vis-api",
 ]
@@ -1643,7 +1643,7 @@ dependencies = [
 
 [[package]]
 name = "milkdrop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "eel",
@@ -2553,7 +2553,7 @@ checksum = "dc897dd8d9e8bd1ed8cdad82b5966c3e0ecae09fb1907d58efaa013543185d0a"
 
 [[package]]
 name = "render"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "pollster",
@@ -2803,7 +2803,7 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "skin"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "image",
  "thiserror 2.0.18",
@@ -3494,7 +3494,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vis-api"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "raw-window-handle",
 ]

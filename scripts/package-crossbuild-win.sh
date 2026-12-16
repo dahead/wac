@@ -8,10 +8,10 @@
 #
 #   -> dist/wac-<version>-x86_64-windows.zip
 #
-# The full audio/UI dependency chain (cpal->WASAPI, wgpu->windows-rs/ash,
-# symphonia/zip/image) is pure Rust for the Windows target, so no C toolchain
-# beyond the mingw linker is needed. The .exe is built here but can only be
-# functionally verified on real Windows.
+# The audio/UI dependency chain (cpal->WASAPI, wgpu->windows-rs/ash,
+# symphonia/zip/image) is pure Rust for the Windows target; libopus is C and is
+# built by CMake with the mingw compiler, so CMake is needed too. The .exe is
+# built here but can only be functionally verified on real Windows.
 set -euo pipefail
 
 cd "$(dirname "$(readlink -f "$0")")/.."
@@ -35,22 +35,25 @@ mkdir -p "$stage/skins" "$stage/vis"
 cp "$bin/wac.exe" "$stage/"
 
 # Visualizer plugins (AVS + MilkDrop) — beside the binary so the app
-# auto-loads them from vis\.
-[[ -f "$bin/avs.dll" ]] && cp "$bin/avs.dll" "$stage/vis/"
-[[ -f "$bin/milkdrop.dll" ]] && cp "$bin/milkdrop.dll" "$stage/vis/"
+# auto-loads them from vis\. Both plugins, both preset sets and both skins are
+# required: silently skipping one is how a release once went out without MilkDrop.
+for p in avs milkdrop; do
+    [[ -f "$bin/$p.dll" ]] || { echo "error: $bin/$p.dll not built" >&2; exit 1; }
+    cp "$bin/$p.dll" "$stage/vis/"
+done
 # Bundled presets for both vis plugins (also self-seeded on first run).
-if compgen -G 'avs/presets/*.avs' >/dev/null; then
-    mkdir -p "$stage/vis/avs/presets"
-    cp avs/presets/*.avs "$stage/vis/avs/presets/"
-fi
-if compgen -G 'milkdrop/presets/*.milk' >/dev/null; then
-    mkdir -p "$stage/vis/milkdrop/presets"
-    cp milkdrop/presets/*.milk "$stage/vis/milkdrop/presets/"
-fi
+for spec in "avs:.avs" "milkdrop:.milk"; do
+    IFS=: read -r crate ext <<<"$spec"
+    compgen -G "$crate/presets/*$ext" >/dev/null \
+        || { echo "error: no $ext presets in $crate/presets/" >&2; exit 1; }
+    mkdir -p "$stage/vis/$crate/presets"
+    cp "$crate"/presets/*"$ext" "$stage/vis/$crate/presets/"
+done
 
 # The two skins WAC ships with (cyber is the default; wac is the branded skin).
 for s in cyber.wsz wac.wsz; do
-    if [[ -f "skins/$s" ]]; then cp "skins/$s" "$stage/skins/"; else echo "warning: skins/$s missing" >&2; fi
+    [[ -f "skins/$s" ]] || { echo "error: skins/$s missing" >&2; exit 1; }
+    cp "skins/$s" "$stage/skins/"
 done
 
 # Bundled demo track: loaded automatically on a fresh launch (empty playlist).

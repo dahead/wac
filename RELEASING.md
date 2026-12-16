@@ -14,7 +14,7 @@ platform produces the archive:
 
 | Platform | Build script       | Package script (build + archive)  | Artifact |
 |----------|--------------------|-----------------------------------|----------|
-| Linux    | `scripts/build.sh` | `scripts/package.sh` (`make package`) | `dist/wac-<ver>-<arch>-linux.tar.gz` |
+| Linux    | `scripts/build.sh` | `scripts/package.sh` (`make package`) | `dist/wac-<ver>-<arch>-linux.zip` |
 | Windows  | `scripts/build.ps1`| `scripts/package.ps1`             | `dist\wac-<ver>-<arch>-windows.zip` |
 | macOS    | `scripts/build.sh` | `scripts/package.sh`              | `dist/wac-<ver>-<arch>-macos.tar.gz` |
 
@@ -71,19 +71,30 @@ git push origin v<version>
 If you rebuilt the artifacts after tagging, move the tag onto the final commit:
 `git tag -d v<version> && git tag -a v<version> -m "wac v<version>"`.
 
-## 5. Publish on Codeberg
+## 5. Publish on GitHub
 
-Codeberg → repo `dahead/wac` → **Releases → New Release** → select tag
-`v<version>` → paste release notes → attach the archives + `SHA256SUMS` from
-`dist/`:
+The `origin` remote is GitHub (`dahead/wac`). Either in the web UI — repo →
+**Releases → Draft a new release** → select tag `v<version>` → paste
+`dist/RELEASE_NOTES_v<version>.md` → attach the files below — or with the
+GitHub CLI (`gh auth login` once):
 
-- `wac-<version>-x86_64-linux.tar.gz`
+```bash
+gh release create v<version> --title "wac v<version>" \
+    --notes-file dist/RELEASE_NOTES_v<version>.md \
+    dist/wac-<version>-x86_64-linux.zip dist/wac-<version>-x86_64-windows.zip dist/SHA256SUMS
+```
+
+Files to attach (macOS only when built on a Mac):
+
+- `wac-<version>-x86_64-linux.zip`
 - `wac-<version>-x86_64-windows.zip`
 - `wac-<version>-<arch>-macos.tar.gz`
 - `SHA256SUMS`
+
+Codeberg takes the same files through **Releases → New Release** in its web UI.
 
 ## Notes content
 
 Keep a short feature summary, the download table, and per-platform run-in-place
 instructions (Linux: Wayland + ALSA at runtime; Windows: double-click `wac.exe`;
-macOS: CoreAudio). See `dist/RELEASE_NOTES_v0.1.0.md` as a template.
+macOS: CoreAudio). The previous `dist/RELEASE_NOTES_v<version>.md` is the template.

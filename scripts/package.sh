@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build a release and assemble a portable, distributable archive under dist/.
 #
-#   Linux  -> dist/wac-<version>-<arch>-linux.tar.gz
+#   Linux  -> dist/wac-<version>-<arch>-linux.zip      (Info-ZIP keeps the exec bit)
 #   macOS  -> dist/wac-<version>-<arch>-macos.tar.gz
 #
 # The archive is run-in-place: it ships the binary, the two bundled skins, the
@@ -18,9 +18,12 @@ cd "$(dirname "$(readlink -f "$0")")/.."
 version="$(grep -E '^version' Cargo.toml | head -1 | cut -d'"' -f2)"
 arch="$(uname -m)"
 case "$(uname -s)" in
-    Darwin) plat=macos; dylib=dylib; runtime="Requires macOS (audio via CoreAudio)." ;;
-    *)      plat=linux; dylib=so;    runtime="Requires a Wayland session and ALSA at runtime." ;;
+    Darwin) plat=macos; dylib=dylib; archive_ext=tar.gz; runtime="Requires macOS (audio via CoreAudio)." ;;
+    *)      plat=linux; dylib=so;    archive_ext=zip;    runtime="Requires a Wayland session and ALSA at runtime." ;;
 esac
+if [[ "$archive_ext" == zip ]]; then
+    command -v zip >/dev/null || { echo "error: zip not found — install it (Arch: sudo pacman -S zip)" >&2; exit 1; }
+fi
 name="wac-${version}-${arch}-${plat}"
 stage="dist/$name"
 
@@ -88,8 +91,12 @@ in ~/.config/wac/vis/avs/presets/ (.avs) / ~/.config/wac/vis/milkdrop/presets/
 (.milk).
 EOF
 
-tarball="dist/$name.tar.gz"
-tar -C dist -czf "$tarball" "$name"
+archive="dist/$name.$archive_ext"
+rm -f "$archive"
+case "$archive_ext" in
+    zip) ( cd dist && zip -qry "$name.zip" "$name" ) ;;
+    *)   tar -C dist -czf "$archive" "$name" ;;
+esac
 rm -rf "$stage"
 
 # Refresh this artifact's line in dist/SHA256SUMS, keeping other platforms'
@@ -100,13 +107,13 @@ echo ">> updating dist/SHA256SUMS…"
     sum=(sha256sum)
     command -v sha256sum >/dev/null || sum=(shasum -a 256) # macOS
     touch SHA256SUMS
-    grep -v " $name.tar.gz\$" SHA256SUMS >SHA256SUMS.tmp || true
-    "${sum[@]}" "$name.tar.gz" >>SHA256SUMS.tmp
+    grep -v " $name.$archive_ext\$" SHA256SUMS >SHA256SUMS.tmp || true
+    "${sum[@]}" "$name.$archive_ext" >>SHA256SUMS.tmp
     LC_ALL=C sort -k2 SHA256SUMS.tmp >SHA256SUMS
     rm SHA256SUMS.tmp
 )
 
 echo
-echo "packaged: $tarball"
-ls -lh "$tarball"
-grep " $name.tar.gz\$" dist/SHA256SUMS
+echo "packaged: $archive"
+ls -lh "$archive"
+grep " $name.$archive_ext\$" dist/SHA256SUMS
