@@ -8,24 +8,33 @@ Earlier open items — snap/dock follow-ups, `install.sh` parity, Windows/macOS
 install scripts, macOS packaging — are not repeated here; they live in the old
 root-level `TASKS.md`: `git show ec4cc20^:TASKS.md`.
 
-## Tray icon (Linux / macOS / Windows)
+## Tray icon: what is still missing
 
-A system-tray/status-bar icon with a small menu. First cut: **Exit**, **Version**,
-**About**, **Settings**, …
+The tray icon exists on Linux (StatusNotifierItem via `ksni`) and Windows
+(`tray-icon`), with Winamp's main menu (open, windows, visualization, options,
+playback, exit) and a tooltip naming the current track; it is built in
+`app/src/tray.rs` from a state snapshot the app pushes every `about_to_wait`.
+Still open:
 
-To work out:
-- Menu contents beyond the four above — play/pause/next/prev? current track as a
-  disabled header? show/hide the main window on left-click?
-- Crate choice (`tray-icon` is the sibling of the `global-hotkey` crate already
-  used in `app/src/hotkeys.rs`, so it shares the event-loop integration story).
-- Linux reality check: the tray is StatusNotifierItem over D-Bus, not X11/Wayland.
-  Waybar/Hyprland need a tray module enabled; there is no fallback if it isn't.
-  Decide what happens when no host is present — silently skip, or log.
-- Relationship to MPRIS (`app/src/mpris.rs`), which already exposes
-  play/pause/next/prev to waybar and `playerctl`. Overlap to avoid.
-- Does closing the last window minimize to tray or quit? Today closing quits.
-- Icon asset: none exists yet (also missing as an app icon — see the app-icon
-  item in the old backlog).
+- Left click: today it opens the menu (`MENU_ON_ACTIVATE`). Winamp restores and
+  raises the windows instead. Wayland may refuse the raise (focus stealing,
+  xdg-activation); is "re-open the windows" good enough there?
+- Middle click (`secondary_activate`) as play/pause and the mouse wheel over the
+  icon (`scroll`) as volume, as far as the tray hosts deliver those events. The
+  Windows backend reports clicks but possibly no wheel.
+- Minimize to tray: does closing or minimizing the main window hide wac into the
+  tray instead of quitting? An option in the settings panel? winit cannot hide a
+  window on Wayland, so there the windows would have to be closed and
+  re-created.
+- A "Main Window" entry only makes sense once the main window can be hidden.
+- Keyboard shortcuts shown next to the entries (ksni `shortcut`, `tray-icon`
+  accelerators).
+- The icon showing the playback state (pause bars, stop square), drawn in code
+  like the current one.
+- Winamp's optional tray controls: separate icons for previous, play, pause,
+  stop and next.
+- macOS: no tray at all yet (`Tray::new` returns `None`).
+- Icon asset: the tray icon is drawn in code; a real app icon is still missing.
 
 ## Copy title/artist + current time, YouTube-style
 
@@ -229,3 +238,34 @@ takes `mka` but not `webm`, and `m4a`/`m4b` but not `mp4`, though symphonia's
 `all` feature reads each pair with one demuxer. The 11 video-container files in
 that library are filtered out by extension, not by any decoder limit. Whether
 they belong in a playlist at all is undecided.
+
+## Remember window positions on Wayland
+
+Save where each window is when wac quits and put it back there at the next
+start. On Windows, macOS and X11 this already happens: the positions are stored
+as `main_pos`, `eq_pos`, `pl_pos`, `prefs_pos` and `settings_pos` in the config
+and applied by `App::restore_positions` (`app/src/app_windows.rs`). On Wayland
+both halves are skipped (`positioning_supported()` in `app/src/view.rs`), since
+a client can neither read nor set its own position there, so on Hyprland every
+start puts the windows wherever the compositor chooses.
+
+To work out:
+- Approach. Compositor IPC: on Hyprland, read the positions from
+  `hyprctl clients -j` and set them with
+  `hyprctl dispatch movewindowpixel exact X Y,address:…` (or the same over its
+  socket). That means one backend per compositor (Hyprland, Sway, KDE, …).
+  Alternatively a Wayland session-restore protocol, if the compositors wac runs
+  on implement one by now. Or only document window rules for users to set.
+- Tiled vs. floating: Hyprland tiles new windows, and a position means nothing
+  for a tiled window. Does wac make its windows float itself, or is that left
+  to a window rule?
+- Telling wac's windows apart over IPC: by title (`wac`, `wac — settings`, …),
+  by PID, or both, and what happens with a second instance when single-instance
+  mode is off.
+- The docked main/EQ/playlist stack must come back still docked, including in
+  double size and shade mode.
+- The vis window's position is not saved on any platform today. Include it?
+- A saved position on a monitor that is no longer connected: `restore_position`
+  applies it unchecked on every platform. Clamp it to a connected output.
+- When to save: only on exit, or also after a move, as the throttled autosave
+  already does on the other platforms.
