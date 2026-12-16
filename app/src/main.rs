@@ -35,6 +35,7 @@ mod settings_window;
 mod shots;
 mod single_instance;
 mod tracks;
+mod tray;
 mod view;
 mod vis_host;
 
@@ -70,6 +71,8 @@ pub(crate) enum UserEvent {
     Open(Vec<PathBuf>),
     /// A remote MPRIS command (desktop media keys, playerctl, applets).
     Mpris(mpris::MprisAction),
+    /// An entry chosen in the system-tray icon's menu.
+    Tray(tray::TrayAction),
 }
 
 /// Position-bar/visualizer refresh interval while playing (~20 fps).
@@ -231,6 +234,8 @@ struct Startup {
     position_secs: f64,
     /// MPRIS session-bus presence (Linux; `None` elsewhere or without D-Bus).
     mpris: Option<mpris::Mpris>,
+    /// The system-tray icon (Linux/Windows; `None` without a tray host).
+    tray: Option<tray::Tray>,
 }
 /// An in-progress OS window drag (Windows/macOS/X11 — Wayland can't position).
 struct Drag {
@@ -495,6 +500,9 @@ struct App {
     /// MPRIS media controls (Linux session bus). Commands arrive as
     /// [`UserEvent::Mpris`]; state flows back via [`mpris::Mpris::update`].
     mpris: Option<mpris::Mpris>,
+    /// The system-tray icon. Menu choices arrive as [`UserEvent::Tray`];
+    /// state flows back via [`tray::Tray::update`].
+    tray: Option<tray::Tray>,
     /// Loaded visualization plugins (AVS et al.). Like Winamp's vis plugins,
     /// the host feeds them audio and they render into their own window.
     vis_host: vis_host::VisHost,
@@ -646,6 +654,7 @@ impl App {
             last_autosave: Instant::now(),
             hotkeys: hotkeys::Hotkeys::new(),
             mpris: s.mpris,
+            tray: s.tray,
             vis_host,
             vis_window: None,
             vis_next_frame: Instant::now(),
@@ -693,15 +702,7 @@ impl App {
             A::Stop => self.activate(Action::Stop, event_loop),
             A::Next => self.activate(Action::Next, event_loop),
             A::Prev => self.activate(Action::Previous, event_loop),
-            A::SeekBy(delta) => {
-                if let Some(e) = &self.engine {
-                    let dur = e.duration_secs();
-                    if dur > 0.0 {
-                        e.seek((e.position_secs() + delta).clamp(0.0, dur));
-                        self.redraw_main();
-                    }
-                }
-            }
+            A::SeekBy(delta) => self.seek_by(delta),
             A::SetPosition(secs) => {
                 if let Some(e) = &self.engine {
                     let dur = e.duration_secs();
@@ -734,14 +735,35 @@ impl App {
         }
     }
 
+    /// Seek relative to the current position (seconds, may be negative),
+    /// kept within the track. No-op without a seekable track.
+    fn seek_by(&mut self, delta: f64) {
+        if let Some(e) = &self.engine {
+            let dur = e.duration_secs();
+            if dur > 0.0 {
+                e.seek((e.position_secs() + delta).clamp(0.0, dur));
+                self.redraw_main();
+            }
+        }
+    }
+
+    /// Whether the engine is playing, paused or stopped.
+    fn playback(&self) -> mpris::Playback {
+        match &self.engine {
+            Some(e) if e.is_playing() => mpris::Playback::Playing,
+            Some(e) if e.is_finished() => mpris::Playback::Stopped,
+            Some(_) => mpris::Playback::Paused,
+            None => mpris::Playback::Stopped,
+        }
+    }
+
     /// Current player state as an MPRIS snapshot (pushed each `about_to_wait`;
     /// the handle diffs, so unchanged pushes cost only the clone).
     fn mpris_snapshot(&self) -> mpris::Snapshot {
-        let (status, position_secs) = match &self.engine {
-            Some(e) if e.is_playing() => (mpris::Playback::Playing, e.position_secs()),
-            Some(e) if e.is_finished() => (mpris::Playback::Stopped, 0.0),
-            Some(e) => (mpris::Playback::Paused, e.position_secs()),
-            None => (mpris::Playback::Stopped, 0.0),
+        let status = self.playback();
+        let position_secs = match (&self.engine, status) {
+            (Some(e), mpris::Playback::Playing | mpris::Playback::Paused) => e.position_secs(),
+            _ => 0.0,
         };
         let track = self
             .playlist
@@ -763,6 +785,147 @@ impl App {
             shuffle: self.shuffle,
             repeat: self.repeat,
             has_tracks: !self.playlist.tracks.is_empty(),
+        }
+    }
+
+    /// Current state as the tray menu and tooltip show it (pushed each
+    /// `about_to_wait`; the handle diffs, so unchanged pushes cost only the
+    /// build).
+    fn tray_snapshot(&self) -> tray::TraySnapshot {
+        let now_playing = self.playlist.current.and_then(|i| {
+            self.playlist.tracks.get(i).map(|t| tray::NowPlaying {
+                number: i + 1,
+                title: t.title.clone(),
+            })
+        });
+        let always_on_top = match (view::is_wayland(), self.always_on_top) {
+            (true, _) => tray::AlwaysOnTop::Unavailable,
+            (false, true) => tray::AlwaysOnTop::On,
+            (false, false) => tray::AlwaysOnTop::Off,
+        };
+        let vis_plugins: Vec<String> = self.vis_host.names().map(str::to_owned).collect();
+        let active_vis = self
+            .vis_host
+            .active_name()
+            .and_then(|a| vis_plugins.iter().position(|n| n == a));
+        tray::TraySnapshot {
+            playback: self.playback(),
+            now_playing,
+            has_tracks: !self.playlist.tracks.is_empty(),
+            open: tray::OpenWindows {
+                playlist: self.pl.is_some(),
+                equalizer: self.eq.is_some(),
+                dsp: self.prefs.is_some(),
+                settings: self.settings.is_some(),
+                visualization: self.vis_window.is_some(),
+            },
+            vis_plugins,
+            active_vis,
+            skins: self.skin_paths.clone(),
+            active_skin: self.skin_paths.iter().position(|p| *p == self.skin_path),
+            time: if self.show_remaining {
+                tray::TimeDisplay::Remaining
+            } else {
+                tray::TimeDisplay::Elapsed
+            },
+            always_on_top,
+            double_size: self.double_size,
+            repeat: self.repeat,
+            shuffle: self.shuffle,
+        }
+    }
+
+    /// Run a command chosen in the tray menu. Everything goes through the same
+    /// paths as the buttons, keys and context menu; toggles act only when the
+    /// state differs from the one asked for.
+    fn dispatch_tray(&mut self, action: tray::TrayAction, event_loop: &ActiveEventLoop) {
+        use main_window::Action;
+        use tray::{TimeDisplay, Transport, TrayAction as T, TrayWindow};
+        match action {
+            T::PlayFiles => self.activate(Action::Eject, event_loop),
+            T::PlayFolder => {
+                if let Some(d) = rfd::FileDialog::new().pick_folder() {
+                    self.add_tracks(collect_tracks(&[d]));
+                }
+            }
+            T::Transport(t) => {
+                let action = match t {
+                    Transport::Previous => Action::Previous,
+                    Transport::Play => Action::Play,
+                    Transport::Pause => Action::Pause,
+                    Transport::Stop => Action::Stop,
+                    Transport::Next => Action::Next,
+                };
+                self.activate(action, event_loop);
+            }
+            T::Seek(direction) => self.seek_by(direction.seconds()),
+            T::ShowWindow(window, show) => {
+                let kind = match window {
+                    TrayWindow::Playlist => Some(WinKind::Playlist),
+                    TrayWindow::Equalizer => Some(WinKind::Eq),
+                    TrayWindow::Dsp => Some(WinKind::Prefs),
+                    TrayWindow::Settings => Some(WinKind::Settings),
+                    TrayWindow::Visualization => None,
+                };
+                match kind {
+                    Some(kind) => {
+                        if self.window_open(kind) != show {
+                            self.toggle_window(event_loop, kind);
+                        }
+                    }
+                    None => {
+                        if self.vis_window.is_some() != show {
+                            self.toggle_vis_window(event_loop);
+                        }
+                    }
+                }
+            }
+            T::SelectVisPlugin(name) => self.select_vis_plugin(&name, event_loop),
+            T::VisPresets => self.invoke(MenuAction::VisPresets, event_loop),
+            T::LoadSkin(path) => {
+                if path != self.skin_path {
+                    self.load_skin(path);
+                }
+            }
+            T::SetTimeDisplay(t) => self.show_remaining = t == TimeDisplay::Remaining,
+            T::SetAlwaysOnTop(on) => {
+                if self.always_on_top != on {
+                    self.always_on_top = on;
+                    self.apply_always_on_top();
+                }
+            }
+            T::SetDoubleSize(on) => {
+                if self.double_size != on {
+                    self.toggle_double_size(event_loop);
+                }
+            }
+            T::SetRepeat(on) => {
+                if self.repeat != on {
+                    self.activate(Action::Repeat, event_loop);
+                }
+            }
+            T::SetShuffle(on) => {
+                if self.shuffle != on {
+                    self.activate(Action::Shuffle, event_loop);
+                }
+            }
+            T::Exit => self.activate(Action::Close, event_loop),
+        }
+        for v in [&self.main, &self.eq, &self.pl, &self.prefs, &self.settings]
+            .into_iter()
+            .flatten()
+        {
+            v.request_redraw();
+        }
+    }
+
+    /// Whether the secondary window `kind` is open.
+    fn window_open(&self, kind: WinKind) -> bool {
+        match kind {
+            WinKind::Eq => self.eq.is_some(),
+            WinKind::Playlist => self.pl.is_some(),
+            WinKind::Prefs => self.prefs.is_some(),
+            WinKind::Settings => self.settings.is_some(),
         }
     }
 
@@ -878,11 +1041,30 @@ impl App {
         if self.vis_host.len() < 2 {
             return;
         }
+        self.switch_vis_plugin(event_loop, vis_host::VisHost::cycle_active);
+    }
+
+    /// Make the loaded vis plugin named `name` (its full `VisPlugin::name()`)
+    /// the active one, re-opening the vis window on it if it was open.
+    fn select_vis_plugin(&mut self, name: &str, event_loop: &ActiveEventLoop) {
+        if self.vis_host.active_name() == Some(name) {
+            return;
+        }
+        self.switch_vis_plugin(event_loop, |host| host.set_active_by_name(name));
+    }
+
+    /// Change the active vis plugin with `switch`. A live vis window is closed
+    /// first (shutting the outgoing plugin down) and re-opened on the new one.
+    fn switch_vis_plugin(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        switch: impl FnOnce(&mut vis_host::VisHost),
+    ) {
         let was_open = self.vis_window.is_some();
         if was_open {
             self.toggle_vis_window(event_loop);
         }
-        self.vis_host.cycle_active();
+        switch(&mut self.vis_host);
         if was_open {
             self.toggle_vis_window(event_loop);
         }
@@ -1336,6 +1518,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.focus_main();
             }
             UserEvent::Mpris(action) => self.dispatch_mpris(action, event_loop),
+            UserEvent::Tray(action) => self.dispatch_tray(action, event_loop),
         }
     }
 
@@ -1633,6 +1816,13 @@ impl ApplicationHandler<UserEvent> for App {
         // D-Bus traffic when something observable changed).
         if let Some(m) = &self.mpris {
             m.update(self.mpris_snapshot());
+        }
+        // Likewise the tray menu and tooltip.
+        if self.tray.is_some() {
+            let snapshot = self.tray_snapshot();
+            if let Some(t) = &mut self.tray {
+                t.update(snapshot);
+            }
         }
 
         let now = Instant::now();
@@ -1969,6 +2159,9 @@ fn main() {
     // MPRIS media controls (Linux session bus): remote commands wake the event
     // loop through the proxy; best-effort, `None` without D-Bus.
     let mpris = mpris::Mpris::new(event_loop.create_proxy());
+    // System-tray icon; created here on the UI thread, whose winit message loop
+    // also serves it on Windows. Best-effort, `None` without a tray host.
+    let tray = tray::Tray::new(event_loop.create_proxy());
 
     let mut app = App::new(Startup {
         skin,
@@ -2010,6 +2203,7 @@ fn main() {
         settings_pos: config.settings_pos,
         position_secs,
         mpris,
+        tray,
     });
     event_loop.run_app(&mut app).expect("run event loop");
 

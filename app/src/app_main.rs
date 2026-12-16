@@ -708,17 +708,29 @@ impl App {
                 }
                 self.redraw_main();
             }
-            // The wheel over the volume slider moves it: away from the user is
-            // louder. Touchpads move it in fractions of a step.
+            // The wheel over the volume or balance slider moves it: away from
+            // the user is louder / further right. Touchpads move it in
+            // fractions of a step.
             WindowEvent::MouseWheel { delta, .. } => {
                 let (x, y) = self.main.as_ref().map_or((0.0, 0.0), |v| v.cursor);
-                if !self.shaded
-                    && main_window::hit_test(x, y) == Some(Hit::Volume)
-                    && let Some(e) = &self.engine
-                {
-                    let steps = WheelNotches::vertical(delta).fraction();
-                    e.set_volume(main_window::nudge_volume(e.volume(), steps));
-                    self.redraw_main();
+                let hit = if self.shaded {
+                    None
+                } else {
+                    main_window::hit_test(x, y)
+                };
+                let steps = WheelNotches::vertical(delta).fraction();
+                match hit {
+                    Some(Hit::Volume) => {
+                        if let Some(e) = &self.engine {
+                            e.set_volume(main_window::nudge_volume(e.volume(), steps));
+                        }
+                        self.redraw_main();
+                    }
+                    Some(Hit::Balance) => {
+                        self.set_balance(main_window::nudge_balance(self.balance, steps));
+                        self.redraw_main();
+                    }
+                    _ => {}
                 }
             }
             WindowEvent::RedrawRequested => self.redraw_main(),

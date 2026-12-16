@@ -265,6 +265,15 @@ pub fn gain_from_y(y: f32) -> f32 {
     GAIN_RANGE - f * 2.0 * GAIN_RANGE
 }
 
+/// How far one wheel notch moves an EQ slider, in dB.
+pub const GAIN_STEP_DB: f32 = 1.0;
+
+/// The gain after moving a slider by `steps` [`GAIN_STEP_DB`]s (positive =
+/// boost), kept within ±[`GAIN_RANGE`].
+pub fn nudge_gain(db: f32, steps: f32) -> f32 {
+    (db + steps * GAIN_STEP_DB).clamp(-GAIN_RANGE, GAIN_RANGE)
+}
+
 /// Map a cursor x over the response graph to a band index (0..=9). The 113px
 /// graph is split into 10 equal columns, one per band.
 pub fn graph_band_from_x(x: f32) -> usize {
@@ -426,6 +435,14 @@ fn push(out: &mut Vec<render::Sprite<'static>>, name: &str, x: f32, y: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gain_nudge_steps_and_stays_in_range() {
+        assert!((nudge_gain(0.0, 1.0) - GAIN_STEP_DB).abs() < 1e-6);
+        assert!((nudge_gain(3.0, -0.5) - 2.5).abs() < 1e-6);
+        assert_eq!(nudge_gain(GAIN_RANGE - 0.5, 1.0), GAIN_RANGE);
+        assert_eq!(nudge_gain(-GAIN_RANGE, -1.0), -GAIN_RANGE);
+    }
 
     #[test]
     fn graph_x_maps_across_the_ten_bands() {

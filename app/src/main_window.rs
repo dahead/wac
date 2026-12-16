@@ -392,6 +392,21 @@ pub fn nudge_volume(volume: f32, steps: f32) -> f32 {
     (volume + steps * VOLUME_STEP).clamp(0.0, 1.0)
 }
 
+/// How far one wheel notch moves the balance slider (a tenth of one side).
+pub const BALANCE_STEP: f32 = 0.1;
+
+/// The balance after moving the slider by `steps` [`BALANCE_STEP`]s (positive =
+/// toward the right channel), kept within `[-1, 1]`. Landing next to the middle
+/// snaps to exactly centered, so touchpad fractions can't leave it off by a hair.
+pub fn nudge_balance(balance: f32, steps: f32) -> f32 {
+    let b = (balance + steps * BALANCE_STEP).clamp(-1.0, 1.0);
+    if b.abs() < BALANCE_STEP / 10.0 {
+        0.0
+    } else {
+        b
+    }
+}
+
 /// Map a cursor x to a volume value in `[0, 1]`.
 pub fn volume_from_x(x: f32) -> f32 {
     ((x - VOLUME_X) / VOLUME_W).clamp(0.0, 1.0)
@@ -943,6 +958,22 @@ mod tests {
         assert!((nudge_volume(0.5, -2.0) - 0.4).abs() < 1e-6);
         assert_eq!(nudge_volume(0.98, 1.0), 1.0);
         assert_eq!(nudge_volume(0.02, -1.0), 0.0);
+    }
+
+    #[test]
+    fn balance_nudge_steps_snaps_to_center_and_stays_in_range() {
+        assert!((nudge_balance(0.0, 1.0) - 0.1).abs() < 1e-6);
+        assert!((nudge_balance(0.0, -2.0) + 0.2).abs() < 1e-6);
+        assert_eq!(nudge_balance(0.3, -3.0), 0.0);
+        assert_eq!(nudge_balance(0.95, 1.0), 1.0);
+        assert_eq!(nudge_balance(-0.95, -1.0), -1.0);
+    }
+
+    #[test]
+    fn the_balance_slider_is_hit_across_its_width() {
+        let y = BALANCE_Y + 1.0;
+        assert_eq!(hit_test(BALANCE_X + 1.0, y), Some(Hit::Balance));
+        assert_eq!(hit_test(BALANCE_X + BALANCE_W - 1.0, y), Some(Hit::Balance));
     }
 
     #[test]

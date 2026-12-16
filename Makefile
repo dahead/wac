@@ -200,8 +200,8 @@ endif
 	rm -rf "$$stage"
 	$(update_sums)
 
-# Creates the GitHub release v<VERSION> for a tag already pushed to origin, with the text of
-# dist/RELEASE_NOTES_v<VERSION>.md, and uploads the archives dist/SHA256SUMS lists for that
+# Creates the GitHub release v<VERSION> for a tag already pushed to origin, without any text (no
+# notes, none generated from the commits either), and uploads the archives dist/SHA256SUMS lists for that
 # version plus SHA256SUMS itself. The token comes from $GITHUB_TOKEN, else from
 # ~/.config/github/token, and needs "Contents: Read and write" on the repository (classic
 # token: scope "repo").
@@ -209,8 +209,6 @@ publish:  ## Publish the GitHub release of the pushed tag v<version> (VERSION=x.
 	@die() { echo "error: $$*" >&2; exit 1; }
 	for tool in curl jq; do command -v $$tool >/dev/null || die "$$tool not found"; done
 	tag=v$(VERSION)
-	notes=dist/RELEASE_NOTES_$$tag.md
-	[[ -f $$notes ]] || die "$$notes missing"
 	token_file=$(CONFIG_HOME)/github/token
 	token=$${GITHUB_TOKEN:-}
 	if [[ -z $$token ]]; then
@@ -235,8 +233,9 @@ publish:  ## Publish the GitHub release of the pushed tag v<version> (VERSION=x.
 	api "https://api.github.com/repos/$$repo/git/ref/tags/$$tag" >/dev/null 2>&1 \
 	    || die "tag $$tag is not on GitHub yet, push it first: git push origin $$tag"
 	echo ">> creating release $$tag on $$repo…"
-	body=$$(jq -n --arg tag "$$tag" --arg name "wac $$tag" --rawfile body "$$notes" \
-	    '{tag_name: $$tag, name: $$name, body: $$body, draft: false, prerelease: false}')
+	body=$$(jq -n --arg tag "$$tag" --arg name "wac $$tag" \
+	    '{tag_name: $$tag, name: $$name, body: "", generate_release_notes: false,
+	      draft: false, prerelease: false}')
 	release=$$(api -X POST "https://api.github.com/repos/$$repo/releases" -d "$$body") \
 	    || die "creating the release failed (does $$tag already have a release? may the token write?)"
 	id=$$(jq -r .id <<<"$$release")

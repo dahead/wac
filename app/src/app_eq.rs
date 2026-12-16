@@ -6,9 +6,10 @@ use winit::keyboard::{Key, NamedKey};
 use crate::App;
 use crate::eq_window;
 use crate::eqf;
-use crate::main_window::{CANVAS_H, CANVAS_W};
+use crate::main_window::{self, CANVAS_H, CANVAS_W};
 use crate::menu;
 use crate::shots::eq_graph_colors_f32;
+use crate::view::WheelNotches;
 use crate::{EQ_PRESET_LOAD, EQ_PRESET_SAVE, EQ_PRESET_SAVE_FILE, EQ_PRESET_SET_DEFAULT};
 
 impl App {
@@ -442,6 +443,41 @@ impl App {
             } => {
                 self.eq_grab = None;
                 self.redraw_eq();
+            }
+            // The wheel over a slider moves it: away from the user is a boost
+            // (EQ sliders), louder (shade volume) or further right (shade
+            // balance). Touchpads move it in fractions of a step.
+            WindowEvent::MouseWheel { delta, .. } => {
+                let (x, y) = self.eq.as_ref().map_or((0.0, 0.0), |v| v.cursor);
+                let hit = if self.eq_shaded {
+                    eq_window::shade_hit_test(x, y)
+                } else {
+                    eq_window::hit_test(x, y)
+                };
+                let steps = WheelNotches::vertical(delta).fraction();
+                match hit {
+                    Some(eq_window::Hit::Slider(i)) => {
+                        let ui = self.eq_ui();
+                        let db = if i == 0 {
+                            ui.preamp_db
+                        } else {
+                            ui.gains_db[i - 1]
+                        };
+                        self.set_eq_slider(i, eq_window::nudge_gain(db, steps));
+                        self.redraw_eq();
+                    }
+                    Some(eq_window::Hit::ShadeVolume) => {
+                        if let Some(e) = &self.engine {
+                            e.set_volume(main_window::nudge_volume(e.volume(), steps));
+                        }
+                        self.redraw_eq();
+                    }
+                    Some(eq_window::Hit::ShadeBalance) => {
+                        self.set_balance(main_window::nudge_balance(self.balance, steps));
+                        self.redraw_eq();
+                    }
+                    _ => {}
+                }
             }
             WindowEvent::RedrawRequested => self.redraw_eq(),
             _ => {}

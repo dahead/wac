@@ -43,7 +43,7 @@ pub(crate) enum MprisAction {
 }
 
 /// Playback status, as MPRIS models it.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Playback {
     Playing,
     Paused,

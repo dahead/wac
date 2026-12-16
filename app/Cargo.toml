@@ -43,6 +43,15 @@ rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "a
 # reach the player under Wayland, and what playerctl/waybar/media applets talk
 # to. zbus runs its own internal executor thread — no async runtime needed.
 zbus = "5.19"
+# System-tray icon as a StatusNotifierItem on the session D-Bus (waybar, KDE,
+# GNOME AppIndicator). Pure D-Bus, no GTK; async-io to share zbus's executor
+# instead of pulling in tokio.
+ksni = { version = "0.3.8", default-features = false, features = ["async-io", "blocking"] }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 rfd = "0.15"
+
+# System-tray icon in the Windows notification area. Linux uses ksni instead:
+# tray-icon's Linux backend needs GTK.
+[target.'cfg(windows)'.dependencies]
+tray-icon = { version = "0.21", default-features = false }

@@ -90,6 +90,11 @@ impl VisHost {
         self.plugins.len()
     }
 
+    /// Full names of the loaded plugins, in load order.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.plugins.iter().map(|p| p.name())
+    }
+
     /// Name of the active plugin, if any.
     pub fn active_name(&self) -> Option<&str> {
         self.active.map(|i| self.plugins[i].name())
