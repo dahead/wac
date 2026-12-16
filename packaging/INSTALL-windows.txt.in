@@ -23,4 +23,4 @@ Config is stored in %APPDATA%\wac\config.toml. Drop extra .wsz skins in skins\,
 DSP plugin .dll files in %APPDATA%\wac\plugins\, and extra presets (.avs/.milk)
 in the vis preset folders above.
 
-Note: this build was cross-compiled on Linux (x86_64-pc-windows-gnu).
+Note: this build was @BUILT@.

@@ -175,18 +175,25 @@ endif
 	rm -rf "$$stage"
 	$(update_sums)
 
-# Cross-compiling needs `rustup target add x86_64-pc-windows-gnu` and the mingw-w64 gcc (Arch:
-# mingw-w64-gcc); libopus is built with CMake and that compiler. The .exe can only be tested on
-# real Windows.
-package-win:  ## Cross-build the Windows archive on Linux: dist/wac-<version>-x86_64-windows.zip
+# Without WIN_BIN this cross-builds, which needs `rustup target add x86_64-pc-windows-gnu` and the
+# mingw-w64 gcc (Arch: mingw-w64-gcc); libopus is built with CMake and that compiler, and the .exe
+# can only be tested on real Windows. WIN_BIN=<dir> packs a native MSVC release build instead,
+# copied from a Windows machine: the directory holding wac.exe, avs.dll and milkdrop.dll.
+package-win:  ## Windows archive dist/wac-<version>-x86_64-windows.zip (cross-built, or WIN_BIN=<dir> of a native build)
+ifeq ($(WIN_BIN),)
 	@echo ">> cross-building release for $(WIN_TARGET)…"
 	CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER="$${CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER:-x86_64-w64-mingw32-gcc}" \
 	    cargo build --release --workspace --target $(WIN_TARGET)
+	bin=target/$(WIN_TARGET)/release built="cross-compiled on Linux ($(WIN_TARGET))"
+else
+	@bin="$(WIN_BIN)" built="compiled natively with MSVC (x86_64-pc-windows-msvc)"
+	[[ -f $$bin/wac.exe ]] || { echo "error: $$bin/wac.exe not found" >&2; exit 1; }
+endif
 	name=wac-$(VERSION)-x86_64-windows
-	stage=dist/$$name bin=target/$(WIN_TARGET)/release lib_prefix= lib_ext=dll
+	stage=dist/$$name lib_prefix= lib_ext=dll
 	$(stage_payload)
 	cp "$$bin/wac.exe" packaging/fetch-presets.ps1 "$$stage/"
-	sed 's|@VERSION@|$(VERSION)|' packaging/INSTALL-windows.txt.in >"$$stage/INSTALL.txt"
+	sed -e 's|@VERSION@|$(VERSION)|' -e "s|@BUILT@|$$built|" packaging/INSTALL-windows.txt.in >"$$stage/INSTALL.txt"
 	archive=$$name.zip
 	rm -f "dist/$$archive"
 	(cd dist && zip -qr "$$archive" "$$name")

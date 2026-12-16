@@ -1,0 +1,5 @@
+# Link the C runtime statically into MSVC builds, so wac.exe and the plugin DLLs start on a
+# Windows without the Visual C++ Redistributable (VCRUNTIME140.dll). Boxes may still cross the
+# plugin boundary: Rust allocates from the process heap there, not from a per-module CRT heap.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -18,7 +18,10 @@ downloads; the web release additionally attaches them to the tag.
 (`x86_64-pc-windows-gnu`) on a Linux machine with the mingw toolchain; one-time
 prereqs (Arch): `rustup target add x86_64-pc-windows-gnu` and
 `sudo pacman -S mingw-w64-gcc`. The resulting `.exe` is a valid PE32+ but is
-**not functionally tested on real Windows** by this process.
+**not functionally tested on real Windows** by this process. For a native MSVC
+build, run `cargo build --release --workspace --locked` on Windows, copy
+`wac.exe`, `avs.dll` and `milkdrop.dll` from `target\release\` into one
+directory on the Linux machine and run `make package-win WIN_BIN=<that dir>`.
 
 Every archive is run-in-place and contains: the binary, the two bundled skins,
 `demo.mp3`, the AVS + MilkDrop visualizer plugins under `vis/` with both
