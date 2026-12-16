@@ -1,5 +1,6 @@
 use crate::pseudo_random;
 use crate::tracks::track_stub;
+use crate::view::WheelNotches;
 use audio::AudioEngine;
 use std::time::{Duration, Instant};
 use winit::keyboard::{Key, NamedKey};
@@ -410,13 +411,10 @@ impl App {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                let lines = match delta {
-                    winit::event::MouseScrollDelta::LineDelta(_, y) => y,
-                    winit::event::MouseScrollDelta::PixelDelta(p) => (p.y / 16.0) as f32,
-                };
+                let notches = WheelNotches::vertical(delta);
                 let rows = playlist_window::visible_rows(h);
                 let max_scroll = self.playlist.tracks.len().saturating_sub(rows);
-                let delta = (-lines.round()) as i64 * 3; // 3 rows per notch
+                let delta = -notches.whole() * 3; // 3 rows per notch
                 let new = (self.playlist.scroll as i64 + delta).clamp(0, max_scroll as i64);
                 self.playlist.scroll = new as usize;
                 self.redraw_pl();

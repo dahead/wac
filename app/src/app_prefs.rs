@@ -6,6 +6,7 @@ use winit::event::{ElementState, MouseButton, WindowEvent};
 use crate::App;
 use crate::REPEAT_DELAY;
 use crate::prefs_window;
+use crate::view::WheelNotches;
 
 impl App {
     pub(crate) fn redraw_prefs(&mut self) {
@@ -79,12 +80,9 @@ impl App {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                let lines = match delta {
-                    winit::event::MouseScrollDelta::LineDelta(_, y) => y,
-                    winit::event::MouseScrollDelta::PixelDelta(p) => (p.y / 16.0) as f32,
-                };
+                let notches = WheelNotches::vertical(delta);
                 let max = count.saturating_sub(prefs_window::VISIBLE_ROWS);
-                let new = (self.prefs_scroll as i64 - lines.round() as i64).clamp(0, max as i64);
+                let new = (self.prefs_scroll as i64 - notches.whole()).clamp(0, max as i64);
                 self.prefs_scroll = new as usize;
                 self.redraw_prefs();
             }

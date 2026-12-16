@@ -2,11 +2,41 @@ use std::sync::Arc;
 
 use skin::Skin;
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition};
+use winit::event::MouseScrollDelta;
 use winit::event_loop::ActiveEventLoop;
 use winit::window::Window;
 
 use crate::main_window::{CANVAS_H, CANVAS_W};
 use crate::tracks::upload_skin_textures;
+
+/// How far the mouse wheel turned in one event, in notches of a classic wheel.
+/// Positive is a turn away from the user (scroll up), negative toward them.
+/// Fractional for touchpads, which report a few pixels per event.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct WheelNotches(f32);
+
+impl WheelNotches {
+    /// Pixels a touchpad must travel to count as one notch.
+    const PIXELS_PER_NOTCH: f64 = 16.0;
+
+    /// The vertical turn of one winit wheel event; horizontal scrolling is ignored.
+    pub(crate) fn vertical(delta: MouseScrollDelta) -> Self {
+        Self(match delta {
+            MouseScrollDelta::LineDelta(_, y) => y,
+            MouseScrollDelta::PixelDelta(p) => (p.y / Self::PIXELS_PER_NOTCH) as f32,
+        })
+    }
+
+    /// The turn as a fraction of notches, for controls that move continuously.
+    pub(crate) fn fraction(self) -> f32 {
+        self.0
+    }
+
+    /// The turn rounded to whole notches, for controls that move in steps.
+    pub(crate) fn whole(self) -> i64 {
+        self.0.round() as i64
+    }
+}
 
 /// How close (physical px) a companion must sit to the main window's edge to be
 /// considered docked to it (and so move along when the main window is dragged).

@@ -215,6 +215,8 @@ immediately. Without `--play`, the playlist from the previous session is restore
 - **Click the transport buttons** to play / pause / stop / skip.
 - **Drag the volume slider and seek bar** to adjust level and position. While dragging the seek bar,
   the time display previews where the track will resume; it seeks there when you release.
+- **Scroll the mouse wheel over the volume slider** to move it: away from you is louder, toward
+  you quieter, 5 % per notch (the same step as `↑` / `↓`).
 - **Click the visualizer** to cycle Spectrum → Oscilloscope → Off.
 - **Click the Winamp logo** (bottom-right corner) to open the settings panel.
 - **Click the Options button** on the main window for its menu (playback, window toggles, skin,

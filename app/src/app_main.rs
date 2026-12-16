@@ -9,6 +9,7 @@ use crate::menu;
 use crate::playlist_model::Track;
 use crate::tracks::AUDIO_EXTS;
 use crate::tracks::{collect_tracks, track_stub};
+use crate::view::WheelNotches;
 use crate::{App, MainDisplayState, MenuAction, WinKind};
 
 impl App {
@@ -336,7 +337,9 @@ impl App {
             self.jump_key(key);
             return;
         }
-        let nudge_volume = |e: &AudioEngine, d: f32| e.set_volume((e.volume() + d).clamp(0.0, 1.0));
+        let nudge_volume = |e: &AudioEngine, steps: f32| {
+            e.set_volume(main_window::nudge_volume(e.volume(), steps))
+        };
         let seek_by = |e: &AudioEngine, d: f64| {
             let dur = e.duration_secs();
             if dur > 0.0 {
@@ -381,12 +384,12 @@ impl App {
             }
             Key::Named(NamedKey::ArrowUp) => {
                 if let Some(e) = &self.engine {
-                    nudge_volume(e, 0.05);
+                    nudge_volume(e, 1.0);
                 }
             }
             Key::Named(NamedKey::ArrowDown) => {
                 if let Some(e) = &self.engine {
-                    nudge_volume(e, -0.05);
+                    nudge_volume(e, -1.0);
                 }
             }
             Key::Named(NamedKey::ArrowRight) => {
@@ -704,6 +707,19 @@ impl App {
                     | None => {}
                 }
                 self.redraw_main();
+            }
+            // The wheel over the volume slider moves it: away from the user is
+            // louder. Touchpads move it in fractions of a step.
+            WindowEvent::MouseWheel { delta, .. } => {
+                let (x, y) = self.main.as_ref().map_or((0.0, 0.0), |v| v.cursor);
+                if !self.shaded
+                    && main_window::hit_test(x, y) == Some(Hit::Volume)
+                    && let Some(e) = &self.engine
+                {
+                    let steps = WheelNotches::vertical(delta).fraction();
+                    e.set_volume(main_window::nudge_volume(e.volume(), steps));
+                    self.redraw_main();
+                }
             }
             WindowEvent::RedrawRequested => self.redraw_main(),
             _ => {}

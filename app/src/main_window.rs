@@ -383,6 +383,15 @@ pub fn hit_test(x: f32, y: f32) -> Option<Hit> {
     None
 }
 
+/// How far one arrow-key press or one wheel notch moves the volume slider.
+pub const VOLUME_STEP: f32 = 0.05;
+
+/// The volume after moving the slider by `steps` [`VOLUME_STEP`]s (negative =
+/// quieter), kept within `[0, 1]`.
+pub fn nudge_volume(volume: f32, steps: f32) -> f32 {
+    (volume + steps * VOLUME_STEP).clamp(0.0, 1.0)
+}
+
 /// Map a cursor x to a volume value in `[0, 1]`.
 pub fn volume_from_x(x: f32) -> f32 {
     ((x - VOLUME_X) / VOLUME_W).clamp(0.0, 1.0)
@@ -927,6 +936,21 @@ pub fn visualizer_sprites(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn volume_nudge_steps_and_stays_in_range() {
+        assert!((nudge_volume(0.5, 1.0) - 0.55).abs() < 1e-6);
+        assert!((nudge_volume(0.5, -2.0) - 0.4).abs() < 1e-6);
+        assert_eq!(nudge_volume(0.98, 1.0), 1.0);
+        assert_eq!(nudge_volume(0.02, -1.0), 0.0);
+    }
+
+    #[test]
+    fn the_volume_slider_is_hit_across_its_width() {
+        let y = VOLUME_Y + 1.0;
+        assert_eq!(hit_test(VOLUME_X + 1.0, y), Some(Hit::Volume));
+        assert_eq!(hit_test(VOLUME_X + VOLUME_W - 1.0, y), Some(Hit::Volume));
+    }
 
     const VISCOLOR: [[u8; 3]; 24] = [[0, 0, 0]; 24];
 
