@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=wac
+GenericName=Media Player
+Comment=Wayland-native Winamp-skinned MP3 player
+Exec=@BIN@ "@SKIN@"
+Icon=multimedia-player
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+MimeType=audio/mpeg;

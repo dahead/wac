@@ -2,8 +2,6 @@
 .SYNOPSIS
     Download real-world MilkDrop preset packs for the milkdrop vis plugin.
 .DESCRIPTION
-    Windows counterpart of scripts/fetch-presets.sh (macOS uses the .sh).
-
     Presets are copyrighted by their authors and not committed to this repo.
     This fetches from the projectM preset mirrors on GitHub:
       presets-milkdrop-original     (~550 presets shipped with classic MilkDrop)
@@ -20,8 +18,8 @@
 .PARAMETER Dest
     Target directory. Defaults to %APPDATA%\wac\vis\milkdrop.
 .EXAMPLE
-    pwsh scripts/fetch-presets.ps1
-    pwsh scripts/fetch-presets.ps1 -Cream
+    powershell -ExecutionPolicy Bypass -File fetch-presets.ps1
+    powershell -ExecutionPolicy Bypass -File fetch-presets.ps1 -Cream
 #>
 param(
     [switch]$Cream,

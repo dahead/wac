@@ -1,0 +1,26 @@
+wac @VERSION@ - Winamp clone (Windows build)
+
+Run in place (double-click wac.exe, or):
+  .\wac.exe skins\cyber.wsz
+
+On first launch (empty playlist) the bundled demo.mp3 is queued automatically —
+just press play to test audio + the visualizer. Play your own files with
+  .\wac.exe --play "C:\path\to\song.mp3"
+
+The AVS and MilkDrop visualizer plugins in vis\ are auto-loaded from beside
+wac.exe — just open the vis window from the main window (the settings panel's
+VIS PLUGIN row switches between them). In it: <- -> cycle presets, r = random,
+Tab = picker, Enter = load. Presets self-seed into
+%APPDATA%\wac\vis\avs\presets\ and %APPDATA%\wac\vis\milkdrop\presets\.
+
+The ~550 classic MilkDrop presets are copyrighted by their authors and not
+bundled; run
+  powershell -ExecutionPolicy Bypass -File fetch-presets.ps1
+to download them (plus the texture pack) into %APPDATA%\wac\vis\milkdrop\.
+Add -Cream for the ~9700-preset community pack.
+
+Config is stored in %APPDATA%\wac\config.toml. Drop extra .wsz skins in skins\,
+DSP plugin .dll files in %APPDATA%\wac\plugins\, and extra presets (.avs/.milk)
+in the vis preset folders above.
+
+Note: this build was cross-compiled on Linux (x86_64-pc-windows-gnu).

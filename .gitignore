@@ -1,6 +1,6 @@
 /target
 # /dist is tracked: the release archives + SHA256SUMS are committed so the repo
-# itself offers prebuilt downloads. The staging dirs the package scripts create
+# itself offers prebuilt downloads. The staging dirs `make package` creates
 # under dist/ are temporary and self-deleting.
 **/*.rs.bk
 *.pdb
@@ -12,13 +12,13 @@
 /CLAUDE.md
 
 # Skins are copyrighted by their authors and not redistributed here.
-# Fetch the public defaults with scripts/fetch-skins.sh (see skins/README.md).
+# Fetch the public defaults with `make fetch-skins`.
 /skins/*.wsz
 # ...except the two skins WAC ships with (the bundled defaults).
 !/skins/cyber.wsz
 !/skins/wac.wsz
 
 # Third-party AVS presets for local testing only (from visbot/vis_avs), fetched
-# by scripts/fetch-avs-presets.*. Not bundled, not deployed. The committed
+# by `make fetch-avs-presets`. Not bundled, not deployed. The committed
 # in-house presets live in avs/presets/ and are NOT ignored.
 /avs/presets-test/

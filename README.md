@@ -61,8 +61,8 @@ More screenshots (all windows, both bundled skins, MilkDrop): [`SCREENSHOTS.md`]
 - **MilkDrop visualizer.** A pure-Rust MilkDrop reimplementation in the same plugin window:
   classic `.milk` presets — including MilkDrop 2 shader presets, whose HLSL runs on the GPU via a
   built-in HLSL→WGSL translator — with preset auto-switching and soft-cut blending. Bundled
-  presets included; the ~550 classic presets are one `scripts/fetch-presets.sh` (Windows:
-  `fetch-presets.ps1`) away.
+  presets included; the ~550 classic presets are one `make fetch-presets` away (the release
+  archives ship `fetch-presets.sh` / `fetch-presets.ps1` for the same).
 - **DSP effects.** ~16 built-in effects (gain, bass/treble, overdrive, bitcrusher, echo, chorus,
   flanger, phaser, reverb, compressor, limiter, noise gate, stereo widener, vocal remover, mono),
   plus loading of external `.so` plugins.
@@ -120,16 +120,16 @@ git clone https://codeberg.org/dahead/wac
 cd wac
 
 # Build everything (release)
-make build          # or: cargo build --release
+make build          # or: cargo build --release --workspace
 
 # Install per-user under ~/.local (binary, default skins, desktop launcher)
 make install
 ```
 
 `make install` places the `wac` binary on your path, downloads two public default skins to
-`~/.local/share/wac/skins`, adds a desktop launcher, and installs the AVS visualizer plugin and
-its presets under `~/.config/wac/vis/` (the MilkDrop plugin currently ships via the portable
-archives — see below). For a system-wide install, use `sudo PREFIX=/usr/local make install`.
+`~/.local/share/wac/skins`, adds a desktop launcher, and installs the AVS and MilkDrop visualizer
+plugins and their presets under `~/.config/wac/vis/`. It installs what `make build` built; it does
+not build itself. For a system-wide install, use `sudo PREFIX=/usr/local make install`.
 Remove it with `make uninstall`.
 
 ### Run without installing
@@ -140,7 +140,7 @@ WAC ships with two skins (`skins/cyber.wsz`, `skins/wac.wsz`), so just build and
 cargo run -p app
 ```
 
-For more skins, `make fetch-skins` (or `scripts/fetch-skins.sh`) downloads extra public defaults
+For more skins, `make fetch-skins` downloads extra public defaults
 from the Winamp Skin Museum.
 
 ### Window management (Linux / tiling compositors)
@@ -171,13 +171,13 @@ anyway.
 
 ### Windows
 
-`wac` also builds natively on Windows (audio via WASAPI, rendering via DX12/Vulkan —
-no ALSA/`pkg-config` needed). With the Rust **MSVC** toolchain installed, from the repo
-root in PowerShell:
+`wac` runs on Windows (audio via WASAPI, rendering via DX12/Vulkan). `cargo build --release
+--workspace` works natively there with the Rust **MSVC** toolchain; the release zip is
+cross-compiled on Linux with the mingw-w64 toolchain (Arch: `rustup target add
+x86_64-pc-windows-gnu` and `sudo pacman -S mingw-w64-gcc`):
 
-```powershell
-pwsh scripts/build.ps1      # release build -> target\release\wac.exe
-pwsh scripts/package.ps1    # portable zip -> dist\wac-<ver>-x86_64-windows.zip
+```bash
+make package-win    # portable zip -> dist/wac-<ver>-x86_64-windows.zip
 ```
 
 The packaged zip is **run-in-place**: it contains `wac.exe`, the two bundled skins, `demo.mp3`,
@@ -188,8 +188,9 @@ beside the exe) with both preset sets. Unzip and double-click `wac.exe`. Config 
 
 ### macOS
 
-Builds natively (audio via CoreAudio). `scripts/build.sh` / `scripts/package.sh` detect macOS and
-produce `dist/wac-<ver>-<arch>-macos.tar.gz`.
+Builds natively (audio via CoreAudio). `make package` detects macOS and produces
+`dist/wac-<ver>-<arch>-macos.tar.gz`; it needs GNU make 3.82 or newer (`brew install make`, then
+`gmake package`), since macOS ships 3.81.
 
 ---
 
@@ -271,7 +272,7 @@ compositor's media keys, `playerctl`, and desktop applets all reach WAC through 
 ## Skins
 
 WAC reads the same `.wsz` skin files as Winamp. It ships with two skins (`cyber.wsz` and
-`wac.wsz`); for more, run `make fetch-skins` (or `scripts/fetch-skins.sh`) to download public
+`wac.wsz`); for more, run `make fetch-skins` to download public
 defaults from the **[Winamp Skin Museum](https://skins.webamp.org/)**, where any skin can be
 downloaded as a `.wsz` file.
 
@@ -311,8 +312,8 @@ it. Two plugins ship with WAC, selectable via the settings panel's **VIS PLUGIN*
 - **MilkDrop** — a reimplementation of MilkDrop, including MilkDrop 2 shader presets (their HLSL
   is translated to WGSL and runs on the GPU). Presets auto-switch with soft-cut blending. Bundled
   presets are installed on first run; fetch the ~550 classic MilkDrop presets with
-  `scripts/fetch-presets.sh` (Windows: `scripts/fetch-presets.ps1`; add `--cream` for the ~9700
-  community presets of the Cream of the Crop pack).
+  `make fetch-presets` (`make fetch-presets CREAM=1` adds the ~9700 community presets of the
+  Cream of the Crop pack; the release archives ship `fetch-presets.sh` / `fetch-presets.ps1`).
 
 Both are ordinary vis plugins (`.so`/`.dll` cdylibs) loaded from `vis/` beside the binary or from
 `~/.config/wac/vis/` — third-party plugins implementing the `vis-api` crate's `VisPlugin` trait

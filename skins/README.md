@@ -7,7 +7,7 @@ by their original authors. This directory is intentionally empty in a fresh clon
 ## Get the default skins
 
 ```bash
-scripts/fetch-skins.sh          # downloads the public defaults into this folder
+make fetch-skins                # downloads the public defaults into this folder
 ```
 
 That fetches two skins from the [Winamp Skin Museum](https://skins.webamp.org/):
@@ -16,8 +16,6 @@ That fetches two skins from the [Winamp Skin Museum](https://skins.webamp.org/):
 | --- | --- | --- |
 | `base-2.91.wsz` | Winamp 2 | default skin (`cargo run -p app` loads this) |
 | `Winamp3_Classified_v5.5.wsz` | Winamp 3 | alternate; press `s` in-app to hot-swap |
-
-On Windows: `pwsh scripts/fetch-skins.ps1`.
 
 ## Using other skins
 

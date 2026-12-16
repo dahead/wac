@@ -17,7 +17,7 @@
 # Idempotent: a pack whose target directory already has files is skipped.
 #
 # Usage:
-#   scripts/fetch-presets.sh [--cream] [DEST_DIR]
+#   ./fetch-presets.sh [--cream] [DEST_DIR]
 #   (default DEST_DIR: ${XDG_CONFIG_HOME:-~/.config}/wac/vis/milkdrop)
 set -euo pipefail
 

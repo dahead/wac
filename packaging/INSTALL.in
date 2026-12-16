@@ -1,0 +1,23 @@
+wac @VERSION@ — Winamp-skinned audio player (@PLATFORM@)
+
+Run in place:
+  ./wac                  # default skin (skins/cyber.wsz)
+  ./wac skins/wac.wsz    # the branded skin
+
+On first launch (empty playlist) the bundled demo.mp3 is queued automatically —
+press play to test audio + the visualizer.
+
+The AVS and MilkDrop visualizer plugins in vis/ are auto-loaded from beside the
+binary; open the vis window from the main window (the settings panel's
+VIS PLUGIN row switches between them). In it: ←/→ cycle presets, r = random,
+Tab = picker, Enter = load. Presets self-seed into
+~/.config/wac/vis/{avs,milkdrop}/presets/.
+
+The ~550 classic MilkDrop presets are copyrighted by their authors and not
+bundled; run ./fetch-presets.sh to download them (plus the texture pack) into
+~/.config/wac/vis/milkdrop/. Add --cream for the ~9700-preset community pack.
+
+@RUNTIME@ Config lives in ~/.config/wac/config.toml. Drop extra .wsz skins in
+skins/, DSP plugin .@DYLIB@ files in ~/.config/wac/plugins/, and extra presets
+in ~/.config/wac/vis/avs/presets/ (.avs) / ~/.config/wac/vis/milkdrop/presets/
+(.milk).

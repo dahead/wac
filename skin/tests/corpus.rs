@@ -25,14 +25,14 @@ fn skins_dir() -> PathBuf {
 }
 
 /// Resolve a corpus skin's path, or `None` when it isn't on disk. Skins are
-/// copyrighted and not committed (see `skins/README.md`); a fresh clone only has
-/// what `scripts/fetch-skins.sh` pulls. Tests skip absent skins rather than fail.
+/// copyrighted and not committed; a fresh clone only has the bundled skins plus
+/// what `make fetch-skins` pulls. Tests skip absent skins rather than fail.
 fn skin_file(name: &str) -> Option<PathBuf> {
     let path = skins_dir().join(name);
     if path.exists() {
         Some(path)
     } else {
-        eprintln!("skipping {name}: not present — run scripts/fetch-skins.sh");
+        eprintln!("skipping {name}: not present — run make fetch-skins");
         None
     }
 }
