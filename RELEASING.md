@@ -73,15 +73,19 @@ If you rebuilt the artifacts after tagging, move the tag onto the final commit:
 
 ## 5. Publish on GitHub
 
-The `origin` remote is GitHub (`dahead/wac`). Either in the web UI — repo →
-**Releases → Draft a new release** → select tag `v<version>` → paste
-`dist/RELEASE_NOTES_v<version>.md` → attach the files below — or with the
-GitHub CLI (`gh auth login` once):
+The `origin` remote is GitHub (`dahead/wac`). Push the commit and the tag
+first (`git push origin main && git push origin v<version>`), then either use
+the web UI — repo → **Releases → Draft a new release** → select tag
+`v<version>` → paste `dist/RELEASE_NOTES_v<version>.md` → attach the files
+below — or let `scripts/github-release.sh [<version>]` do it through the REST
+API with curl. It reads a token from `$GITHUB_TOKEN` or
+`~/.config/github/token` (fine-grained: "Contents: Read and write" on the repo;
+classic: scope `repo`). Store the token once without it entering the shell
+history:
 
 ```bash
-gh release create v<version> --title "wac v<version>" \
-    --notes-file dist/RELEASE_NOTES_v<version>.md \
-    dist/wac-<version>-x86_64-linux.zip dist/wac-<version>-x86_64-windows.zip dist/SHA256SUMS
+mkdir -p ~/.config/github && (umask 077; cat > ~/.config/github/token)
+# paste the token, Enter, then Ctrl+D
 ```
 
 Files to attach (macOS only when built on a Mac):
